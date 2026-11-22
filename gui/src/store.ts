@@ -17,6 +17,7 @@ export interface Settings {
 
 export interface Line {
   seq: number;
+  at: string;
   who: "you" | "conductor" | "info";
   text: string;
 }
@@ -53,7 +54,7 @@ export function reduce(state: State, action: Action): State {
   const event = action.event;
   if (event.seq <= state.lastSeq) return state;
   const next = { ...state, lastSeq: event.seq };
-  const info = (text: string): Line[] => [...state.lines, { seq: event.seq, who: "info" as const, text }].slice(-1000);
+  const info = (text: string): Line[] => [...state.lines, { seq: event.seq, at: event.at, who: "info" as const, text }].slice(-1000);
   const put = (worker: WorkerInfo) => ({ ...state.workers, [worker.id]: worker });
 
   switch (event.type) {
@@ -62,7 +63,7 @@ export function reduce(state: State, action: Action): State {
         ...next,
         streaming: event.from === "conductor" ? "" : state.streaming,
         conductorTool: "",
-        lines: [...state.lines, { seq: event.seq, who: event.from === "human" ? ("you" as const) : ("conductor" as const), text: event.text }].slice(-1000),
+        lines: [...state.lines, { seq: event.seq, at: event.at, who: event.from === "human" ? ("you" as const) : ("conductor" as const), text: event.text }].slice(-1000),
       };
     case "chat.delta":
       return { ...next, streaming: state.streaming + event.text };
