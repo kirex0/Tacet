@@ -48,7 +48,9 @@ if (role === "conductor") {
       inputSchema: {
         task: z.string().describe("Short task id or title, e.g. a ticket key"),
         brief: z.string().describe("Complete instructions for the worker"),
-        profile: z.string().optional().describe("Agent profile to use; omit for the default"),
+        profile: z.string().optional().describe("Agent profile to use; omit to let rules or the human decide"),
+        tags: z.array(z.string()).optional().describe('What kind of work this is, e.g. ["frontend", "angular"]'),
+        phase: z.string().optional().describe('"analysis", "implementation" or "review"'),
       },
     },
     (args) => call("worker_start", args),
@@ -82,7 +84,82 @@ if (role === "conductor") {
     },
     (args) => call("worker_stop", args),
   );
+  server.registerTool(
+    "rule_set",
+    {
+      description:
+        "Propose a standing rule. The human confirms it on a card before it is active. Instruction rules are added to the briefs of matching workers; routing rules choose the agent and/or model for matching workers.",
+      inputSchema: {
+        text: z.string().describe("The rule, in the words the human used"),
+        scope: z.string().describe('"all", "tag:<name>", "agent:<name>" or "phase:<name>"'),
+        kind: z.enum(["instruction", "routing"]),
+        agent: z.string().optional().describe("Routing only: agent profile to use"),
+        model: z.string().optional().describe("Routing only: model id to use"),
+      },
+    },
+    (args) => call("rule_set", args),
+  );
+  server.registerTool("rule_list", { description: "List the active standing rules.", inputSchema: {} }, () => call("rule_list", {}));
+  server.registerTool(
+    "rule_remove",
+    { description: "Propose removing a standing rule. The human confirms on a card.", inputSchema: { rule_id: z.string() } },
+    (args) => call("rule_remove", args),
+  );
+  server.registerTool(
+    "question_answer",
+    {
+      description: "Answer a question a worker asked that was routed to you. Only when the answer is clearly established; otherwise escalate.",
+      inputSchema: { question_id: z.string(), answer: z.string() },
+    },
+    (args) => call("question_answer", args),
+  );
+  server.registerTool(
+    "question_escalate",
+    { description: "Pass a worker question to the human as a card. Their answer goes straight to the worker.", inputSchema: { question_id: z.string() } },
+    (args) => call("question_escalate", args),
+  );
+  server.registerTool(
+    "card_raise",
+    {
+      description: "Ask the human a question without blocking. Their answer arrives as a new message.",
+      inputSchema: { title: z.string(), body: z.string().optional(), options: z.array(z.string()).optional() },
+    },
+    (args) => call("card_raise", args),
+  );
+  server.registerTool(
+    "task_contract_set",
+    {
+      description: "Set the shared contract for a task (API shapes, file ownership, naming). It is added to the brief of every worker started on that task afterwards.",
+      inputSchema: { task: z.string(), contract: z.string() },
+    },
+    (args) => call("task_contract_set", args),
+  );
+  server.registerTool(
+    "task_merge",
+    {
+      description: "Commit the changes of an idle worker and merge its branch into the integration branch of its task. Reports conflicting files instead of merging when there is a conflict.",
+      inputSchema: { worker_id: z.string() },
+    },
+    (args) => call("task_merge", args),
+  );
 } else {
+  server.registerTool(
+    "ask",
+    {
+      description:
+        "Ask for a decision the task does not give you, instead of guessing. After calling it, end your turn; the answer arrives as your next message.",
+      inputSchema: {
+        question: z.string(),
+        category: z
+          .enum(["acceptance_criteria", "scope", "destructive", "spend_or_publish", "other"])
+          .optional()
+          .describe("What kind of decision this is"),
+        options: z.array(z.string()).optional().describe("Possible answers, if you can name them"),
+        recommendation: z.string().optional().describe("What you would choose and why"),
+      },
+    },
+    (args) => call("ask", args),
+  );
   server.registerTool(
     "report",
     {

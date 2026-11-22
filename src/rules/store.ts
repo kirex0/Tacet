@@ -1,0 +1,75 @@
+import { randomUUID } from "node:crypto";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { dirname } from "node:path";
+import type { Rule } from "../core/types.js";
+
+export interface RuleTarget {
+  agent?: string;
+  tags: string[];
+  phase?: string;
+}
+
+const SCOPE = /^(all|(tag|agent|phase):[a-z0-9][a-z0-9._-]*)$/;
+
+/** Normalises a scope and rejects anything that is not one of the four forms. */
+export function parseScope(scope: string): string {
+  const clean = scope.trim().toLowerCase();
+  if (!SCOPE.test(clean)) {
+    throw new Error(`invalid scope "${scope}"; use "all", "tag:<name>", "agent:<name>" or "phase:<name>"`);
+  }
+  return clean;
+}
+
+export function ruleMatches(rule: Rule, target: RuleTarget): boolean {
+  if (rule.scope === "all") return true;
+  const [kind, name] = rule.scope.split(":") as [string, string];
+  if (kind === "tag") return target.tags.map((t) => t.toLowerCase()).includes(name);
+  if (kind === "agent") return target.agent?.toLowerCase() === name;
+  if (kind === "phase") return target.phase?.toLowerCase() === name;
+  return false;
+}
+
+/** Rules live in a JSON file in the project so a team can commit and share them. */
+export class RuleStore {
+  private rules: Rule[] = [];
+
+  constructor(private readonly file: string) {}
+
+  async load(): Promise<void> {
+    try {
+      const parsed = JSON.parse(await readFile(this.file, "utf8")) as { rules?: Rule[] };
+      this.rules = Array.isArray(parsed.rules) ? parsed.rules : [];
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw new Error(`could not read ${this.file}: ${(error as Error).message}`);
+      this.rules = [];
+    }
+  }
+
+  list(): Rule[] {
+    return this.rules.map((rule) => ({ ...rule }));
+  }
+
+  matching(target: RuleTarget, kind: Rule["kind"]): Rule[] {
+    return this.rules.filter((rule) => rule.kind === kind && ruleMatches(rule, target));
+  }
+
+  async add(rule: Omit<Rule, "id" | "createdAt">): Promise<Rule> {
+    const saved: Rule = { ...rule, id: randomUUID().slice(0, 6), createdAt: new Date().toISOString() };
+    this.rules.push(saved);
+    await this.save();
+    return saved;
+  }
+
+  async remove(id: string): Promise<boolean> {
+    const before = this.rules.length;
+    this.rules = this.rules.filter((rule) => rule.id !== id);
+    if (this.rules.length === before) return false;
+    await this.save();
+    return true;
+  }
+
+  private async save(): Promise<void> {
+    await mkdir(dirname(this.file), { recursive: true });
+    await writeFile(this.file, `${JSON.stringify({ rules: this.rules }, null, 2)}\n`, "utf8");
+  }
+}

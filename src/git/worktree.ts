@@ -19,7 +19,7 @@ async function git(root: string, ...args: string[]): Promise<string> {
   return stdout.trim();
 }
 
-const slug = (text: string) => text.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40) || "task";
+export const slug = (text: string) => text.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40) || "task";
 
 /**
  * Gives a worker its own git worktree and branch so parallel workers cannot overwrite each other.
@@ -48,5 +48,21 @@ export async function prepareWorkspace(projectRoot: string, taskId: string, work
   } catch (error) {
     const reason = error instanceof Error ? error.message.split("\n")[0] : String(error);
     return { cwd: projectRoot, isolated: false, note: `git worktree add failed: ${reason}` };
+  }
+}
+
+/**
+ * Removes a stopped worker's worktree and branch when it left nothing behind:
+ * no uncommitted changes and no commits of its own. Anything with work in it is kept.
+ */
+export async function removeIfUntouched(projectRoot: string, cwd: string, branch: string): Promise<boolean> {
+  try {
+    if (await git(cwd, "status", "--porcelain")) return false;
+    if ((await git(projectRoot, "rev-list", "--count", `HEAD..${branch}`)) !== "0") return false;
+    await git(projectRoot, "worktree", "remove", cwd);
+    await git(projectRoot, "branch", "-D", branch);
+    return true;
+  } catch {
+    return false;
   }
 }

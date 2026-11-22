@@ -26,6 +26,8 @@ export interface StartSessionOptions {
   runner: RunnerProvider;
   hooks: AdapterHooks;
   mcpServers?: McpServerSpec[];
+  /** Model to select for this session. Starting fails if the agent cannot run it. */
+  model?: string;
 }
 
 export interface AgentCapabilities {
@@ -39,6 +41,8 @@ export interface AgentCapabilities {
 export interface AgentSession {
   readonly sessionId: string;
   readonly capabilities: AgentCapabilities;
+  /** Models the agent offers for this session; empty when it offers no choice. */
+  readonly availableModels: string[];
   /** Runs one turn and resolves with the agent's stop reason. */
   prompt(text: string): Promise<{ stopReason: string }>;
   /** Asks the agent to stop the current turn. */

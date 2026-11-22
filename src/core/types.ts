@@ -45,6 +45,11 @@ export interface WorkerInfo {
   stopReason?: string;
   error?: string;
   lastReport?: WorkerReport;
+  tags: string[];
+  phase?: string;
+  model?: string;
+  /** Set while the worker is waiting for an answer to a question it asked. */
+  waitingOn?: string;
 }
 
 /** An agent's progress, reduced to the shapes every front end needs. */
@@ -73,6 +78,44 @@ export type PermissionDecision =
   | { outcome: "selected"; optionId: string; reason: string }
   | { outcome: "cancelled"; reason: string };
 
+/**
+ * A standing instruction from the human.
+ * Scope is "all", "tag:<name>", "agent:<name>" or "phase:<name>".
+ * An instruction rule is written into matching workers' briefs.
+ * A routing rule chooses the agent profile and/or model for matching workers.
+ */
+export interface Rule {
+  id: string;
+  text: string;
+  scope: string;
+  kind: "instruction" | "routing";
+  agent?: string;
+  model?: string;
+  createdAt: string;
+}
+
+export interface CardOption {
+  id: string;
+  label: string;
+}
+
+/** A question or approval put to the human. Cards never block the chat. */
+export interface Card {
+  id: string;
+  kind: "question" | "rule" | "permission" | "agent_choice" | "conductor";
+  title: string;
+  body: string;
+  options: CardOption[];
+  /** The human may answer in their own words instead of picking an option. */
+  allowText: boolean;
+  recommendation?: string;
+  workerId?: string;
+  taskId?: string;
+  status: "open" | "answered" | "expired";
+  answer?: { optionId?: string; text?: string };
+  createdAt: string;
+}
+
 export type ConductorState = "off" | "starting" | "idle" | "thinking" | "failed";
 
 export type GatewayEventBody =
@@ -86,7 +129,12 @@ export type GatewayEventBody =
   | { type: "chat.message"; from: "human" | "conductor"; text: string }
   | { type: "chat.delta"; text: string }
   | { type: "conductor.tool"; title: string; status?: string }
-  | { type: "conductor.state"; state: ConductorState; error?: string };
+  | { type: "conductor.state"; state: ConductorState; error?: string }
+  | { type: "card.raised"; card: Card }
+  | { type: "card.resolved"; card: Card }
+  | { type: "rule.changed"; rules: Rule[] }
+  | { type: "question.asked"; workerId: string; questionId: string; text: string; category: string; route: "card" | "conductor" }
+  | { type: "question.answered"; workerId: string; questionId: string; by: "human" | "conductor"; answer: string };
 
 /** Every event carries a sequence number so a client can resume from the last one it saw. */
 export type GatewayEvent = GatewayEventBody & { seq: number; at: string };

@@ -42,7 +42,7 @@ const gateway = new Gateway({
   projectRoot,
   trustMode,
   conductorProfile,
-  defaultWorkerProfile,
+  defaultWorkerProfile: defaultWorkerProfile === "ask" ? undefined : defaultWorkerProfile,
 });
 await gateway.listen();
 
