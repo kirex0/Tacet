@@ -7,6 +7,7 @@ import { test } from "node:test";
 import type { WorkerInfo } from "../src/core/types.js";
 import { parseTheme } from "../src/theme/schema.js";
 import { resolveTheme, type Capabilities } from "../src/theme/resolve.js";
+import { calmActive, frameAt, workerGlyph } from "../src/theme/motion.js";
 import { paint, titledTop, workerRow } from "../src/tui/theme.js";
 
 const file = parseTheme("tacet", readFileSync("themes/tacet.json", "utf8")).theme!;
@@ -51,4 +52,41 @@ test("state roles follow the spec", () => {
   assert.equal(role({ state: "failed" }), "danger");
   assert.equal(role({ state: "stopped" }), "textFaint");
   assert.equal(role({ stopping: true }), "accent");
+});
+
+test("frameAt loops", () => {
+  const frames = { frames: ["a", "b", "c", "d"], interval: 100 };
+  assert.equal(frameAt(frames, 0), "a");
+  assert.equal(frameAt(frames, 250), "c");
+  assert.equal(frameAt(frames, 400), "a");
+});
+
+test("frameAt once stops on the last frame", () => {
+  const frames = { frames: ["a", "b", "c", "d"], interval: 100 };
+  assert.equal(frameAt(frames, 350, true), "d");
+  assert.equal(frameAt(frames, 9000, true), "d");
+});
+
+test("motion off shows the first frame", () => {
+  const theme = make();
+  assert.equal(workerGlyph(theme, "running", 12345, "off"), theme.worker.running.frames[0]);
+});
+
+test("a finish flourish plays once, then the state's frame", () => {
+  const theme = make();
+  const done = { frames: ["1", "2", "3", "4"], interval: 150 };
+  const withFinish = { ...theme, finish: { done } };
+  const finish = { kind: "done" as const, startedMs: 1000 };
+  assert.equal(workerGlyph(withFinish, "done", 1150, "calm", finish), "2");
+  assert.equal(workerGlyph(withFinish, "done", 1700, "calm", finish), theme.worker.done.frames[0]);
+  assert.equal(workerGlyph(withFinish, "done", 1150, "off", finish), theme.worker.done.frames[0]);
+});
+
+test("nothing is active with no active worker and an idle conductor", () => {
+  assert.equal(calmActive([], "idle", false), false);
+  assert.equal(calmActive([worker({ state: "running" })], "idle", false), true);
+  assert.equal(calmActive([worker({ waitingOn: "q-1" })], "idle", false), true);
+  assert.equal(calmActive([worker({ state: "idle" }), worker({ state: "failed" })], "idle", false), false);
+  assert.equal(calmActive([], "thinking", false), true);
+  assert.equal(calmActive([], "idle", true), true);
 });

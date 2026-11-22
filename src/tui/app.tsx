@@ -1,9 +1,11 @@
-import { Box, Text, useApp, useInput } from "ink";
+import { Box, Text, useAnimation, useApp, useInput } from "ink";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { Card, ChatBlock, ConductorState, GatewayEvent, ModelChoice, ModelSettings, ScheduleInfo, ScheduleRun, WorkerInfo } from "../core/types.js";
 import { effectiveMotion, type Appearance, type AppearanceState } from "../theme/appearance.js";
 import { isTerminalReply } from "../theme/detect.js";
 import { resolveTheme, type Capabilities } from "../theme/resolve.js";
+import { calmActive, frameAt, workerGlyph } from "../theme/motion.js";
+import type { DisplayState } from "../theme/schema.js";
 import { displayState } from "../theme/states.js";
 import type { ThemeEntry } from "../theme/store.js";
 import { complete, parseCommand } from "../core/commands.js";
@@ -52,6 +54,8 @@ export interface AppProps {
 }
 
 const WORKER_PANE = 34;
+/** How long a worker's finish flourish may play. */
+const FINISH_MS = 1200;
 
 const RUN_STATUS: Record<ScheduleRun["status"], string> = { running: "running", needs_you: "waiting on a card", done: "done", failed: "failed" };
 
@@ -86,6 +90,13 @@ export function App({ gateway, title, initialMessages = [], openUrl, caps, backg
   const [state, setState] = useState<AppearanceState>(() => gateway.getAppearance());
   /** True once /motion was used in this session: an explicit choice beats the reduced-motion and ssh hints. */
   const [explicitMotion, setExplicitMotion] = useState(false);
+  /** When the conductor left idle, from the event that said so. */
+  const [thinkingSince, setThinkingSince] = useState(0);
+  /** Workers whose finish flourish is playing now. */
+  const [finishes, setFinishes] = useState<Map<string, { kind: "done" | "failed"; startedMs: number }>>(new Map());
+  /** Anything the gateway replays on start is older than this and gets no flourish. */
+  const mountedAt = useRef(Date.now());
+  const lastShown = useRef(new Map<string, DisplayState>());
 
   const add = (entry: Entry) => setEntries((all) => [...all, entry].slice(-500));
 
@@ -106,7 +117,23 @@ export function App({ gateway, title, initialMessages = [], openUrl, caps, backg
   }), [gateway]);
 
   useEffect(() => {
-    const putWorker = (worker: WorkerInfo) => setWorkers((all) => new Map(all).set(worker.id, worker));
+    const putWorker = (worker: WorkerInfo, at: string) => {
+      setWorkers((all) => new Map(all).set(worker.id, worker));
+      const next = displayState(worker);
+      const before = lastShown.current.get(worker.id);
+      lastShown.current.set(worker.id, next);
+      if ((next !== "done" && next !== "failed") || before === next || Date.parse(at) <= mountedAt.current) return;
+      const startedMs = Date.now();
+      setFinishes((all) => new Map(all).set(worker.id, { kind: next, startedMs }));
+      setTimeout(() => {
+        setFinishes((all) => {
+          if (all.get(worker.id)?.startedMs !== startedMs) return all;
+          const rest = new Map(all);
+          rest.delete(worker.id);
+          return rest;
+        });
+      }, FINISH_MS).unref();
+    };
     const handle = (event: GatewayEvent) => {
       switch (event.type) {
         case "chat.message":
@@ -126,22 +153,23 @@ export function App({ gateway, title, initialMessages = [], openUrl, caps, backg
           break;
         case "conductor.state":
           setConductor(event.state);
+          setThinkingSince(Date.parse(event.at));
           break;
         case "worker.started":
-          putWorker({ ...event.worker, state: "running" });
+          putWorker({ ...event.worker, state: "running" }, event.at);
           add({ who: "info", text: `worker ${event.worker.id} started on ${event.worker.taskId} (${event.worker.agent}${event.worker.model ? `, ${event.worker.model}` : ""})` });
           break;
         case "gateway.restarted":
           add({ who: "info", text: `Tacet restarted: ${event.workers} open worker(s) and ${event.openCards} open card(s) carried over` });
           break;
         case "worker.recovered":
-          putWorker(event.worker);
+          putWorker(event.worker, event.at);
           add({ who: "info", text: `worker ${event.worker.id} was ${event.how} after a restart` });
           break;
         case "worker.turn_started":
         case "worker.turn_ended":
         case "worker.ended":
-          putWorker(event.worker);
+          putWorker(event.worker, event.at);
           if (event.type === "worker.ended" && event.worker.state === "failed") {
             add({ who: "info", text: `worker ${event.worker.id} failed: ${event.worker.error}` });
           }
@@ -207,7 +235,7 @@ export function App({ gateway, title, initialMessages = [], openUrl, caps, backg
   const card = cards[0];
   const { appearance } = state;
   // Read on each render like the schedules: the list is short and the files can change under us.
-  const themes = gateway.listThemes().filter((t) => t.file && !t.problems?.length);
+  const themes = useMemo(() => gateway.listThemes().filter((t) => t.file && !t.problems?.length), [gateway, state, entries]);
   const answer = (reply: { optionId?: string; text?: string }) => {
     if (!card) return;
     gateway.answerCard(card.id, reply).catch((error: Error) => add({ who: "info", text: `could not answer: ${error.message}` }));
@@ -350,7 +378,7 @@ export function App({ gateway, title, initialMessages = [], openUrl, caps, backg
         hasTextCard: Boolean(card?.allowText),
         themes: themes.map((t) => ({ id: t.id, name: t.name })),
       }),
-    [input, flows, models, workers, card, gateway, entries, state],
+    [input, flows, models, workers, card, gateway, entries, state, themes],
   );
   // Esc closes the list for this text only: any change to the text opens it again, even back to the same words.
   useEffect(() => {
@@ -429,7 +457,7 @@ export function App({ gateway, title, initialMessages = [], openUrl, caps, backg
 
   // The list of commands takes its rows from the chat area, so nothing below it moves while it is open.
   const popup = popupLines(input, shown, active, flows.agent ?? undefined, flows.workflows, size.columns - 2);
-  const chatHeight = Math.max(4, size.rows - 6 - (card ? cardLines.length + 2 : 0) - popup.length);
+  const chatHeight = Math.max(4, size.rows - 4 - (card ? cardLines.length + 2 : 0) - popup.length);
   const lines = useMemo(() => {
     const all: Array<{ who: Entry["who"]; text: string }> = [];
     const push = (entry: Entry) => {
@@ -446,13 +474,19 @@ export function App({ gateway, title, initialMessages = [], openUrl, caps, backg
     return all.slice(-chatHeight);
   }, [entries, streaming, workers, chatWidth, chatHeight, theme]);
 
+  // Ink's one shared timer redraws only while something is moving, so an idle screen is never repainted.
+  const motion = effectiveMotion(appearance.motion, { ...signals, explicit: explicitMotion });
+  useAnimation({ interval: 80, isActive: motion !== "off" && calmActive(workers.values(), conductor, finishes.size > 0) });
+  const now = Date.now();
   const list = [...workers.values()];
   const running = list.filter((w) => w.state === "running" || w.state === "starting").length;
-  const status = `conductor ${conductor} · ${running} running · ${cards.length} card${cards.length === 1 ? "" : "s"}`;
+  const thinking = motion !== "off" && (conductor === "thinking" || conductor === "starting");
+  const conductorText = thinking ? `${frameAt(theme.thinking, now)} conductor ${conductor} ${Math.max(0, Math.floor((now - thinkingSince) / 1000))}s` : `conductor ${conductor}`;
+  const status = `${conductorText} · ${running} running · ${cards.length} card${cards.length === 1 ? "" : "s"}`;
   // The longest line that fits beside what is typed. The README lists everything either way.
   const dot = ` ${theme.glyphs.separator} `;
   const hints = [[status, "/ lists commands, Tab completes", "Ctrl+C quits"].join(dot), [status, "/ lists commands", "Ctrl+C quits"].join(dot), ["/ lists commands", "Ctrl+C quits"].join(dot), "/ for commands"];
-  const hint = hints.find((line) => line.length + input.length + 6 <= size.columns) ?? "";
+  const hint = hints.find((line) => line.length + input.length + [...theme.glyphs.prompt].length + 4 <= size.columns) ?? "";
 
   const chatPane = size.columns - WORKER_PANE;
   const edge = paint(theme, "border");
@@ -478,7 +512,7 @@ export function App({ gateway, title, initialMessages = [], openUrl, caps, backg
               {list.length === 0 ? <Text {...paint(theme, "textFaint")}>none yet</Text> : null}
               {list.slice(-(Math.max(4, size.rows - 7))).map((worker) => {
                 const shown = displayState(worker);
-                const row = workerRow(theme, worker, theme.worker[shown].frames[0] ?? "", WORKER_PANE - 4);
+                const row = workerRow(theme, worker, workerGlyph(theme, shown, now, motion, finishes.get(worker.id)), WORKER_PANE - 4);
                 const mark = paint(theme, row.role);
                 return (
                   <Text key={worker.id} wrap="truncate">
@@ -505,7 +539,7 @@ export function App({ gateway, title, initialMessages = [], openUrl, caps, backg
             {input}
             <Text inverse> </Text>
           </Text>
-          <Text {...paint(theme, "textFaint")}>{hint}</Text>
+          <Text {...paint(theme, thinking ? "textMuted" : "textFaint")}>{hint}</Text>
         </Box>
       </Box>
     </ThemeContext.Provider>
