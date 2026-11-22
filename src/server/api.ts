@@ -13,6 +13,8 @@ const MIME: Record<string, string> = {
   ".json": "application/json",
   ".map": "application/json",
   ".ico": "image/x-icon",
+  ".woff": "font/woff",
+  ".woff2": "font/woff2",
 };
 
 const text = (value: unknown, name: string): string => {

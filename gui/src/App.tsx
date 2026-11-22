@@ -1,179 +1,362 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
-import type { Card, Rule, WorkerInfo } from "../../src/core/types.ts";
+import { useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from "react";
+import type { Rule, WorkerInfo } from "../../src/core/types.ts";
+import { clock, DecisionCard, Icon, PHASE_LABEL, PHASE_TONE, phaseOf, Prose, RestMark, StatusDot, Tile, useAction, type IconName, type Phase } from "./parts.tsx";
 import { api, useGateway, type Settings, type State } from "./store.ts";
+import { ACCENTS, applyAccent, applyTheme, storedAccent, storedTheme, type Theme } from "./theme.ts";
 
-type Tab = "chat" | "board" | "cards" | "rules" | "settings";
+type View = "conversation" | "board" | "rules" | "settings";
 
-const stateLabel = (worker: WorkerInfo) => (worker.waitingOn ? "waiting" : worker.state);
-
-function useAction() {
-  const [error, setError] = useState("");
-  const run = (work: Promise<unknown>) => {
-    setError("");
-    work.catch((problem: Error) => setError(problem.message));
-  };
-  return { error, run };
-}
+const STARTERS = ["Start on a ticket: paste its link", "Run two tasks in parallel", "From now on, always…", "What is everyone working on?"];
 
 export function App() {
   const { state, settings, connection } = useGateway();
-  const [tab, setTab] = useState<Tab>("chat");
+  const [view, setView] = useState<View>("conversation");
   const [selected, setSelected] = useState<string | null>(null);
+  const [theme, setTheme] = useState<Theme>(storedTheme);
+  const waiting = state.cards.length;
 
   useEffect(() => {
-    document.title = state.cards.length ? `(${state.cards.length}) Tacet` : "Tacet";
-  }, [state.cards.length]);
+    document.title = waiting ? `(${waiting}) Tacet` : "Tacet";
+  }, [waiting]);
+
+  const chooseTheme = (next: Theme) => {
+    setTheme(next);
+    applyTheme(next, true);
+  };
 
   if (connection === "signed-out") {
     return (
-      <main className="center">
-        <h1>Tacet</h1>
-        <p>This browser is not signed in.</p>
+      <Gate title="Not signed in">
         <p>
-          In the Tacet terminal, type <code>/ui</code> and press Enter. It opens a one-time sign-in link.
+          In the Tacet terminal, type <code>/ui</code> and press Enter. It opens a one-time sign-in link for this browser.
         </p>
-      </main>
+      </Gate>
     );
   }
-  if (!settings) return <main className="center">{connection === "loading" ? "Connecting…" : "Cannot reach the Tacet gateway. Is it running?"}</main>;
+  if (!settings) {
+    return (
+      <Gate title={connection === "loading" ? "Connecting…" : "Tacet is not running"}>
+        {connection !== "loading" && (
+          <p>
+            Start it with <code>tacet</code> and this page will reconnect.
+          </p>
+        )}
+      </Gate>
+    );
+  }
 
-  const tabs: Array<[Tab, string]> = [
-    ["chat", "Chat"],
-    ["board", "Board"],
-    ["cards", `Cards${state.cards.length ? ` (${state.cards.length})` : ""}`],
-    ["rules", `Rules${state.rules.length ? ` (${state.rules.length})` : ""}`],
-    ["settings", "Settings"],
+  const workers = Object.values(state.workers);
+  const open = workers.filter((w) => w.state !== "stopped" && w.state !== "failed");
+  const inspecting = selected ? state.workers[selected] : undefined;
+  const go = (next: View) => {
+    setView(next);
+    if (next !== "conversation") setSelected(null);
+  };
+  const nav: Array<[View, string, IconName, number]> = [
+    ["conversation", "Conversation", "chat", waiting],
+    ["board", "Board", "board", open.length],
+    ["rules", "Rules", "rules", state.rules.length],
+    ["settings", "Settings", "settings", 0],
   ];
+  const conductorLine =
+    connection !== "live"
+      ? "Reconnecting…"
+      : state.conductor === "thinking"
+        ? state.conductorTool
+          ? state.conductorTool.replace(/_/g, " ")
+          : "Thinking"
+        : state.conductor === "starting"
+          ? "Starting"
+          : state.conductor === "failed"
+            ? "Stopped"
+            : "Quiet";
 
   return (
-    <div className="app">
-      <header>
-        <strong className="brand">Tacet</strong>
-        <nav>
-          {tabs.map(([id, label]) => (
-            <button key={id} className={tab === id ? "tab active" : "tab"} onClick={() => setTab(id)}>
-              {label}
+    <div className={inspecting ? "shell inspecting" : "shell"}>
+      <aside className="side">
+        <div className="brand">
+          <Tile tone="accent">
+            <RestMark size={20} />
+          </Tile>
+          <span className="wordmark">Tacet</span>
+        </div>
+
+        <nav aria-label="Views">
+          {nav.map(([id, label, icon, count]) => (
+            <button key={id} className="nav" aria-current={view === id ? "page" : undefined} onClick={() => go(id)}>
+              <Icon name={icon} />
+              <span>{label}</span>
+              {count > 0 && <span className={id === "conversation" ? "count needs" : "count"}>{count}</span>}
             </button>
           ))}
         </nav>
-        <span className="status">
-          <span className={`dot ${connection === "live" ? state.conductor : "failed"}`} />
-          {connection === "live" ? `conductor ${state.conductor}${state.conductorTool ? ` · ${state.conductorTool}` : ""}` : "reconnecting…"}
-        </span>
-      </header>
-      {tab === "chat" && <ChatView state={state} selected={selected} onSelect={setSelected} />}
-      {tab === "board" && <Board state={state} onOpen={(id) => (setSelected(id), setTab("chat"))} />}
-      {tab === "cards" && (
-        <section className="page">
-          <h2>Cards waiting for you</h2>
-          {state.cards.length === 0 && <p className="muted">Nothing needs your attention.</p>}
-          {state.cards.map((card) => (
-            <CardView key={card.id} card={card} />
-          ))}
-        </section>
-      )}
-      {tab === "rules" && <Rules rules={state.rules} settings={settings} />}
-      {tab === "settings" && <SettingsView settings={settings} />}
+
+        <WorkerList
+          workers={workers}
+          selected={selected}
+          onSelect={(id) => {
+            setSelected(id === selected ? null : id);
+            setView("conversation");
+          }}
+        />
+
+        <footer className="side-foot">
+          <div className="conductor-status">
+            <StatusDot phase={connection === "live" ? state.conductor : "failed"} />
+            <div>
+              <strong>Conductor</strong>
+              <span>{conductorLine}</span>
+            </div>
+          </div>
+          <button className="icon-button" onClick={() => chooseTheme(theme === "dark" ? "light" : "dark")} aria-label={`Switch to ${theme === "dark" ? "light" : "dark"} theme`}>
+            <Icon name={theme === "dark" ? "sun" : "moon"} />
+          </button>
+        </footer>
+      </aside>
+
+      <main className="stage">
+        {view === "conversation" && <Conversation state={state} />}
+        {view === "board" && (
+          <Board
+            workers={workers}
+            waiting={waiting}
+            onOpen={(id) => {
+              setSelected(id);
+              setView("conversation");
+            }}
+          />
+        )}
+        {view === "rules" && <Rules rules={state.rules} settings={settings} />}
+        {view === "settings" && <SettingsView settings={settings} theme={theme} onTheme={chooseTheme} />}
+      </main>
+
+      {inspecting && <Inspector worker={inspecting} tools={state.tools[inspecting.id] ?? []} onClose={() => setSelected(null)} />}
     </div>
   );
 }
 
-function ChatView({ state, selected, onSelect }: { state: State; selected: string | null; onSelect: (id: string | null) => void }) {
-  const [text, setText] = useState("");
-  const { error, run } = useAction();
-  const end = useRef<HTMLDivElement>(null);
-  const workers = Object.values(state.workers);
+function Gate({ title, children }: { title: string; children?: ReactNode }) {
+  return (
+    <main className="gate">
+      <Tile tone="accent">
+        <RestMark size={22} />
+      </Tile>
+      <h1>{title}</h1>
+      {children}
+    </main>
+  );
+}
+
+function WorkerList({ workers, selected, onSelect }: { workers: WorkerInfo[]; selected: string | null; onSelect: (id: string) => void }) {
   const tasks = useMemo(() => {
     const byTask = new Map<string, WorkerInfo[]>();
     for (const worker of workers) byTask.set(worker.taskId, [...(byTask.get(worker.taskId) ?? []), worker]);
-    return [...byTask.entries()];
-  }, [state.workers]);
+    // Tasks that are still open come first; within that, newest first.
+    const live = (list: WorkerInfo[]) => list.some((w) => w.state !== "stopped" && w.state !== "failed");
+    return [...byTask.entries()].reverse().sort((a, b) => Number(live(b[1])) - Number(live(a[1])));
+  }, [workers]);
+
+  return (
+    <section className="tasks" aria-label="Tasks">
+      <h2 className="label">Tasks</h2>
+      {tasks.length === 0 && <p className="quiet">Nothing has been started.</p>}
+      {tasks.map(([task, list]) => (
+        <div key={task} className="task">
+          <div className="task-name">{task}</div>
+          {list.map((worker) => {
+            const phase = phaseOf(worker);
+            return (
+              <button key={worker.id} className="worker" aria-pressed={selected === worker.id} data-phase={phase} onClick={() => onSelect(worker.id)}>
+                <StatusDot phase={phase} />
+                <span>{worker.agent}</span>
+                <span className="worker-phase">{PHASE_LABEL[phase]}</span>
+              </button>
+            );
+          })}
+        </div>
+      ))}
+    </section>
+  );
+}
+
+function Conversation({ state }: { state: State }) {
+  const [text, setText] = useState("");
+  const { error, run } = useAction();
+  const end = useRef<HTMLDivElement>(null);
+  const field = useRef<HTMLTextAreaElement>(null);
+  const first = state.cards[0];
 
   // Braces matter: newer browsers return a promise from scrollIntoView, and React would treat a returned value as a cleanup function.
   useEffect(() => {
     end.current?.scrollIntoView({ block: "end" });
   }, [state.lines.length, state.streaming, state.cards.length]);
 
-  const send = (event: FormEvent) => {
-    event.preventDefault();
-    const message = text.trim();
-    if (!message) return;
+  // As in the terminal: with nothing typed, a digit answers the decision on screen.
+  useEffect(() => {
+    if (!first) return;
+    const onKey = (event: globalThis.KeyboardEvent) => {
+      const target = event.target as HTMLElement;
+      const typing = target.tagName === "INPUT" || target.tagName === "SELECT" || (target.tagName === "TEXTAREA" && (target as HTMLTextAreaElement).value !== "");
+      const option = first.options[Number(event.key) - 1];
+      if (typing || event.ctrlKey || event.metaKey || event.altKey || !/^[1-9]$/.test(event.key) || !option) return;
+      event.preventDefault();
+      void api("POST", `/cards/${first.id}/answer`, { optionId: option.id }).catch(() => {});
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [first]);
+
+  const send = (message: string) => {
+    if (!message.trim()) return;
     setText("");
-    run(api("POST", "/chat/messages", { text: message }));
+    if (field.current) field.current.style.height = "";
+    run(api("POST", "/chat/messages", { text: message.trim() }));
   };
+  const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+      event.preventDefault();
+      send(text);
+    }
+  };
+  const grow = (element: HTMLTextAreaElement) => {
+    element.style.height = "";
+    element.style.height = `${Math.min(element.scrollHeight, 180)}px`;
+  };
+  const empty = state.lines.length === 0 && !state.streaming.trim() && state.cards.length === 0;
+  const thinking = state.conductor === "thinking" || state.conductor === "starting";
 
   return (
-    <div className="chat-layout">
-      <aside className="tasks">
-        <h3>Tasks</h3>
-        {tasks.length === 0 && <p className="muted">No workers yet. Ask the conductor to start something.</p>}
-        {tasks.map(([task, list]) => (
-          <div key={task} className="task">
-            <div className="task-name">{task}</div>
-            {list.map((worker) => (
-              <button key={worker.id} className={selected === worker.id ? "worker active" : "worker"} onClick={() => onSelect(selected === worker.id ? null : worker.id)}>
-                <span className={`pill ${stateLabel(worker)}`}>{stateLabel(worker)}</span>
-                <span>{worker.agent}</span>
-                <span className="muted">{worker.id}</span>
-              </button>
-            ))}
-          </div>
-        ))}
-      </aside>
-
-      <section className="chat">
-        <div className="log">
-          {state.lines.length === 0 && <p className="muted">Say what you want done. Paste a ticket link, or describe a task.</p>}
-          {state.lines.map((line) => (
-            <div key={line.seq} className={`line ${line.who}`}>
-              {line.who !== "info" && <span className="who">{line.who === "you" ? "You" : "Conductor"}</span>}
-              <span className="text">{line.text}</span>
+    <div className="conversation">
+      <div className="scroll">
+        <div className="column">
+          {empty ? (
+            <div className="welcome">
+              <Tile tone="accent">
+                <RestMark size={26} />
+              </Tile>
+              <h1>What should get done?</h1>
+              <p>Tacet hands it to your coding agents and stays quiet until there is a result, or a decision only you can make.</p>
+              <div className="starters">
+                {STARTERS.map((starter) => (
+                  <button
+                    key={starter}
+                    className="starter"
+                    onClick={() => {
+                      setText(starter.replace(/…$/, " ").replace(/: paste its link$/, ": "));
+                      field.current?.focus();
+                    }}
+                  >
+                    {starter}
+                  </button>
+                ))}
+              </div>
             </div>
-          ))}
-          {state.streaming.trim() && (
-            <div className="line conductor">
-              <span className="who">Conductor</span>
-              <span className="text">{state.streaming}</span>
-            </div>
+          ) : (
+            <ol className="thread">
+              {state.lines.map((line) =>
+                line.who === "info" ? (
+                  <li key={line.seq} className="note">
+                    <span>{line.text}</span>
+                    <time>{clock(line.at)}</time>
+                  </li>
+                ) : line.who === "you" ? (
+                  <li key={line.seq} className="msg you">
+                    <div className="bubble">{line.text}</div>
+                    <time>{clock(line.at)}</time>
+                  </li>
+                ) : (
+                  <li key={line.seq} className="msg conductor">
+                    <Tile tone="accent" size="sm">
+                      <RestMark size={15} />
+                    </Tile>
+                    <div>
+                      <div className="msg-head">
+                        <strong>Conductor</strong>
+                        <time>{clock(line.at)}</time>
+                      </div>
+                      <Prose text={line.text} />
+                    </div>
+                  </li>
+                ),
+              )}
+              {state.streaming.trim() ? (
+                <li className="msg conductor live">
+                  <Tile tone="accent" size="sm">
+                    <RestMark size={15} />
+                  </Tile>
+                  <div>
+                    <div className="msg-head">
+                      <strong>Conductor</strong>
+                    </div>
+                    <Prose text={state.streaming} />
+                  </div>
+                </li>
+              ) : thinking ? (
+                <li className="msg conductor">
+                  <Tile tone="accent" size="sm">
+                    <RestMark size={15} />
+                  </Tile>
+                  <div className="typing" aria-label="The conductor is working">
+                    <span />
+                    <span />
+                    <span />
+                    {state.conductorTool && <em>{state.conductorTool.replace(/_/g, " ")}</em>}
+                  </div>
+                </li>
+              ) : null}
+            </ol>
           )}
-          {state.cards.map((card) => (
-            <CardView key={card.id} card={card} />
+          {state.cards.map((card, index) => (
+            <DecisionCard key={card.id} card={card} hotkeys={index === 0} />
           ))}
           <div ref={end} />
         </div>
-        {error && <p className="error">{error}</p>}
-        <form className="composer" onSubmit={send}>
-          <input value={text} onChange={(e) => setText(e.target.value)} placeholder="Message the conductor" aria-label="Message the conductor" autoFocus />
+      </div>
+
+      <div className="composer-wrap">
+        <form
+          className="composer main"
+          onSubmit={(event: FormEvent) => {
+            event.preventDefault();
+            send(text);
+          }}
+        >
+          <textarea
+            ref={field}
+            rows={1}
+            value={text}
+            onChange={(e) => {
+              setText(e.target.value);
+              grow(e.target);
+            }}
+            onKeyDown={onKeyDown}
+            placeholder="Tell the conductor what you want done"
+            aria-label="Message the conductor"
+            autoFocus
+          />
           {state.conductor === "thinking" && (
-            <button type="button" className="quiet" onClick={() => run(api("POST", "/chat/interrupt"))}>
+            <button type="button" className="ghost" onClick={() => run(api("POST", "/chat/interrupt"))}>
               Interrupt
             </button>
           )}
-          <button type="submit" disabled={!text.trim()}>
-            Send
+          <button type="submit" className="send" disabled={!text.trim()} aria-label="Send">
+            <Icon name="send" />
           </button>
         </form>
-      </section>
-
-      <aside className="context">
-        {selected && state.workers[selected] ? (
-          <WorkerPanel worker={state.workers[selected]} tools={state.tools[selected] ?? []} onClose={() => onSelect(null)} />
-        ) : (
-          <>
-            <h3>Details</h3>
-            <p className="muted">Select a worker to see what it is doing, message it or stop it.</p>
-          </>
-        )}
-      </aside>
+        <div className="composer-hint">
+          {error ? <span className="error">{error}</span> : <span>Enter to send · Shift+Enter for a new line{first ? " · number keys answer the decision above" : ""}</span>}
+        </div>
+      </div>
     </div>
   );
 }
 
-function WorkerPanel({ worker, tools, onClose }: { worker: WorkerInfo; tools: State["tools"][string]; onClose: () => void }) {
+function Inspector({ worker, tools, onClose }: { worker: WorkerInfo; tools: State["tools"][string]; onClose: () => void }) {
   const [output, setOutput] = useState("");
   const [text, setText] = useState("");
   const { error, run } = useAction();
-  const open = worker.state !== "stopped" && worker.state !== "failed";
+  const phase = phaseOf(worker);
+  const open = phase !== "stopped" && phase !== "failed";
 
   // The transcript is fetched, not streamed: refresh it whenever the worker's state or turn changes.
   useEffect(() => {
@@ -186,179 +369,171 @@ function WorkerPanel({ worker, tools, onClose }: { worker: WorkerInfo; tools: St
     };
   }, [worker.id, worker.state, worker.turns, worker.lastReport?.at]);
 
-  const send = (event: FormEvent) => {
-    event.preventDefault();
-    const message = text.trim();
-    if (!message) return;
-    setText("");
-    run(api("POST", `/workers/${worker.id}/messages`, { text: message }));
-  };
+  useEffect(() => {
+    const onKey = (event: globalThis.KeyboardEvent) => event.key === "Escape" && onClose();
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
 
+  const usage = worker.usage;
   return (
-    <>
-      <div className="panel-head">
-        <h3>
-          Worker {worker.id} <span className={`pill ${stateLabel(worker)}`}>{stateLabel(worker)}</span>
-        </h3>
-        <button className="quiet" onClick={onClose} aria-label="Close details">
-          Close
+    <aside className="inspector" aria-label={`Worker on ${worker.taskId}`}>
+      <header>
+        <Tile tone={PHASE_TONE[phase]}>
+          <Icon name="agent" size={22} />
+        </Tile>
+        <div>
+          <div className="label">{PHASE_LABEL[phase]}</div>
+          <h2>{worker.taskId}</h2>
+        </div>
+        <button className="icon-button" onClick={onClose} aria-label="Close worker details">
+          <Icon name="close" />
         </button>
+      </header>
+
+      <div className="inspector-body">
+        {worker.error && <p className="error block">{worker.error}</p>}
+
+        <dl className="card facts">
+          <dt>Agent</dt>
+          <dd>
+            {worker.agent}
+            {worker.model ? ` · ${worker.model}` : ""}
+          </dd>
+          <dt>Branch</dt>
+          <dd className="mono">{worker.workspaceRemoved ? "removed, no changes" : (worker.branch ?? "main checkout")}</dd>
+          {worker.tags.length > 0 && (
+            <>
+              <dt>Tags</dt>
+              <dd>{worker.tags.join(", ")}</dd>
+            </>
+          )}
+          <dt>Turns</dt>
+          <dd>{worker.turns}</dd>
+          {usage?.contextSize ? (
+            <>
+              <dt>Context</dt>
+              <dd>{Math.round(((usage.contextUsed ?? 0) / usage.contextSize) * 100)}% used</dd>
+            </>
+          ) : null}
+          {usage?.cost && (
+            <>
+              <dt>Cost</dt>
+              <dd>
+                {usage.cost.amount} {usage.cost.currency}
+              </dd>
+            </>
+          )}
+        </dl>
+
+        {worker.lastReport && (
+          <section>
+            <h3 className="label">Latest report · {worker.lastReport.status}</h3>
+            <div className="card">
+              <Prose text={worker.lastReport.summary} />
+            </div>
+          </section>
+        )}
+
+        {tools.length > 0 && (
+          <section>
+            <h3 className="label">Recent steps</h3>
+            <ul className="card steps">
+              {tools.map((tool) => (
+                <li key={tool.id} data-status={tool.status}>
+                  <span>{tool.title}</span>
+                  <span className="step-status">{tool.status.replace("_", " ")}</span>
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
+
+        {output && (
+          <section>
+            <h3 className="label">Recent output</h3>
+            <pre className="card output">{output}</pre>
+          </section>
+        )}
       </div>
-      <dl>
-        <Row name="Task">{worker.taskId}</Row>
-        <Row name="Agent">
-          {worker.agent}
-          {worker.model ? ` · ${worker.model}` : ""}
-        </Row>
-        {worker.workspaceRemoved ? (
-          <Row name="Branch">removed when the worker stopped, because it made no changes</Row>
-        ) : (
-          <>
-            <Row name="Branch">{worker.branch ?? "main checkout (no worktree)"}</Row>
-            <Row name="Folder">
-              <code>{worker.cwd}</code>
-            </Row>
-          </>
-        )}
-        {worker.tags.length > 0 && <Row name="Tags">{worker.tags.join(", ")}</Row>}
-        <Row name="Turns">{worker.turns}</Row>
-        {worker.usage?.contextSize ? (
-          <Row name="Context">
-            {Math.round(((worker.usage.contextUsed ?? 0) / worker.usage.contextSize) * 100)}% of {worker.usage.contextSize.toLocaleString()} tokens
-          </Row>
-        ) : null}
-        {worker.usage?.cost && (
-          <Row name="Cost">
-            {worker.usage.cost.amount} {worker.usage.cost.currency}
-          </Row>
-        )}
-        {worker.error && <Row name="Error">{worker.error}</Row>}
-      </dl>
-      {worker.lastReport && (
-        <>
-          <h4>Latest report · {worker.lastReport.status}</h4>
-          <p className="report">{worker.lastReport.summary}</p>
-        </>
-      )}
-      {tools.length > 0 && (
-        <>
-          <h4>Recent tool calls</h4>
-          <ul className="tools">
-            {tools.map((tool) => (
-              <li key={tool.id}>
-                {tool.title} <span className="muted">{tool.status}</span>
-              </li>
-            ))}
-          </ul>
-        </>
-      )}
-      {output && (
-        <>
-          <h4>Recent output</h4>
-          <pre className="output">{output}</pre>
-        </>
-      )}
-      {error && <p className="error">{error}</p>}
+
       {open && (
-        <form className="composer stacked" onSubmit={send}>
-          <input value={text} onChange={(e) => setText(e.target.value)} placeholder="Message this worker" aria-label="Message this worker" />
-          <div className="actions">
+        <footer>
+          <form
+            className="composer"
+            onSubmit={(event) => {
+              event.preventDefault();
+              if (!text.trim()) return;
+              run(api("POST", `/workers/${worker.id}/messages`, { text: text.trim() }));
+              setText("");
+            }}
+          >
+            <input value={text} onChange={(e) => setText(e.target.value)} placeholder="Message this worker directly" aria-label="Message this worker directly" />
             <button type="submit" disabled={!text.trim()}>
               Send
             </button>
-            <button type="button" className="danger" onClick={() => run(api("POST", `/workers/${worker.id}/stop`))}>
+          </form>
+          <div className="inspector-actions">
+            {error ? <span className="error">{error}</span> : <span className="quiet">The conductor is told what you send.</span>}
+            <button className="danger" onClick={() => run(api("POST", `/workers/${worker.id}/stop`))}>
               Stop worker
             </button>
           </div>
-        </form>
+        </footer>
       )}
-    </>
+    </aside>
   );
 }
 
-const Row = ({ name, children }: { name: string; children: ReactNode }) => (
-  <>
-    <dt>{name}</dt>
-    <dd>{children}</dd>
-  </>
-);
-
-function CardView({ card }: { card: Card }) {
-  const [text, setText] = useState("");
-  const { error, run } = useAction();
-  const answer = (reply: { optionId?: string; text?: string }) => run(api("POST", `/cards/${card.id}/answer`, reply));
-  return (
-    <div className="card" role="group" aria-label={card.title}>
-      <div className="card-kind">{card.kind.replace("_", " ")}</div>
-      <div className="card-title">{card.title}</div>
-      {card.body && <p>{card.body}</p>}
-      {card.recommendation && <p className="muted">Recommended: {card.recommendation}</p>}
-      <div className="actions">
-        {card.options.map((option) => (
-          <button key={option.id} onClick={() => answer({ optionId: option.id })}>
-            {option.label}
-          </button>
-        ))}
-      </div>
-      {card.allowText && (
-        <form
-          className="composer"
-          onSubmit={(event) => {
-            event.preventDefault();
-            if (text.trim()) answer({ text: text.trim() });
-          }}
-        >
-          <input value={text} onChange={(e) => setText(e.target.value)} placeholder="Or answer in your own words" aria-label="Answer in your own words" />
-          <button type="submit" disabled={!text.trim()}>
-            Answer
-          </button>
-        </form>
-      )}
-      {error && <p className="error">{error}</p>}
-    </div>
-  );
-}
-
-function Board({ state, onOpen }: { state: State; onOpen: (workerId: string) => void }) {
-  const workers = Object.values(state.workers);
-  const columns: Array<[string, (w: WorkerInfo) => boolean]> = [
-    ["Working", (w) => !w.waitingOn && (w.state === "running" || w.state === "starting")],
-    ["Waiting on an answer", (w) => Boolean(w.waitingOn)],
-    ["Reported, still open", (w) => !w.waitingOn && w.state === "idle"],
-    ["Closed", (w) => w.state === "stopped" || w.state === "failed"],
+function Board({ workers, waiting, onOpen }: { workers: WorkerInfo[]; waiting: number; onOpen: (workerId: string) => void }) {
+  const lanes: Array<[string, Phase[]]> = [
+    ["Working", ["working"]],
+    ["Waiting on you", ["waiting"]],
+    ["Reported", ["ready"]],
+    ["Closed", ["stopped", "failed"]],
   ];
   return (
-    <section className="page">
-      <h2>Board</h2>
-      {workers.length === 0 && <p className="muted">No work has been started yet.</p>}
-      <div className="board">
-        {columns.map(([title, match]) => {
-          const list = workers.filter(match);
+    <div className="page">
+      <header className="page-head">
+        <h1>Board</h1>
+        <p>
+          {workers.length === 0
+            ? "No work has been started."
+            : waiting
+              ? `${waiting} decision${waiting === 1 ? " is" : "s are"} waiting for you in the conversation.`
+              : "Nothing is waiting for you."}
+        </p>
+      </header>
+      <div className="lanes">
+        {lanes.map(([title, phases]) => {
+          const list = workers.filter((w) => phases.includes(phaseOf(w))).reverse();
           return (
-            <div key={title} className="column">
-              <h3>
-                {title} <span className="muted">{list.length}</span>
-              </h3>
-              {list.map((worker) => (
-                <button key={worker.id} className="tile" onClick={() => onOpen(worker.id)}>
-                  <strong>{worker.taskId}</strong>
-                  <span className="muted">
-                    {worker.agent} · {worker.id}
-                    {worker.state === "failed" ? " · failed" : ""}
-                  </span>
-                  {worker.lastReport && <span className="tile-report">{worker.lastReport.summary.slice(0, 160)}</span>}
-                </button>
-              ))}
-            </div>
+            <section key={title} className="lane">
+              <h2 className="label">
+                {title} <span>{list.length}</span>
+              </h2>
+              {list.length === 0 && <div className="lane-empty" />}
+              {list.map((worker) => {
+                const phase = phaseOf(worker);
+                return (
+                  <button key={worker.id} className="card work" data-phase={phase} onClick={() => onOpen(worker.id)}>
+                    <span className="work-head">
+                      <StatusDot phase={phase} />
+                      <strong>{worker.taskId}</strong>
+                    </span>
+                    <span className="work-meta">
+                      {worker.agent}
+                      {worker.model ? ` · ${worker.model}` : ""} · {worker.turns} turn{worker.turns === 1 ? "" : "s"}
+                    </span>
+                    {(worker.error ?? worker.lastReport?.summary) && <span className="work-report">{worker.error ?? worker.lastReport!.summary}</span>}
+                  </button>
+                );
+              })}
+            </section>
           );
         })}
       </div>
-      {state.cards.length > 0 && (
-        <p>
-          {state.cards.length} card{state.cards.length === 1 ? "" : "s"} waiting for you. Open the Cards tab to answer.
-        </p>
-      )}
-    </section>
+    </div>
   );
 }
 
@@ -382,52 +557,52 @@ function Rules({ rules, settings }: { rules: Rule[]; settings: Settings }) {
   };
 
   return (
-    <section className="page">
-      <h2>Standing rules</h2>
-      <p className="muted">Tacet adds matching instruction rules to every worker's brief. Routing rules choose the agent and model.</p>
-      {rules.length === 0 && <p>No rules yet. Tell the conductor "from now on…", or add one here.</p>}
-      {rules.length > 0 && (
-        <table>
-          <thead>
-            <tr>
-              <th>Applies to</th>
-              <th>Rule</th>
-              <th>Routes to</th>
-              <th />
-            </tr>
-          </thead>
-          <tbody>
-            {rules.map((rule) => (
-              <tr key={rule.id}>
-                <td>
-                  <code>{rule.scope}</code>
-                </td>
-                <td>{rule.text}</td>
-                <td>{rule.kind === "routing" ? [rule.agent, rule.model].filter(Boolean).join(" · ") : ""}</td>
-                <td>
-                  <button className="quiet" onClick={() => run(api("DELETE", `/rules/${rule.id}`))}>
-                    Remove
-                  </button>
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
+    <div className="page narrow">
+      <header className="page-head">
+        <h1>Standing rules</h1>
+        <p>Say it once. Tacet writes each matching rule into every worker's brief, so it never depends on the conductor remembering.</p>
+      </header>
+
+      <h2 className="label">Active · {rules.length}</h2>
+      {rules.length === 0 ? (
+        <div className="card empty">No rules yet. Tell the conductor "from now on…", or write one below.</div>
+      ) : (
+        <ul className="rows">
+          {rules.map((rule) => (
+            <li key={rule.id} className="card row">
+              <Tile tone={rule.kind === "routing" ? "green" : "accent"}>
+                <Icon name={rule.kind === "routing" ? "agent" : "rules"} size={22} />
+              </Tile>
+              <div className="row-main">
+                <div className="label">
+                  {rule.scope === "all" ? "Every worker" : rule.scope}
+                  {rule.kind === "routing" ? ` · routes to ${[rule.agent, rule.model].filter(Boolean).join(" · ")}` : ""}
+                </div>
+                <strong>{rule.text}</strong>
+              </div>
+              <button className="ghost" onClick={() => run(api("DELETE", `/rules/${rule.id}`))}>
+                Remove
+              </button>
+            </li>
+          ))}
+        </ul>
       )}
-      <h3>Add a rule</h3>
-      <form className="rule-form" onSubmit={add}>
-        <label>
-          Rule
+
+      <h2 className="label">Write a rule</h2>
+      <form className="card rule-form" onSubmit={add}>
+        <label className="wide">
+          <span>Rule</span>
           <input value={text} onChange={(e) => setText(e.target.value)} placeholder="Only use Angular Material for UI" required />
         </label>
         <label>
-          Applies to
-          <input value={scope} onChange={(e) => setScope(e.target.value)} placeholder="all, tag:frontend, agent:kiro, phase:analysis" required />
+          <span>Applies to</span>
+          <input value={scope} onChange={(e) => setScope(e.target.value)} placeholder="all" required />
+          <small>all · tag:frontend · agent:kiro · phase:analysis</small>
         </label>
         <label>
-          Route to agent (optional)
+          <span>Route to agent</span>
           <select value={agent} onChange={(e) => setAgent(e.target.value)}>
-            <option value="">No routing</option>
+            <option value="">Don't route</option>
             {settings.profiles.map((profile) => (
               <option key={profile.name} value={profile.name}>
                 {profile.name}
@@ -436,62 +611,153 @@ function Rules({ rules, settings }: { rules: Rule[]; settings: Settings }) {
           </select>
         </label>
         <label>
-          Route to model (optional)
-          <input value={model} onChange={(e) => setModel(e.target.value)} placeholder="model id" />
+          <span>Route to model</span>
+          <input value={model} onChange={(e) => setModel(e.target.value)} placeholder="Optional model id" />
         </label>
-        <button type="submit" disabled={!text.trim()}>
-          Add rule
-        </button>
+        <div className="wide form-end">
+          {error && <span className="error">{error}</span>}
+          <button type="submit" disabled={!text.trim()}>
+            Add rule
+          </button>
+        </div>
       </form>
-      {error && <p className="error">{error}</p>}
-    </section>
+    </div>
   );
 }
 
-function SettingsView({ settings }: { settings: Settings }) {
+function SettingsView({ settings, theme, onTheme }: { settings: Settings; theme: Theme; onTheme: (theme: Theme) => void }) {
   const [permission, setPermission] = useState(typeof Notification === "undefined" ? "unsupported" : Notification.permission);
+  const [accent, setAccent] = useState(storedAccent);
+  const chooseAccent = (colour: string) => {
+    setAccent(colour);
+    applyAccent(colour, true);
+  };
+  const preset = ACCENTS.find(([, colour]) => colour.toLowerCase() === accent.toLowerCase());
+  const budget = settings.budget;
+  const facts: Array<[string, string]> = [
+    ["Conductor", settings.conductorProfile ?? "none"],
+    ["Workers", settings.defaultWorkerProfile ?? "Ask me each time"],
+    ["Trust", settings.trustMode],
+    ["Always ask me about", settings.alwaysHuman.map((c) => c.replace(/_/g, " ")).join(", ")],
+    ["Worker limit", `${settings.maxWorkers} at once`],
+    [
+      "Turn budget",
+      `${budget.maxTurnsPerDay ? `${settings.turnsToday} of ${budget.maxTurnsPerDay} used today` : `${settings.turnsToday} used today, no daily limit`}${budget.maxTurnsPerTask ? ` · ${budget.maxTurnsPerTask} per task` : ""}`,
+    ],
+  ];
+
   return (
-    <section className="page">
-      <h2>Settings</h2>
-      <dl>
-        <Row name="Project">
-          <code>{settings.projectRoot}</code>
-        </Row>
-        <Row name="Conductor runs on">{settings.conductorProfile ?? "none"}</Row>
-        <Row name="Default worker agent">{settings.defaultWorkerProfile ?? "ask on a card when several are available"}</Row>
-        <Row name="Trust mode">{settings.trustMode}</Row>
-        <Row name="Worker limit">{settings.maxWorkers}</Row>
-        <Row name="Turn budget">
-          {settings.budget.maxTurnsPerDay ? `${settings.budget.maxTurnsPerDay} per day` : "no daily limit"}
-          {settings.budget.maxTurnsPerTask ? `, ${settings.budget.maxTurnsPerTask} per task` : ", no per-task limit"}
-        </Row>
-        <Row name="Always ask you about">{settings.alwaysHuman.map((c) => c.replace(/_/g, " ")).join(", ")}</Row>
-      </dl>
-      <h3>Agents</h3>
-      <table>
-        <thead>
-          <tr>
-            <th>Profile</th>
-            <th>Tags</th>
-            <th>Detected on this machine</th>
-          </tr>
-        </thead>
-        <tbody>
-          {settings.profiles.map((profile) => (
-            <tr key={profile.name}>
-              <td>{profile.name}</td>
-              <td>{profile.tags.join(", ")}</td>
-              <td>{profile.available ? "Yes" : "No"}</td>
-            </tr>
+    <div className="page narrow">
+      <header className="page-head">
+        <h1>Settings</h1>
+        <p>
+          Project settings are set when Tacet starts, in <code>.tacet/config.json</code> or by flags.
+        </p>
+      </header>
+
+      <h2 className="label">This browser</h2>
+      <div className="rows">
+        <div className="card row">
+          <Tile tone="accent">
+            <Icon name={theme === "dark" ? "moon" : "sun"} size={22} />
+          </Tile>
+          <div className="row-main">
+            <strong>Appearance</strong>
+            <p>{theme === "dark" ? "Dark, near black" : "Light"}</p>
+          </div>
+          <div className="segmented" role="group" aria-label="Appearance">
+            {(["dark", "light"] as const).map((option) => (
+              <button key={option} aria-pressed={theme === option} onClick={() => onTheme(option)}>
+                {option[0]!.toUpperCase() + option.slice(1)}
+              </button>
+            ))}
+          </div>
+        </div>
+        <div className="card row">
+          <Tile tone="accent">
+            <Icon name="spark" size={22} />
+          </Tile>
+          <div className="row-main">
+            <strong>Accent colour</strong>
+            <p>{preset ? preset[0] : `Custom ${accent}`}</p>
+          </div>
+          <div className="swatches" role="group" aria-label="Accent colour">
+            {ACCENTS.map(([name, colour]) => (
+              <button key={colour} className="swatch" style={{ background: colour }} aria-label={name} aria-pressed={preset?.[1] === colour} onClick={() => chooseAccent(colour)} />
+            ))}
+            <label className="swatch custom" aria-label="Choose a custom colour" title="Custom colour">
+              <input type="color" value={accent} onChange={(e) => chooseAccent(e.target.value)} />
+            </label>
+          </div>
+        </div>
+        <div className="card row">
+          <Tile tone="green">
+            <Icon name="bell" size={22} />
+          </Tile>
+          <div className="row-main">
+            <strong>Notify me about decisions</strong>
+            <p>
+              {permission === "denied"
+                ? "Blocked for this site in your browser settings."
+                : permission === "unsupported"
+                  ? "This browser does not support notifications."
+                  : "A desktop notification when something needs you and this tab is in the background."}
+            </p>
+          </div>
+          <button
+            className="switch"
+            role="switch"
+            aria-checked={permission === "granted"}
+            aria-label="Notify me about decisions"
+            disabled={permission !== "default"}
+            onClick={() => void Notification.requestPermission().then(setPermission)}
+          />
+        </div>
+      </div>
+
+      <h2 className="label">Project</h2>
+      <div className="rows">
+        <div className="card row">
+          <Tile tone="neutral">
+            <Icon name="folder" size={22} />
+          </Tile>
+          <div className="row-main">
+            <strong>{settings.projectRoot.split(/[\\/]/).filter(Boolean).pop()}</strong>
+            <p className="mono">{settings.projectRoot}</p>
+          </div>
+        </div>
+        <dl className="card facts wide-facts">
+          {facts.map(([name, value]) => (
+            <FactRow key={name} name={name} value={value} />
           ))}
-        </tbody>
-      </table>
-      <h3>Notifications</h3>
-      {permission === "granted" && <p>Desktop notifications are on for new cards while this tab is in the background.</p>}
-      {permission === "denied" && <p>Notifications are blocked for this site in your browser settings.</p>}
-      {permission === "unsupported" && <p>This browser does not support notifications.</p>}
-      {permission === "default" && <button onClick={() => void Notification.requestPermission().then(setPermission)}>Turn on notifications for cards</button>}
-      <p className="muted">These settings are set when Tacet starts. Editing them here comes in a later milestone.</p>
-    </section>
+        </dl>
+      </div>
+
+      <h2 className="label">Agents</h2>
+      <ul className="rows">
+        {settings.profiles.map((profile) => (
+          <li key={profile.name} className="card row" data-off={!profile.available}>
+            <Tile tone={profile.available ? "green" : "neutral"}>
+              <Icon name="agent" size={22} />
+            </Tile>
+            <div className="row-main">
+              <strong>{profile.name}</strong>
+              <p>{profile.tags.join(", ") || "no tags"}</p>
+            </div>
+            <span className="state">{profile.available ? "Ready" : "Not set up"}</span>
+          </li>
+        ))}
+      </ul>
+      <p className="quiet">
+        Run <code>tacet doctor</code> to see what each one needs.
+      </p>
+    </div>
   );
 }
+
+const FactRow = ({ name, value }: { name: string; value: string }) => (
+  <>
+    <dt>{name}</dt>
+    <dd>{value}</dd>
+  </>
+);
