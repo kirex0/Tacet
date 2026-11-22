@@ -1,6 +1,6 @@
 import { Box, Text, useApp, useInput } from "ink";
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { Card, ChatBlock, ConductorState, GatewayEvent, ModelSettings, ScheduleInfo, ScheduleRun, WorkerInfo } from "../core/types.js";
+import type { Card, ChatBlock, ConductorState, GatewayEvent, ModelChoice, ModelSettings, ScheduleInfo, ScheduleRun, WorkerInfo } from "../core/types.js";
 import { complete, parseCommand } from "../core/commands.js";
 import { blockLines, wrap } from "./blocks.js";
 import { accepted, enterAccepts, fresh, helpText, move, Popup, popupLines, type Pick } from "./complete.js";
@@ -13,6 +13,7 @@ export interface TuiGateway {
   answerCard(cardId: string, answer: { optionId?: string; text?: string }): Promise<void>;
   snapshot(): Promise<{ models: ModelSettings }>;
   listModels(profile: string): Promise<string[]>;
+  listModelChoices(profile: string): Promise<ModelChoice[]>;
   setModels(change: { conductorModel?: string | null }): Promise<ModelSettings>;
   listSchedules(): ScheduleInfo[];
   listScheduleRuns(name?: string, limit?: number): ScheduleRun[];
@@ -73,7 +74,7 @@ export function App({ gateway, title, initialMessages = [], openUrl }: AppProps)
   const [conductor, setConductor] = useState<ConductorState>("idle");
   const [input, setInput] = useState("");
   const [flows, setFlows] = useState<{ workflows: Array<{ name: string; description?: string }>; agent: string | null }>({ workflows: [], agent: null });
-  const [models, setModels] = useState<string[]>([]);
+  const [models, setModels] = useState<ModelChoice[]>([]);
   const [pick, setPick] = useState<Pick>(fresh(""));
   /** The text Esc closed the list for; it stays closed until the text changes. */
   const [dismissed, setDismissed] = useState<string | null>(null);
@@ -293,7 +294,8 @@ export function App({ gateway, title, initialMessages = [], openUrl }: AppProps)
         surface: "tui",
         workflows: flows.workflows,
         workflowAgent: flows.agent ?? undefined,
-        models,
+        models: models.map((m) => m.id),
+        modelNames: Object.fromEntries(models.flatMap((m) => (m.name ? [[m.id, m.name]] : []))),
         schedules: gateway.listSchedules().map((s) => ({ name: s.name, paused: s.paused })),
         workers: [...workers.values()].filter((w) => w.state !== "stopped" && w.state !== "failed").map((w) => ({ id: w.id, taskId: w.taskId, state: w.state })),
         hasTextCard: Boolean(card?.allowText),
@@ -316,7 +318,7 @@ export function App({ gateway, title, initialMessages = [], openUrl }: AppProps)
     askedModels.current = true;
     gateway
       .snapshot()
-      .then(({ models: settings }) => (settings.conductor.profile ? gateway.listModels(settings.conductor.profile) : []))
+      .then(({ models: settings }) => (settings.conductor.profile ? gateway.listModelChoices(settings.conductor.profile) : []))
       .then(setModels)
       .catch(() => {});
   }, [input, gateway]);

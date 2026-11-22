@@ -188,7 +188,17 @@ Profiles are built in for these agents. Add your own in the config file.
 
 ### Models
 
-Each agent has its own names for its models. Claude Code, for example, offers `default`, `opus`, `claude-fable-5-2`, `sonnet`, `haiku` and many more. You do not need the exact id: name a model loosely and Tacet picks the one the agent offers. An exact id wins; otherwise the first model, in the agent's own order, that has your word as a whole part of its id (`fable` gives `claude-fable-5-2`; `son` matches nothing). A name in `modelAliases` is looked up first. If nothing matches, the request fails and Tacet lists what the agent offers.
+Tacet asks each agent what it offers and shows exactly that; it keeps no model list of its own. An agent gives each model an id, which is what selects it, and usually a name. The two can look unrelated: Claude Code selects its newest models by bare aliases, so the id `opus` is the model it names "Opus 5.5", while an older one keeps a full id such as `claude-opus-4-8` ("Opus 4.8"). Tacet shows the agent's name wherever it shows a model, so you can see which model an id really is, and which one the agent's own default is today.
+
+You do not need the exact id. Name a model the way you would say it and Tacet finds it, in this order:
+
+1. A name in `modelAliases`.
+2. An exact id: `sonnet`.
+3. The agent's own name for it: `Sonnet 5.5`, `opus 4.8`, `claude sonnet 5`. A version picks that version.
+4. A word that is a whole part of an id, taking the first in the agent's own order: `deepseek` gives `deepseek-3.2`; `son` matches nothing.
+5. A full id saved earlier whose model the agent now lists under a short name, when the version agrees.
+
+If nothing matches, the request fails and Tacet lists what the agent offers, with its names.
 
 Say it in chat: "write the doc with fable, then review it with sonnet". The conductor starts one worker on one model, then a review on the other. Ask "which models are available?" to see what the agent offers. A worker's model is fixed when it starts.
 
@@ -200,7 +210,7 @@ Say it in chat: "write the doc with fable, then review it with sonnet". The cond
 
 There is no blanket model for all workers. If you want one, set it in the agent itself, or write a routing rule with scope `all`, which is then visible on the Rules screen. The conductor uses `conductorModel`.
 
-A model Tacet does select is the session's model. Tested on Claude Code: a skill or subagent that pins its own model keeps it whatever the session runs on, and only parts that inherit the session's model follow it. Kiro's ACP mode offered no choice of model when tested, so Tacet cannot select one there.
+A model Tacet does select is the session's model. Tested on Claude Code: a skill or subagent that pins its own model keeps it whatever the session runs on, and only parts that inherit the session's model follow it. Kiro and any other agent that reports its models over ACP work the same way: Tacet reads the list the agent sends, whether flat or grouped by provider, with the new session or a moment after it, and selects a model by the agent's own id.
 
 While Tacet runs, `PUT /v1/models` with `{ "conductorModel": "sonnet" }` changes the conductor's model (`null` goes back to the agent's default) and writes the change to `.tacet/config.json`. `GET /v1/models` shows the current settings and what each agent offers. A new conductor model applies after its current turn and the conversation is kept.
 

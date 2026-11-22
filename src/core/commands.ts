@@ -41,6 +41,8 @@ export interface CompletionContext {
   workflowAgent?: string;
   /** The conductor agent's model catalogue. */
   models: string[];
+  /** What the agent calls each model, by id: "opus" is "Opus 5.5". Shown beside the id and matched when typing. */
+  modelNames?: Record<string, string>;
   schedules: Array<{ name: string; paused: boolean }>;
   /** Open workers only. */
   workers: Array<{ id: string; taskId: string; state: string }>;
@@ -140,9 +142,10 @@ export function complete(input: string, context: CompletionContext): Completion 
         return { from: argStart, items: narrow([item("conductor", "conductor ", "Values", "change the conductor's model")], first ?? "", (i) => [i.label]) };
       }
       const values: CompletionItem[] = [item("default", "default", "Values", "use the agent's own model"), // Some agents list an entry called "default" themselves; ours already stands for it.
-        ...context.models.filter((m) => m.trim().toLowerCase() !== "default").map((m) => item(m, m, "Values")),
+        ...context.models.filter((m) => m.trim().toLowerCase() !== "default").map((m) => item(m, m, "Values", context.modelNames?.[m])),
       ];
-      return { from: argStart + afterConductor[0].length, items: narrow(values, args.slice(afterConductor[0].length), (i) => [i.label]).slice(0, MAX_COMPLETIONS) };
+      // Typing "5.5" or "fable 5" finds a model by the agent's name for it as well as by its id.
+      return { from: argStart + afterConductor[0].length, items: narrow(values, args.slice(afterConductor[0].length), (i) => [i.label, i.detail ?? ""]).slice(0, MAX_COMPLETIONS) };
     }
     case "schedules": {
       const action = /^(run|pause|resume)\s+/i.exec(args);

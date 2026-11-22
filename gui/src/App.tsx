@@ -3,7 +3,7 @@ import { complete, parseCommand, type CompletionItem } from "../../src/core/comm
 import type { ModelSettings, Rule, ScheduleInfo, WorkerInfo } from "../../src/core/types.ts";
 import { Block } from "./blocks.tsx";
 import { accepted, enterAccepts, helpRows, LIST_ID, OPTION_ID, Suggestions, usageLine, useWorkflows } from "./complete.tsx";
-import { ModelPicker, useCatalogue } from "./modelpick.tsx";
+import { modelNames, ModelPicker, useCatalogue } from "./modelpick.tsx";
 import { clock, DecisionCard, Icon, PHASE_LABEL, PHASE_TONE, phaseOf, Prose, RestMark, StatusDot, Tile, useAction, type IconName, type Phase } from "./parts.tsx";
 
 const REVIEW_LABEL = { running: "in progress", approved: "approved", changes_requested: "changes requested", unclear: "no clear verdict" } as const;
@@ -280,6 +280,7 @@ function Conversation({
         workflows: flows.workflows,
         workflowAgent: flows.agent ?? undefined,
         models: catalogue && catalogue !== "failed" && conductorProfile ? (catalogue[conductorProfile] ?? []) : [],
+        modelNames: catalogue && catalogue !== "failed" ? modelNames(conductorProfile) : {},
         schedules: schedules.map((s) => ({ name: s.name, paused: s.paused })),
         workers: workers.filter((w) => w.state !== "stopped" && w.state !== "failed").map((w) => ({ id: w.id, taskId: w.taskId, state: w.state })),
         hasTextCard: state.cards.some((card) => card.allowText),

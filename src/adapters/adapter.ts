@@ -1,9 +1,4 @@
-import type {
-  AgentProfile,
-  PermissionDecision,
-  PermissionRequest,
-  WorkerUpdate,
-} from "../core/types.js";
+import type { AgentProfile, ModelChoice, PermissionDecision, PermissionRequest, WorkerUpdate } from "../core/types.js";
 import type { RunnerProvider } from "../providers/runner.js";
 
 /** One thing an agent wants the human to answer: a choice, several choices, or free text. */
@@ -28,6 +23,8 @@ export type AgentAnswer = { action: "accept"; content: Record<string, string | s
 
 export interface AdapterHooks {
   onUpdate(update: WorkerUpdate): void;
+  /** The agent announced or changed its model list after the session opened. */
+  onModels?(models: ModelChoice[]): void;
   onPermission(request: PermissionRequest): Promise<PermissionDecision>;
   /** Called when the agent asks the human a question of its own. The turn waits for the answer. */
   onQuestion(question: AgentQuestion): Promise<AgentAnswer>;
@@ -56,6 +53,11 @@ export interface StartSessionOptions {
   mcpServers?: McpServerSpec[];
   /** Model to select for this session. Starting fails if the agent cannot run it. */
   model?: string;
+  /**
+   * Wait a few seconds for the model list when the agent does not send it with the new session.
+   * Some agents announce it a moment later; a session opened only to read the list must not miss it.
+   */
+  awaitModels?: boolean;
   /** Reattach to this earlier session instead of creating one. Fails if the agent cannot resume. */
   resumeSessionId?: string;
 }
@@ -71,8 +73,10 @@ export interface AgentCapabilities {
 export interface AgentSession {
   readonly sessionId: string;
   readonly capabilities: AgentCapabilities;
-  /** Models the agent offers for this session; empty when it offers no choice. */
+  /** Ids of the models the agent offers for this session; empty when it offers no choice. Filled in later by agents that announce the list after the session opens. */
   readonly availableModels: string[];
+  /** The same models with the agent's own names and descriptions for them. Absent when the adapter only knows ids. */
+  readonly models?: ModelChoice[];
   /** Slash commands the agent offers. Agents announce these after the session opens, so the list fills in over time. */
   readonly commands?: AgentCommand[];
   /** Switches the session to one of `availableModels`. Absent when the agent cannot change model mid-session. */
