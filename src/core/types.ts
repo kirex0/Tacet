@@ -94,6 +94,8 @@ export interface WorkerInfo {
   verification?: Verification;
   /** How many times failing checks have been sent back to this worker to fix. */
   fixRounds?: number;
+  /** Set while the gateway thinks this worker is no longer getting anywhere. */
+  stuck?: Stuck;
   /** What the agent last reported about its own consumption, when it reports any. */
   usage?: WorkerUsage;
 }
@@ -110,7 +112,7 @@ export interface WorkerUsage {
 export type WorkerUpdate =
   | { kind: "text"; text: string }
   | { kind: "thought"; text: string }
-  | { kind: "tool"; toolCallId: string; title?: string; toolKind?: string; status?: string }
+  | { kind: "tool"; toolCallId: string; title?: string; toolKind?: string; status?: string; /** The call's arguments, shortened. */ input?: string }
   | { kind: "plan"; entries: Array<{ content: string; status?: string }> }
   | { kind: "usage"; usage: WorkerUsage }
   | { kind: "other"; name: string };
@@ -154,10 +156,17 @@ export interface CardOption {
   label: string;
 }
 
+/** Why the gateway thinks a running worker is no longer getting anywhere. */
+export interface Stuck {
+  reason: "repeating" | "silent" | "long_turn";
+  detail: string;
+  since: string;
+}
+
 /** A question or approval put to the human. Cards never block the chat. */
 export interface Card {
   id: string;
-  kind: "question" | "rule" | "permission" | "agent_choice" | "conductor" | "budget" | "workflow";
+  kind: "question" | "rule" | "permission" | "agent_choice" | "conductor" | "budget" | "workflow" | "stuck";
   title: string;
   body: string;
   options: CardOption[];
@@ -189,6 +198,7 @@ export type GatewayEventBody =
   | { type: "worker.log"; workerId: string; line: string }
   | { type: "worker.report"; workerId: string; report: WorkerReport }
   | { type: "worker.checks"; workerId: string; verification: Verification }
+  | { type: "worker.stuck"; workerId: string; stuck?: Stuck }
   | { type: "worker.turn_started"; worker: WorkerInfo }
   | { type: "worker.turn_ended"; worker: WorkerInfo }
   | { type: "worker.ended"; worker: WorkerInfo }

@@ -170,7 +170,7 @@ function WorkerList({ workers, selected, onSelect }: { workers: WorkerInfo[]; se
               <button key={worker.id} className="worker" aria-pressed={selected === worker.id} data-phase={phase} onClick={() => onSelect(worker.id)}>
                 <StatusDot phase={phase} />
                 <span>{worker.agent}</span>
-                <span className="worker-phase">{worker.stopping ? "Stopping" : worker.verification?.status === "running" ? "Checking" : PHASE_LABEL[phase]}</span>
+                <span className="worker-phase">{worker.stopping ? "Stopping" : worker.stuck ? "Stuck?" : worker.verification?.status === "running" ? "Checking" : PHASE_LABEL[phase]}</span>
               </button>
             );
           })}
@@ -481,6 +481,15 @@ function Inspector({ worker, tools, onClose }: { worker: WorkerInfo; tools: Stat
           )}
         </dl>
 
+        {worker.stuck && (
+          <section>
+            <h3 className="label">May be stuck</h3>
+            <div className="card">
+              <Prose text={worker.stuck.detail} />
+            </div>
+          </section>
+        )}
+
         {worker.verification && worker.verification.status !== "none" && (
           <section>
             <h3 className="label">Checks · run by Tacet on this branch</h3>
@@ -739,6 +748,16 @@ function SettingsView({ settings, theme, onTheme }: { settings: Settings; theme:
     ["Trust", settings.trustMode],
     ["Always ask me about", settings.alwaysHuman.map((c) => c.replace(/_/g, " ")).join(", ")],
     ["Worker limit", `${settings.maxWorkers} at once`],
+    [
+      "Stuck workers",
+      [
+        settings.watch.repeatLimit > 0 ? `interrupted after ${settings.watch.repeatLimit} identical tool calls` : "",
+        settings.watch.silentMinutes > 0 ? `asked about after ${settings.watch.silentMinutes} min of silence` : "",
+        settings.watch.maxTurnMinutes > 0 ? `or a ${settings.watch.maxTurnMinutes} min turn` : "",
+      ]
+        .filter(Boolean)
+        .join(", ") || "Not watched",
+    ],
     ["Checks before done", settings.checks.length ? settings.checks.map((c) => c.command).join(" · ") : "None configured: a worker's done is not verified"],
     [
       "Turn budget",

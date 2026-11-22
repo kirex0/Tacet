@@ -97,6 +97,9 @@ export function App({ gateway, title, initialMessages = [], openUrl }: AppProps)
             add({ who: "info", text: `worker ${event.worker.id} failed: ${event.worker.error}` });
           }
           break;
+        case "worker.stuck":
+          if (event.stuck?.reason === "repeating") add({ who: "info", text: `worker ${event.workerId} may be stuck: ${event.stuck.detail}` });
+          break;
         case "worker.checks": {
           const { status, checks } = event.verification;
           if (status === "passed") add({ who: "info", text: `checks passed on worker ${event.workerId}'s branch` });

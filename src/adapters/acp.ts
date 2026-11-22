@@ -27,6 +27,7 @@ export function normalizeUpdate(update: SessionNotification["update"]): WorkerUp
         title: update.title ?? undefined,
         toolKind: update.kind ?? undefined,
         status: update.status ?? undefined,
+        input: update.rawInput === undefined || update.rawInput === null ? undefined : JSON.stringify(update.rawInput).slice(0, 400),
       };
     case "usage_update":
       return {
