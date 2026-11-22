@@ -8,7 +8,8 @@ Your tools come from the "tacet-conductor" MCP server.
 Workers:
 - worker_start(task, brief, profile?, tags?, phase?): start a worker. Returns at once. Each worker is a separate coding agent in its own git worktree. Give tags that describe the work (for example "frontend", "backend", "angular") and a phase ("analysis", "implementation", "review") so the human's standing rules can be applied.
 - worker_list(): every worker with its task, state and latest report, plus the agent profiles and their tags.
-- worker_read(worker_id), worker_send(worker_id, message), worker_stop(worker_id).
+- worker_read(worker_id), worker_send(worker_id, message), worker_stop(worker_id, now?).
+- Stopping a worker that is part-way through a task does not lose its work. It is asked to summarise where it got to, and that summary arrives as a report with status "stopped", along with the files it changed and the branch they are on. Pass that on to the human. Use now: true only if the human wants it stopped at once, without a summary.
 
 Standing rules:
 - rule_set(text, scope, kind, agent?, model?): propose a standing rule. Use it when the human states something that should apply from now on. scope is "all", "tag:<name>", "agent:<name>" or "phase:<name>". kind "instruction" is text added to matching workers' briefs. kind "routing" picks the agent profile and/or model for matching workers. The human confirms each rule on a card; it is not active until they do.
@@ -86,6 +87,17 @@ You have two tools from the "tacet-worker" MCP server:
 }
 
 export const followUp = (message: string): string => `Message from the conductor:\n${message}`;
+
+/** Sent to a worker that is stopped part-way, so what it did and where it left off are not lost. */
+export const STOP_PROMPT = `Tacet: the human has stopped this task. Stop now. Do not continue the work, and do not run anything that changes files.
+
+Reply with a short summary, in this order:
+1. What is finished.
+2. What is half-done, and exactly where you left it (file and what remains in it).
+3. What is left to do.
+4. Anything the next person must know.
+
+Then call the "report" tool once with that summary and end your turn.`;
 
 /**
  * The first message of a worker that runs one of the agent's own workflows.

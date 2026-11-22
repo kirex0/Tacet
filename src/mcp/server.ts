@@ -91,8 +91,12 @@ if (role === "conductor") {
   server.registerTool(
     "worker_stop",
     {
-      description: "Stop a worker and close its session. Use this when its task is finished or no longer wanted.",
-      inputSchema: { worker_id: z.string() },
+      description:
+        "Stop a worker and close its session. If it is part-way through a task it first summarises where it got to; that summary and the files it changed arrive later as a report with status \"stopped\".",
+      inputSchema: {
+        worker_id: z.string(),
+        now: z.boolean().optional().describe("Stop at once without asking for a summary. Only when the human asks for that."),
+      },
     },
     (args) => call("worker_stop", args),
   );

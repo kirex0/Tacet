@@ -4,7 +4,7 @@ import { join } from "node:path";
 import type { AgentAdapter, AgentAnswer, AgentCommand, AgentQuestion, AgentSession, McpServerSpec } from "./adapters/adapter.js";
 import { detectAvailable } from "./agents/detect.js";
 import { MAX_BLOCKS_PER_TURN, parseBlock, type BlockBody, type BlockRequest } from "./conductor/blocks.js";
-import { composeTurn, followUp, newConversationNote, workerBrief, workflowBrief, type Inbound } from "./conductor/briefs.js";
+import { composeTurn, followUp, newConversationNote, STOP_PROMPT, workerBrief, workflowBrief, type Inbound } from "./conductor/briefs.js";
 import { guiDir, nodeScript } from "./config.js";
 import type {
   AgentProfile,
@@ -60,6 +60,8 @@ export interface GatewayOptions {
   alwaysHuman?: string[];
   /** How long a worker waits for an answer before it is told to carry on without one. */
   askTimeoutMs?: number;
+  /** How long a worker stopped part-way gets to write its summary before it is closed anyway. */
+  stopSummaryTimeoutMs?: number;
   blocklist?: RegExp[];
   rulesFile?: string;
   /** Preferred port for the API and GUI. Default: any free port. */
@@ -112,6 +114,14 @@ interface LiveWorker {
   /** The worker reported or asked this turn, so its last message is not needed as a fallback report. */
   handedOff: boolean;
   tools: Map<string, { title: string; status?: string }>;
+  /** The turn loop while it runs, so a stop can wait for the interrupted turn to wind down. */
+  loop?: Promise<void>;
+  /** The stop in progress, so a second request joins it and does not start another. */
+  stop?: Promise<void>;
+  /** What the worker reported while writing its stop summary. */
+  stopSummary?: string;
+  /** Cuts the summary short when the human asks to stop at once. */
+  abortSummary?: () => void;
 }
 
 interface StoredWorker {
@@ -826,13 +836,99 @@ export class Gateway {
   }
 
   /** Stops a worker's current turn and closes its session. */
-  async stopWorker(workerId: string): Promise<void> {
+  /**
+   * Stops a worker. One that is idle with nothing outstanding is simply closed. One that is part-way
+   * through a task is first asked where it got to, so its work is reported and not lost.
+   * `now` skips or cuts short that summary. Resolves when the worker is fully stopped.
+   */
+  stopWorker(workerId: string, options: { now?: boolean } = {}): Promise<void> {
     const worker = this.worker(workerId);
-    if (!isOpen(worker.info)) return;
-    worker.info.state = "stopped";
+    if (!isOpen(worker.info)) return Promise.resolve();
+    if (worker.stop) {
+      if (options.now) worker.abortSummary?.();
+      return worker.stop;
+    }
+    worker.stop = this.runStop(worker, options.now ?? false);
+    return worker.stop;
+  }
+
+  /** Whether stopping this worker now would interrupt work or leave something unreported. */
+  private midWork(worker: LiveWorker): boolean {
+    const { info } = worker;
+    return worker.pumping || worker.opening || worker.queue.length > 0 || info.state === "running" || info.state === "starting" || Boolean(info.waitingOn);
+  }
+
+  private async runStop(worker: LiveWorker, immediately: boolean): Promise<void> {
+    const { info } = worker;
+    const interrupted = this.midWork(worker);
     worker.queue.length = 0;
+    if (!interrupted) {
+      // It has already reported and nothing is pending, so there is nothing to lose.
+      info.state = "stopped";
+      await this.closeWorker(worker);
+      return;
+    }
+
+    info.stopping = true;
+    this.emit({ type: "worker.turn_started", worker: { ...info } });
+    const lastSaid = worker.turnText.trim();
+    // Anything it was waiting on the human for is withdrawn, which also releases a turn blocked on a question.
+    this.expireCards((card) => card.workerId === info.id);
     await worker.session?.cancel().catch(() => {});
+    await Promise.race([worker.loop, new Promise((resolve) => setTimeout(resolve, 10_000))]);
+
+    let summary: string | undefined;
+    let structured = false;
+    const session = worker.session;
+    if (session && !immediately) {
+      worker.turnText = "";
+      worker.stopSummary = undefined;
+      const aborted = new Promise<"cut">((resolve) => (worker.abortSummary = () => resolve("cut")));
+      const limit = new Promise<"cut">((resolve) => setTimeout(() => resolve("cut"), this.options.stopSummaryTimeoutMs ?? 90_000).unref());
+      const turn = session.prompt(STOP_PROMPT).then(
+        () => "ok" as const,
+        () => "cut" as const,
+      );
+      const outcome = await Promise.race([turn, aborted, limit, session.exited.then(() => "cut" as const)]);
+      if (outcome === "cut") await session.cancel().catch(() => {});
+      info.turns += 1;
+      structured = worker.stopSummary !== undefined;
+      const written = worker.turnText.trim().slice(-2000);
+      // A summary that was cut short is still worth passing on, as long as it is labelled as one.
+      const labelled = outcome === "cut" ? `It was cut off while summarising. What it had written:\n${written}` : written;
+      summary = worker.stopSummary ?? (written ? labelled : undefined);
+    }
+    summary ??= lastSaid
+      ? `It was stopped before it could summarise. Its last output was:\n${lastSaid.slice(-1200)}`
+      : "It was stopped before it produced any output.";
+
+    // What it left behind comes from git, not from the worker's own account.
+    const left = await this.whatWasLeft(worker);
+    info.stopping = false;
+    info.state = "stopped";
+    const report: WorkerReport = { status: "stopped", summary: `${summary}\n\n${left}`, structured, at: now() };
+    info.lastReport = report;
     await this.closeWorker(worker);
+    this.emit({ type: "worker.report", workerId: info.id, report });
+    this.toConductor({ from: "worker", worker: { ...info }, report });
+    // A caller waiting for the stop should find the report already delivered to listeners.
+    await this.eventChain;
+  }
+
+  private async whatWasLeft(worker: LiveWorker): Promise<string> {
+    const { info } = worker;
+    if (!info.isolated || !info.branch || !existsSync(info.cwd)) {
+      return "[Tacet] It worked in the main checkout, so any changes it made are there, uncommitted.";
+    }
+    try {
+      const { files, truncated } = await workerChanges(this.options.projectRoot, { ...info, branch: info.branch });
+      if (files.length === 0) return "[Tacet] It changed no files.";
+      const names = files.slice(0, 8).map((f) => f.path).join(", ");
+      const more = files.length > 8 || truncated ? ", and more" : "";
+      return `[Tacet] Its work is kept, unmerged, on branch ${info.branch}: ${files.length} file${files.length === 1 ? "" : "s"} changed (${names}${more}). Call task_merge with worker id ${info.id} to carry it forward.`;
+    } catch {
+      return `[Tacet] Its worktree is kept on branch ${info.branch}.`;
+    }
   }
 
   async listWorkers(): Promise<WorkerInfo[]> {
@@ -1126,6 +1222,11 @@ export class Gateway {
       const worker = this.worker(caller.workerId);
       if (tool === "ask") return this.askQuestion(worker, args);
       if (tool !== "report") throw new Error(`workers cannot call "${tool}"`);
+      if (worker.info.stopping) {
+        // This is its stop summary. It is delivered once, with what git shows it left behind.
+        worker.stopSummary = asString(args.summary, "summary");
+        return { received: true };
+      }
       const status = args.status === "progress" || args.status === "blocked" ? args.status : "done";
       this.recordReport(worker, { status, summary: asString(args.summary, "summary"), structured: true, at: now() });
       return { received: true };
@@ -1162,9 +1263,22 @@ export class Gateway {
         return { delivered: true };
       case "worker_read":
         return this.readWorker(asString(args.worker_id, "worker_id"));
-      case "worker_stop":
-        await this.stopWorker(asString(args.worker_id, "worker_id"));
-        return { stopped: true };
+      case "worker_stop": {
+        const worker = this.worker(asString(args.worker_id, "worker_id"));
+        const interrupted = isOpen(worker.info) && this.midWork(worker);
+        const finished = this.stopWorker(worker.info.id, { now: args.now === true });
+        if (!interrupted) {
+          await finished;
+          return { stopped: true };
+        }
+        // Its summary can take a minute; a tool call should not be held open that long.
+        finished.catch(() => {});
+        return {
+          stopping: true,
+          message:
+            'The worker was part-way through its task. It is writing a summary of where it got to. That arrives as a report with status "stopped", with the files it changed. Tell the human it is stopping, then end your turn.',
+        };
+      }
       case "worker_list":
         return {
           profiles: this.options.profiles
@@ -1439,11 +1553,15 @@ export class Gateway {
   }
 
   /** Runs queued messages one turn at a time. Safe to call repeatedly. */
-  private async pumpWorker(worker: LiveWorker): Promise<void> {
-    const { info } = worker;
-    const session = worker.session;
-    if (!session || worker.pumping) return;
+  private pumpWorker(worker: LiveWorker): Promise<void> {
+    if (!worker.session || worker.pumping || worker.info.stopping) return Promise.resolve();
     worker.pumping = true;
+    worker.loop = this.runWorker(worker, worker.session);
+    return worker.loop;
+  }
+
+  private async runWorker(worker: LiveWorker, session: AgentSession): Promise<void> {
+    const { info } = worker;
     try {
       // A process that dies mid-turn would otherwise leave the prompt pending forever.
       const died = session.exited.then(({ code, error }) => {
@@ -1467,7 +1585,8 @@ export class Gateway {
         this.emit({ type: "worker.turn_started", worker: { ...info } });
 
         const { stopReason } = await Promise.race([session.prompt(message), died]);
-        if ((info.state as string) === "stopped" || this.closing) return;
+        // A stop in progress owns the worker from here: it asks for the summary and makes the report.
+        if ((info.state as string) === "stopped" || this.closing || info.stopping) return;
         info.stopReason = stopReason;
         worker.current = undefined;
 
@@ -1488,7 +1607,7 @@ export class Gateway {
         this.emit({ type: "worker.turn_ended", worker: { ...info } });
       }
     } catch (error) {
-      if (info.state !== "stopped" && !this.closing) await this.failWorker(worker, error);
+      if (info.state !== "stopped" && !this.closing && !info.stopping) await this.failWorker(worker, error);
     } finally {
       worker.pumping = false;
     }

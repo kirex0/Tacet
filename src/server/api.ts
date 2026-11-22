@@ -158,9 +158,13 @@ async function route(gateway: Gateway, req: IncomingMessage, res: ServerResponse
     case "POST /workers/:id/messages":
       await gateway.sendToWorker(id, text((await readJson(req)).text, "text"), "human");
       return ok();
-    case "POST /workers/:id/stop":
-      await gateway.stopWorker(id);
-      return ok();
+    case "POST /workers/:id/stop": {
+      // A worker stopped part-way first writes a summary, which can take a minute, so this does not wait for it.
+      const now = (await readJson(req)).now === true;
+      const finished = gateway.stopWorker(id, { now });
+      finished.catch(() => {});
+      return ok({ stopping: gateway.readWorker(id).worker.stopping === true });
+    }
 
     case "POST /rules": {
       const body = await readJson(req);

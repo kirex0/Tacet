@@ -24,7 +24,8 @@ export interface AgentProfile {
 export type WorkerState = "starting" | "running" | "idle" | "failed" | "stopped";
 
 export interface WorkerReport {
-  status: "done" | "progress" | "blocked";
+  /** "stopped" is the report made when a worker is stopped part-way: where it got to and what it left. */
+  status: "done" | "progress" | "blocked" | "stopped";
   summary: string;
   /** False when the worker ended its turn without calling `report` and its last message was used instead. */
   structured: boolean;
@@ -60,6 +61,8 @@ export interface WorkerInfo {
   waitingOn?: string;
   /** The workflow command this worker was started on, when it runs one of the agent's own workflows. */
   command?: string;
+  /** True while a worker that was stopped part-way is writing its summary. */
+  stopping?: boolean;
   /** What the agent last reported about its own consumption, when it reports any. */
   usage?: WorkerUsage;
 }
