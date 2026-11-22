@@ -3,6 +3,9 @@
  *
  *   tacet                    terminal UI, with the web GUI available through /ui
  *   tacet serve              gateway and web GUI, no terminal UI
+ *   tacet start              the same, left running in the background
+ *   tacet stop               stop the background gateway; workers are suspended, not lost
+ *   tacet open               open the web GUI of the gateway running for this project
  *   tacet init [--force]     detect agents and write .tacet/config.json
  *   tacet doctor             check that each agent starts and can open a session
  *   tacet status             what the last run left: workers and open cards
@@ -12,13 +15,34 @@
  */
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
+import { announce, findRunning, signInLink, startBackground, stopBackground } from "./commands/background.js";
+import { version } from "./config.js";
 import type { Card, WorkerInfo } from "./core/types.js";
+import type { Gateway } from "./gateway.js";
 import { SqliteStorage } from "./providers/sqlite.js";
 import { createGateway, databasePath, parseFlags, resolveSettings } from "./settings.js";
 
 const { flags, rest } = parseFlags(process.argv.slice(2));
-const COMMANDS = ["serve", "init", "doctor", "status", "help"];
-const command = COMMANDS.includes(rest[0] ?? "") ? rest.shift()! : "tui";
+const COMMANDS = ["serve", "start", "stop", "open", "init", "doctor", "status", "help", "version"];
+const first = rest[0] === "--help" || rest[0] === "-h" ? "help" : rest[0] === "--version" || rest[0] === "-v" ? "version" : rest[0];
+const command = COMMANDS.includes(first ?? "") ? (rest.shift(), first!) : "tui";
+const projectRoot = flags.cwd ?? process.cwd();
+
+/** Two gateways on one project would both write its database and both run its workers. */
+async function refuseIfRunning(): Promise<boolean> {
+  if (flags.memory) return false;
+  const running = await findRunning(projectRoot);
+  if (!running) return false;
+  console.error(`tacet: Tacet is already running for this project at ${running.url} (pid ${running.pid}).`);
+  console.error('Open its web GUI with "tacet open", or stop it with "tacet stop".');
+  return true;
+}
+
+/** Records the listening gateway for other commands to find, and returns what undoes that. */
+function register(gateway: Gateway, token: string, background: boolean): () => void {
+  if (flags.memory) return () => {};
+  return announce(projectRoot, { pid: process.pid, url: gateway.url, token, startedAt: new Date().toISOString(), background });
+}
 
 function openUrl(url: string): void {
   const [program, args] =
@@ -33,8 +57,46 @@ function openUrl(url: string): void {
 async function main(): Promise<number> {
   switch (command) {
     case "help":
-      console.log("Usage: tacet [serve | init | doctor | status] [--conductor p] [--worker p|ask] [--trust mode] [--cwd dir] [--port n] [--memory]");
+      console.log(`Tacet ${version}
+
+Usage: tacet [command] [flags]
+
+  tacet            terminal UI
+  tacet serve      gateway and web GUI in this terminal
+  tacet start      gateway and web GUI in the background
+  tacet stop       stop the background gateway
+  tacet open       open the web GUI of the running gateway
+  tacet status     what is running, and what the last run left
+  tacet init       detect agents and write .tacet/config.json
+  tacet doctor     check that each agent starts
+
+Flags: --conductor <profile>  --worker <profile|ask>  --trust <ask|standard|trust>
+       --cwd <project>  --port <n>  --memory`);
       return 0;
+
+    case "version":
+      console.log(version);
+      return 0;
+
+    case "start": {
+      const passThrough = (["conductor", "worker", "trust", "port"] as const).flatMap((name) => (flags[name] ? [`--${name}`, flags[name]!] : []));
+      return startBackground(projectRoot, passThrough);
+    }
+
+    case "stop":
+      return stopBackground(projectRoot);
+
+    case "open": {
+      const running = await findRunning(projectRoot);
+      if (!running) {
+        console.error('tacet: Tacet is not running for this project. Start it with "tacet start".');
+        return 1;
+      }
+      const link = await signInLink(running);
+      openUrl(link);
+      console.log(`Opening ${link}`);
+      return 0;
+    }
 
     case "init": {
       const { init } = await import("./commands/init.js");
@@ -53,6 +115,8 @@ async function main(): Promise<number> {
         console.log("Tacet has not run in this project yet.");
         return 0;
       }
+      const running = await findRunning(projectRoot);
+      console.log(running ? `Running at ${running.url} (pid ${running.pid}${running.background ? ", in the background" : ""}).` : "Not running.");
       const storage = new SqliteStorage(file);
       const workers = (await storage.list<{ info: WorkerInfo }>("workers")).map((w) => w.info);
       const cards = (await storage.list<{ card: Card }>("cards")).map((c) => c.card).filter((c) => c.status === "open");
@@ -63,20 +127,24 @@ async function main(): Promise<number> {
         console.log(`  ${w.id}  ${w.state.padEnd(8)} ${w.taskId}  (${w.agent}, ${w.turns} turn(s))${w.lastReport ? `  last report: ${w.lastReport.status}` : ""}`);
       }
       for (const c of cards) console.log(`  card ${c.id}  ${c.title}`);
-      if (open.length > 0) console.log("\nStart tacet to pick these up again.");
+      if (open.length > 0 && !running) console.log("\nStart tacet to pick these up again.");
       return 0;
     }
 
     case "serve": {
-      const { gateway, settings } = createGateway(flags);
+      if (await refuseIfRunning()) return 1;
+      const { gateway, settings, token } = createGateway(flags);
       await gateway.listen();
+      const withdraw = register(gateway, token, Boolean(flags.detached));
       console.log(`Tacet gateway listening on ${gateway.url}`);
       console.log(`conductor: ${settings.conductor}   workers: ${settings.workerLabel}   project: ${settings.projectRoot}`);
       console.log(`\nOpen this one-time sign-in link in your browser:\n  ${gateway.loginLink()}\n`);
       await new Promise<void>((resolve) => {
         process.once("SIGINT", resolve);
         process.once("SIGTERM", resolve);
+        gateway.onShutdownRequest = resolve;
       });
+      withdraw();
       await gateway.shutdown();
       return 0;
     }
@@ -87,8 +155,10 @@ async function main(): Promise<number> {
         return 2;
       }
       const [{ render }, { createElement }, { App }] = await Promise.all([import("ink"), import("react"), import("./tui/app.js")]);
-      const { gateway, settings } = createGateway(flags);
+      if (await refuseIfRunning()) return 1;
+      const { gateway, settings, token } = createGateway(flags);
       await gateway.listen();
+      const withdraw = register(gateway, token, false);
       const app = render(
         createElement(App, {
           gateway,
@@ -99,13 +169,18 @@ async function main(): Promise<number> {
         { exitOnCtrlC: false },
       );
       await app.waitUntilExit();
+      withdraw();
       return 0;
     }
   }
 }
 
 try {
-  process.exit(await main());
+  const code = await main();
+  // Commands that only talked to a running gateway end by themselves once their connections close.
+  // Forcing the exit while those are still closing trips an assertion in Node on Windows.
+  if (["start", "stop", "open", "status"].includes(command)) process.exitCode = code;
+  else process.exit(code);
 } catch (error) {
   console.error(`tacet: ${error instanceof Error ? error.message : String(error)}`);
   process.exit(1);

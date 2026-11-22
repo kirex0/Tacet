@@ -23,7 +23,7 @@ The name is the musical marking for "stays silent".
 
 ## Status
 
-Early and moving fast. It works end to end with **Kiro CLI on Windows**, which is the only agent and platform it has been run on so far. Everything else below is marked as untested where that is the case. It is not published to npm yet.
+Early and moving fast. It works end to end with **Kiro CLI and Claude Code on Windows**, which are the only agents and platform it has been run on so far. Everything else below is marked as untested where that is the case. It is not published to npm yet; it installs from GitHub.
 
 ## What it does
 
@@ -44,7 +44,13 @@ Early and moving fast. It works end to end with **Kiro CLI on Windows**, which i
 
 ## Getting started
 
-Tacet runs from a clone for now.
+Install it from GitHub. This builds the package and puts the `tacet` command on your PATH:
+
+```bash
+npm install -g github:kirex0/Tacet
+```
+
+To work on Tacet itself, use a clone instead. A clone runs the TypeScript source directly, so changes take effect without a build:
 
 ```bash
 git clone https://github.com/kirex0/Tacet.git
@@ -54,7 +60,7 @@ npm run build:gui
 npm link
 ```
 
-`npm link` puts the `tacet` command on your PATH. Then, in the project you want to work on:
+Then, in the project you want to work on:
 
 ```bash
 tacet doctor     # checks each agent starts and can open a session; sends no prompts
@@ -72,9 +78,14 @@ The project should be a git repository with at least one commit. Without one, wo
 | --- | --- |
 | `tacet` | Terminal UI. The web GUI is available through `/ui`. |
 | `tacet serve` | Gateway and web GUI with no terminal UI. Prints a one-time sign-in link. |
+| `tacet start` | The same, left running in the background. Workers keep going after you close the terminal. |
+| `tacet stop` | Stops the background gateway. Workers are suspended, not lost. |
+| `tacet open` | Opens the web GUI of the gateway running for this project, signed in. |
 | `tacet init` | Detects agents and writes `.tacet/config.json`. `--force` overwrites. |
 | `tacet doctor` | Checks every agent profile: installed, starts, opens a session. |
-| `tacet status` | Shows open workers and cards left by the last run, without starting anything. |
+| `tacet status` | Shows whether a gateway is running, and the open workers and cards, without starting anything. |
+
+One gateway runs per project. If one is already running, `tacet` and `tacet serve` say so and point you to `tacet open`. A background gateway writes its log to `.tacet/local/gateway.log`.
 
 Flags, which override the config file:
 
@@ -274,12 +285,13 @@ To start every worker of a profile on a workflow, give the profile an `entry`:
 npm test             # all tests; no real agent needed
 npm run typecheck    # gateway and GUI
 npm run build:gui    # build the web GUI into dist/gui
+npm run build        # the GUI and the compiled package, as `npm pack` and a GitHub install produce it
 npm run dev:gui      # GUI dev server, proxying to a gateway on port 4747
 npm run chat -- "message" "next message"    # scripted conductor chat, no UI
 npm run spike        # two mock workers through the gateway
 ```
 
-The source runs through `tsx`; there is no compile step yet. A scripted mock agent in `test/fixtures` lets the whole gateway run without credentials: `tacet --conductor kiro --worker mock`.
+In a clone the source runs through `tsx`. An installed package runs compiled JavaScript from `dist` and needs neither `tsx` nor TypeScript. A scripted mock agent in `test/fixtures` lets the whole gateway run without credentials: `tacet --conductor kiro --worker mock`.
 
 ```
 src/
@@ -291,7 +303,7 @@ src/
   conductor/        briefs for the conductor and workers
   policy/           trust modes and the blocklist
   git/              worktrees and integration-branch merges
-  commands/         init and doctor
+  commands/         init, doctor, and the background gateway
   tui/              terminal UI (Ink)
 gui/                web GUI (React, Vite)
 test/               tests by milestone

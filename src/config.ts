@@ -1,36 +1,56 @@
+import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { AgentProfile } from "./core/types.js";
 
+// This file is src/config.ts in a checkout and dist/config.js in an installed package: one level below the root either way.
 const inPackage = (relative: string) => fileURLToPath(new URL(relative, new URL("..", import.meta.url)));
+
+/** True when running the compiled package, false when running the TypeScript source through tsx. */
+export const compiled = !import.meta.url.endsWith(".ts");
+
+export const version: string = (JSON.parse(readFileSync(inPackage("package.json"), "utf8")) as { version: string }).version;
 
 /**
  * Absolute URL of the tsx loader. Agent and MCP processes start in a worker's own directory,
- * where a bare `--import tsx` would not resolve.
+ * where a bare `--import tsx` would not resolve. Only present in a checkout.
  */
-export const tsxLoader = import.meta.resolve("tsx");
+const tsxLoader = compiled ? undefined : import.meta.resolve("tsx");
 
 /** Where `npm run build:gui` puts the web GUI. */
 export const guiDir = inPackage("dist/gui");
 
-/** Command line that runs one of this package's TypeScript entry points from any directory. */
-export const nodeScript = (relative: string): { command: string; args: string[] } => ({
-  command: process.execPath,
-  args: ["--import", tsxLoader, inPackage(relative)],
-});
+/**
+ * Command line that runs one of this package's entry points from any directory.
+ * Named by its source path; the installed package runs the compiled file that came from it.
+ */
+export const nodeScript = (relative: string): { command: string; args: string[] } =>
+  compiled
+    ? { command: process.execPath, args: [inPackage(relative.replace(/^src\//, "dist/").replace(/\.tsx?$/, ".js"))] }
+    : { command: process.execPath, args: ["--import", tsxLoader!, inPackage(relative)] };
 
-/** Built-in profiles. A project config file will override and extend these in a later milestone. */
+/** The Claude Code adapter's entry point, wherever npm put the package. */
+function claudeAdapter(): string {
+  try {
+    const manifest = createRequire(import.meta.url).resolve("@agentclientprotocol/claude-agent-acp/package.json");
+    return join(dirname(manifest), "dist", "index.js");
+  } catch {
+    return inPackage("node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js");
+  }
+}
+
+/** A scripted agent for tests and demos. It is part of a checkout, not of the installed package. */
+const mockProfile: AgentProfile[] = compiled ? [] : [{ name: "mock", agent: "mock", ...nodeScript("test/fixtures/mock-agent.ts"), tags: ["test"] }];
+
+/** Built-in profiles. A project's config file can replace these and add its own. */
 export const defaultProfiles: AgentProfile[] = [
-  {
-    name: "mock",
-    agent: "mock",
-    ...nodeScript("test/fixtures/mock-agent.ts"),
-    tags: ["test"],
-  },
+  ...mockProfile,
   {
     name: "claude-code",
     agent: "claude-code",
     command: process.execPath,
-    args: [inPackage("node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js")],
+    args: [claudeAdapter()],
     tags: ["backend", "frontend", "review"],
     installHint: "Log in to Claude Code (run: claude), or set ANTHROPIC_API_KEY",
   },
