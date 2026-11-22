@@ -216,7 +216,7 @@ export function App({ gateway, title, initialMessages = [], openUrl }: AppProps)
           {list.length === 0 ? <Text dimColor>none yet</Text> : null}
           {list.slice(-(Math.max(4, size.rows - 7))).map((worker) => (
             <Text key={worker.id} wrap="truncate">
-              <Text color={stateColor(worker)}>{(worker.waitingOn ? "waiting" : worker.state).padEnd(8)}</Text> {worker.taskId}{" "}
+              <Text color={stateColor(worker)}>{(worker.stopping ? "stopping" : worker.waitingOn ? "waiting" : worker.state).padEnd(8)}</Text> {worker.taskId}{" "}
               <Text dimColor>
                 {worker.agent} {worker.id}
               </Text>

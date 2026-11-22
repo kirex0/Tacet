@@ -170,7 +170,7 @@ function WorkerList({ workers, selected, onSelect }: { workers: WorkerInfo[]; se
               <button key={worker.id} className="worker" aria-pressed={selected === worker.id} data-phase={phase} onClick={() => onSelect(worker.id)}>
                 <StatusDot phase={phase} />
                 <span>{worker.agent}</span>
-                <span className="worker-phase">{PHASE_LABEL[phase]}</span>
+                <span className="worker-phase">{worker.stopping ? "Stopping" : PHASE_LABEL[phase]}</span>
               </button>
             );
           })}
@@ -432,7 +432,7 @@ function Inspector({ worker, tools, onClose }: { worker: WorkerInfo; tools: Stat
           <Icon name="agent" size={22} />
         </Tile>
         <div>
-          <div className="label">{PHASE_LABEL[phase]}</div>
+          <div className="label">{worker.stopping ? "Stopping · writing its summary" : PHASE_LABEL[phase]}</div>
           <h2>{worker.taskId}</h2>
         </div>
         <button className="icon-button" onClick={onClose} aria-label="Close worker details">
@@ -529,10 +529,20 @@ function Inspector({ worker, tools, onClose }: { worker: WorkerInfo; tools: Stat
             </button>
           </form>
           <div className="inspector-actions">
-            {error ? <span className="error">{error}</span> : <span className="quiet">The conductor is told what you send.</span>}
-            <button className="danger" onClick={() => run(api("POST", `/workers/${worker.id}/stop`))}>
-              Stop worker
-            </button>
+            {error ? (
+              <span className="error">{error}</span>
+            ) : (
+              <span className="quiet">{worker.stopping ? "It is summarising where it got to." : "Stopping asks it for a summary first."}</span>
+            )}
+            {worker.stopping ? (
+              <button className="danger" onClick={() => run(api("POST", `/workers/${worker.id}/stop`, { now: true }))}>
+                Stop now
+              </button>
+            ) : (
+              <button className="danger" onClick={() => run(api("POST", `/workers/${worker.id}/stop`, {}))}>
+                Stop worker
+              </button>
+            )}
           </div>
         </footer>
       )}
