@@ -246,6 +246,7 @@ export type GatewayEventBody =
   | { type: "pr.changed"; pr: PullRequest; note: string }
   | { type: "schedule.changed"; schedules: ScheduleInfo[] }
   | { type: "schedule.ran"; name: string }
+  | { type: "notify.sent"; cardId: string; sent: boolean; error?: string }
   | { type: "worker.overlap"; workerId: string; overlaps: Array<{ with: string; files: string[] }>; fresh: string[] }
   | { type: "worker.turn_started"; worker: WorkerInfo }
   | { type: "worker.turn_ended"; worker: WorkerInfo }

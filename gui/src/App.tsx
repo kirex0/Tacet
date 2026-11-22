@@ -786,6 +786,12 @@ function SettingsView({ settings, theme, onTheme }: { settings: Settings; theme:
     ["Trust", settings.trustMode],
     ["Always ask me about", settings.alwaysHuman.map((c) => c.replace(/_/g, " ")).join(", ")],
     ["Worker limit", `${settings.maxWorkers} at once`],
+    [
+      "Notifications",
+      settings.notify
+        ? `Sent when a card has waited ${settings.notify.afterSeconds} seconds${settings.notify.includeBody ? ", with the card's text" : ", title only"}`
+        : "Off. Set notify.url in the config, or TACET_NOTIFY_URL.",
+    ],
     ["Schedules", settings.schedules.length ? settings.schedules.map((s) => `${s.name} (${s.when})`).join(" · ") : "None. Ask the conductor to do something regularly."],
     [
       "Review before merge",

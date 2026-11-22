@@ -261,6 +261,20 @@ To start every worker of a profile on a workflow, give the profile an `entry`:
 { "name": "sdlc", "agent": "claude-code", "command": "node", "args": ["..."], "entry": "/ai-sdlc" }
 ```
 
+### Notifications
+
+When a card has waited a minute with no answer, you are probably not at your desk. Tacet can post a message to a webhook so you find out: a Slack or Discord incoming webhook, an [ntfy](https://ntfy.sh) topic for a phone notification, or any address that takes JSON.
+
+```json
+{ "notify": { "url": "https://ntfy.sh/your-topic", "afterSeconds": 60 } }
+```
+
+A webhook address is usually a secret, and the config file may be committed. You can leave `url` out and set the `TACET_NOTIFY_URL` environment variable instead.
+
+The message carries the project name and the card's title. Set `"includeBody": true` to include the card's text too; it is off by default because a card can quote code or a command. Nothing is sent if you answer within the delay.
+
+Notifications only tell you. To answer, you go back to Tacet: the gateway listens on this machine only, so cards cannot be answered from a phone yet.
+
 ### Schedules
 
 Ask the conductor to do something regularly and it sets up a schedule: "every weekday at 9, check the open pull requests and tell me what needs me", "every two hours, run the dependency audit and fix what is safe to fix". You confirm each schedule on a card.
@@ -294,6 +308,7 @@ You can also tell the conductor directly: "remember that the integration tests n
 - **Worktrees are not a sandbox.** They stop workers overwriting each other. They do not stop an agent running any command it is allowed to.
 - **Budgets count turns, not money.** Cost is shown per worker only when the agent reports it.
 - **The event log is never trimmed.**
+- **Cards cannot be answered remotely.** Notifications tell you one is waiting; answering needs the machine Tacet runs on.
 - **Local and single-user only.** The auth, storage and runner layers are pluggable interfaces, but only the local implementations exist.
 - **macOS and Linux are untested.**
 - The web GUI's settings screen is read-only, and it shows the conductor's Markdown as plain text.
