@@ -4,6 +4,8 @@
  *
  *   npm run chat -- "Start two workers: ..." "status?"
  *   npm run chat -- --conductor kiro --worker mock "..."
+ *   npm run chat -- --worker ask "..."         no default agent: ask on a card when several are set up
+ *   npm run chat -- --auto-answer "..."        answer every card with its first option
  */
 import { AcpAdapter } from "../src/adapters/acp.js";
 import { defaultProfiles } from "../src/config.js";
@@ -25,6 +27,10 @@ const conductorProfile = flag("conductor") ?? "kiro";
 const defaultWorkerProfile = flag("worker") ?? conductorProfile;
 const trustMode = (flag("trust") ?? "standard") as TrustMode;
 const projectRoot = flag("cwd") ?? process.cwd();
+/** --auto-answer picks the first option of every card, so card flows can be checked unattended. */
+const autoAt = argv.indexOf("--auto-answer");
+const autoAnswer = autoAt !== -1;
+if (autoAnswer) argv.splice(autoAt, 1);
 const messages = argv;
 if (messages.length === 0) {
   console.error('usage: npm run chat -- [--conductor kiro] [--worker kiro] "message" ["next message" ...]');
@@ -40,7 +46,7 @@ const gateway = new Gateway({
   projectRoot,
   trustMode,
   conductorProfile,
-  defaultWorkerProfile,
+  defaultWorkerProfile: defaultWorkerProfile === "ask" ? undefined : defaultWorkerProfile,
 });
 await gateway.listen();
 
@@ -67,6 +73,34 @@ function print(event: GatewayEvent): void {
       break;
     case "worker.report":
       console.log(`          < worker ${event.workerId} report (${event.report.status}${event.report.structured ? "" : ", unstructured"}): ${event.report.summary.replace(/\s+/g, " ").slice(0, 200)}`);
+      break;
+    case "card.raised": {
+      const { card } = event;
+      console.log(`          ? card ${card.id} [${card.kind}] ${card.title}: ${card.body.replace(/\s+/g, " ").slice(0, 200)}`);
+      card.options.forEach((option, index) => console.log(`              ${index + 1}. ${option.label}`));
+      if (card.recommendation) console.log(`              recommended: ${card.recommendation}`);
+      if (autoAnswer) {
+        const first = card.options[0];
+        void gateway.answerCard(card.id, first ? { optionId: first.id } : { text: "Use your best judgement." });
+      }
+      break;
+    }
+    case "card.resolved": {
+      const { card } = event;
+      const answer = card.answer ? `: ${card.answer.text ?? card.options.find((o) => o.id === card.answer?.optionId)?.label}` : "";
+      console.log(`          ! card ${card.id} ${card.status}${answer}`);
+      break;
+    }
+    case "rule.changed": {
+      const shown = event.rules.map((r) => `[${r.scope}] ${r.kind === "routing" ? `route to ${[r.agent, r.model].filter(Boolean).join("/")}` : r.text}`);
+      console.log(`          = rules now: ${shown.join("; ") || "none"}`);
+      break;
+    }
+    case "question.asked":
+      console.log(`          ? worker ${event.workerId} asks (${event.category}, to ${event.route}): ${event.text}`);
+      break;
+    case "question.answered":
+      console.log(`          ! question answered by ${event.by}: ${event.answer}`);
       break;
     case "worker.ended":
       console.log(`          - worker ${event.worker.id} ${event.worker.state}${event.worker.error ? `: ${event.worker.error}` : ""}`);

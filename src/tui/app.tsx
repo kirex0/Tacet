@@ -1,11 +1,12 @@
 import { Box, Text, useApp, useInput } from "ink";
 import { useEffect, useMemo, useState } from "react";
-import type { ConductorState, GatewayEvent, WorkerInfo } from "../core/types.js";
+import type { Card, ConductorState, GatewayEvent, WorkerInfo } from "../core/types.js";
 
 /** The part of the gateway the TUI needs. An HTTP client can stand in for it later. */
 export interface TuiGateway {
   subscribe(listener: (event: GatewayEvent) => void, afterSeq?: number): Promise<() => void>;
   chat(text: string): void;
+  answerCard(cardId: string, answer: { optionId?: string; text?: string }): Promise<void>;
   shutdown(): Promise<void>;
 }
 
@@ -43,8 +44,16 @@ function wrap(text: string, width: number): string[] {
   return lines;
 }
 
-const stateColor = (state: WorkerInfo["state"]) =>
-  state === "running" || state === "starting" ? "yellow" : state === "idle" ? "green" : state === "failed" ? "red" : "gray";
+const stateColor = (worker: WorkerInfo) =>
+  worker.waitingOn
+    ? "magenta"
+    : worker.state === "running" || worker.state === "starting"
+      ? "yellow"
+      : worker.state === "idle"
+        ? "green"
+        : worker.state === "failed"
+          ? "red"
+          : "gray";
 
 export function App({ gateway, title, initialMessages = [] }: AppProps) {
   const { exit } = useApp();
@@ -53,8 +62,11 @@ export function App({ gateway, title, initialMessages = [] }: AppProps) {
   const [entries, setEntries] = useState<Entry[]>([]);
   const [streaming, setStreaming] = useState("");
   const [workers, setWorkers] = useState<Map<string, WorkerInfo>>(new Map());
+  const [cards, setCards] = useState<Card[]>([]);
   const [conductor, setConductor] = useState<ConductorState>("idle");
   const [input, setInput] = useState("");
+
+  const add = (entry: Entry) => setEntries((all) => [...all, entry].slice(-500));
 
   useEffect(() => {
     const onResize = () => setSize({ columns: stdout.columns ?? 100, rows: stdout.rows ?? 30 });
@@ -63,7 +75,6 @@ export function App({ gateway, title, initialMessages = [] }: AppProps) {
   }, [stdout]);
 
   useEffect(() => {
-    const add = (entry: Entry) => setEntries((all) => [...all, entry].slice(-500));
     const putWorker = (worker: WorkerInfo) => setWorkers((all) => new Map(all).set(worker.id, worker));
     const handle = (event: GatewayEvent) => {
       switch (event.type) {
@@ -79,7 +90,7 @@ export function App({ gateway, title, initialMessages = [] }: AppProps) {
           break;
         case "worker.started":
           putWorker({ ...event.worker, state: "running" });
-          add({ who: "info", text: `worker ${event.worker.id} started on ${event.worker.taskId} (${event.worker.agent})` });
+          add({ who: "info", text: `worker ${event.worker.id} started on ${event.worker.taskId} (${event.worker.agent}${event.worker.model ? `, ${event.worker.model}` : ""})` });
           break;
         case "worker.turn_ended":
         case "worker.ended":
@@ -91,6 +102,21 @@ export function App({ gateway, title, initialMessages = [] }: AppProps) {
         case "worker.report":
           add({ who: "info", text: `worker ${event.workerId} reported ${event.report.status}` });
           break;
+        case "question.asked":
+          add({ who: "info", text: `worker ${event.workerId} asked a question (${event.route === "card" ? "card for you" : "sent to the conductor"})` });
+          break;
+        case "question.answered":
+          add({ who: "info", text: `question answered by ${event.by === "human" ? "you" : "the conductor"}: ${event.answer}` });
+          break;
+        case "rule.changed":
+          add({ who: "info", text: `standing rules: ${event.rules.length}` });
+          break;
+        case "card.raised":
+          setCards((all) => [...all, event.card]);
+          break;
+        case "card.resolved":
+          setCards((all) => all.filter((card) => card.id !== event.card.id));
+          break;
       }
     };
     let unsubscribe: (() => void) | undefined;
@@ -101,6 +127,12 @@ export function App({ gateway, title, initialMessages = [] }: AppProps) {
     return () => unsubscribe?.();
   }, [gateway]);
 
+  const card = cards[0];
+  const answer = (reply: { optionId?: string; text?: string }) => {
+    if (!card) return;
+    gateway.answerCard(card.id, reply).catch((error: Error) => add({ who: "info", text: `could not answer: ${error.message}` }));
+  };
+
   useInput((typed, key) => {
     if (key.ctrl && typed === "c") {
       void gateway.shutdown().finally(() => exit());
@@ -108,22 +140,40 @@ export function App({ gateway, title, initialMessages = [] }: AppProps) {
     }
     if (key.return) {
       const message = input.trim();
-      if (message) gateway.chat(message);
       setInput("");
+      if (!message) return;
+      const reply = /^\/(?:a|answer)\s+(.+)$/s.exec(message);
+      if (reply) {
+        if (!card) add({ who: "info", text: "there is no open card to answer" });
+        else answer({ text: reply[1] });
+      } else gateway.chat(message);
     } else if (key.backspace || key.delete) {
       setInput((text) => text.slice(0, -1));
+    } else if (card && input === "" && /^[1-9]$/.test(typed) && card.options[Number(typed) - 1]) {
+      // With an empty input line, a digit answers the card on screen.
+      answer({ optionId: card.options[Number(typed) - 1]!.id });
     } else if (typed && !key.ctrl && !key.meta && !key.escape && !key.tab) {
       setInput((text) => text + typed);
     }
   });
 
   const chatWidth = Math.max(20, size.columns - WORKER_PANE - 6);
-  const chatHeight = Math.max(4, size.rows - 6);
+  const cardLines = useMemo(() => {
+    if (!card) return [];
+    const lines = [...wrap(card.title, chatWidth), ...wrap(card.body, chatWidth).slice(0, 5)];
+    card.options.forEach((option, index) => lines.push(...wrap(`${index + 1}. ${option.label}`, chatWidth)));
+    if (card.recommendation) lines.push(...wrap(`Recommended: ${card.recommendation}`, chatWidth));
+    const how = [card.options.length ? "press a number" : "", card.allowText ? "type /a <your answer>" : ""].filter(Boolean).join(" or ");
+    lines.push(`${how}${cards.length > 1 ? `   (${cards.length - 1} more waiting)` : ""}`);
+    return lines;
+  }, [card, cards.length, chatWidth]);
+
+  const chatHeight = Math.max(4, size.rows - 6 - (card ? cardLines.length + 2 : 0));
   const lines = useMemo(() => {
-    const all: Array<{ who: Entry["who"]; text: string; first: boolean }> = [];
+    const all: Array<{ who: Entry["who"]; text: string }> = [];
     const push = (entry: Entry) => {
       const label = entry.who === "info" ? "" : `${entry.who}: `;
-      wrap(label + entry.text, chatWidth).forEach((text, index) => all.push({ who: entry.who, text, first: index === 0 }));
+      for (const text of wrap(label + entry.text, chatWidth)) all.push({ who: entry.who, text });
     };
     entries.forEach(push);
     if (streaming.trim()) push({ who: "conductor", text: streaming });
@@ -147,13 +197,25 @@ export function App({ gateway, title, initialMessages = [] }: AppProps) {
         <Box flexDirection="column" width={WORKER_PANE} borderStyle="single" paddingX={1}>
           <Text bold>Workers</Text>
           {list.length === 0 ? <Text dimColor>none yet</Text> : null}
-          {list.slice(-(chatHeight - 1)).map((worker) => (
+          {list.slice(-(Math.max(4, size.rows - 7))).map((worker) => (
             <Text key={worker.id} wrap="truncate">
-              <Text color={stateColor(worker.state)}>{worker.state.padEnd(8)}</Text> {worker.taskId} <Text dimColor>{worker.agent} {worker.id}</Text>
+              <Text color={stateColor(worker)}>{(worker.waitingOn ? "waiting" : worker.state).padEnd(8)}</Text> {worker.taskId}{" "}
+              <Text dimColor>
+                {worker.agent} {worker.id}
+              </Text>
             </Text>
           ))}
         </Box>
       </Box>
+      {card ? (
+        <Box flexDirection="column" borderStyle="round" borderColor="magenta" paddingX={1}>
+          {cardLines.map((line, index) => (
+            <Text key={index} bold={index === 0} dimColor={index === cardLines.length - 1}>
+              {line || " "}
+            </Text>
+          ))}
+        </Box>
+      ) : null}
       <Box paddingX={1} justifyContent="space-between">
         <Text>
           <Text color="cyan">{"> "}</Text>
@@ -161,7 +223,7 @@ export function App({ gateway, title, initialMessages = [] }: AppProps) {
           <Text inverse> </Text>
         </Text>
         <Text dimColor>
-          conductor {conductor} · {running} running · Ctrl+C quits
+          conductor {conductor} · {running} running · {cards.length} card{cards.length === 1 ? "" : "s"} · Ctrl+C quits
         </Text>
       </Box>
     </Box>

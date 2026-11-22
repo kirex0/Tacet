@@ -84,6 +84,14 @@ function print(event: GatewayEvent): void {
       flushText(event.workerId);
       line(event.workerId, `perm   ${event.request.title ?? event.request.toolCallId} -> ${event.decision.outcome} (${event.decision.reason})`);
       break;
+    case "card.raised": {
+      // The spike has nobody to answer cards, so it declines them.
+      const { card } = event;
+      const decline = card.options.find((o) => /reject/i.test(o.id + o.label)) ?? card.options.at(-1);
+      line(card.workerId ?? "", `card   ${card.body} -> declined`);
+      if (decline) void gateway.answerCard(card.id, { optionId: decline.id });
+      break;
+    }
     case "worker.log":
       if (verbose) line(event.workerId, `stderr ${event.line}`);
       break;

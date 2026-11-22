@@ -38,9 +38,11 @@ export function normalizeUpdate(update: SessionNotification["update"]): WorkerUp
   }
 }
 
+class ModelError extends Error {}
+
 /** Drives any agent that speaks the Agent Client Protocol over stdio. */
 export class AcpAdapter implements AgentAdapter {
-  async start({ profile, cwd, runner, hooks, mcpServers = [] }: StartSessionOptions): Promise<AgentSession> {
+  async start({ profile, cwd, runner, hooks, mcpServers = [], model }: StartSessionOptions): Promise<AgentSession> {
     const proc = await runner.start({
       command: profile.command,
       args: profile.args ?? [],
@@ -81,6 +83,7 @@ export class AcpAdapter implements AgentAdapter {
     diedEarly.catch(() => {});
 
     let sessionId: string;
+    let availableModels: string[] = [];
     let resume = false;
     let needsLogin = false;
     try {
@@ -104,9 +107,21 @@ export class AcpAdapter implements AgentAdapter {
       };
       const session = await Promise.race([connection.agent.request("session/new", sessionRequest), diedEarly]);
       sessionId = session.sessionId;
+
+      // Model choice is not in stable ACP yet; agents that offer one list it on the session response.
+      const offered = (session as { models?: { availableModels?: Array<{ modelId: string }> } }).models;
+      availableModels = offered?.availableModels?.map((m) => m.modelId) ?? [];
+      if (model) {
+        if (!availableModels.includes(model)) {
+          const detail = availableModels.length ? `available: ${availableModels.join(", ")}` : "it offers no model choice";
+          throw new ModelError(`${profile.agent} cannot run model "${model}" (${detail})`);
+        }
+        await Promise.race([connection.agent.request("session/set_model", { sessionId, modelId: model }), diedEarly]);
+      }
     } catch (error) {
       connection.close();
       proc.kill();
+      if (error instanceof ModelError) throw error;
       // The connection can report "closed" before the exit is observed; the exit says more.
       const exit = await proc.exited;
       const stderr = stderrTail.join(" ");
@@ -122,6 +137,7 @@ export class AcpAdapter implements AgentAdapter {
     return {
       sessionId,
       capabilities: { resume, needsLogin },
+      availableModels,
       exited: proc.exited,
       async prompt(text) {
         const response = await connection.agent.request("session/prompt", {
