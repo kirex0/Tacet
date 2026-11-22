@@ -23,6 +23,7 @@ type Source = ThemeEntry["source"];
 const SOURCES: Source[] = ["builtin", "user", "project"];
 const ID = /^[a-z0-9][a-z0-9-]{0,39}$/;
 const DEBOUNCE_MS = 200;
+const POLL_MS = 2000;
 const FALLBACK_ID = "tacet";
 
 interface Slot { source: Source; id: string; good?: ThemeFile; problems?: ThemeProblem[] }
@@ -34,6 +35,7 @@ export class ThemeStore {
   private readonly listeners = new Set<(state: AppearanceState, note?: string) => void>();
   private readonly watchers: FSWatcher[] = [];
   private timer: NodeJS.Timeout | undefined;
+  private poll: NodeJS.Timeout | undefined;
   private appearance: Appearance = { ...DEFAULT_APPEARANCE };
   private entries: ThemeEntry[] = [];
 
@@ -86,6 +88,8 @@ export class ThemeStore {
 
   close(): void {
     clearTimeout(this.timer);
+    clearInterval(this.poll);
+    this.poll = undefined;
     for (const w of this.watchers.splice(0)) w.close();
     this.listeners.clear();
   }
@@ -96,7 +100,13 @@ export class ThemeStore {
   }
 
   private notify(state: AppearanceState, note?: string): void {
-    for (const listener of [...this.listeners]) listener(state, note);
+    for (const listener of [...this.listeners]) {
+      try {
+        listener(state, note);
+      } catch {
+        // One bad listener must not starve the others.
+      }
+    }
   }
 
   /** Re-reads every folder. Returns a note for each file whose problems are new since the last scan. */
@@ -194,19 +204,45 @@ export class ThemeStore {
   }
 
   private startWatching(): void {
-    const dirs = new Set(this.dirs.map((d) => d.dir));
-    if (this.appearanceFile) dirs.add(dirname(this.appearanceFile));
-    for (const dir of dirs) {
-      try {
-        const w = watch(dir, () => {
-          clearTimeout(this.timer);
-          this.timer = setTimeout(() => this.reload(), DEBOUNCE_MS);
-        });
-        w.on("error", () => {});
-        this.watchers.push(w);
-      } catch {
-        // A folder that does not exist yet is simply not watched.
+    const missing = new Set(this.dirs.map((d) => d.dir));
+    if (this.appearanceFile) missing.add(dirname(this.appearanceFile));
+    const attach = (): boolean => {
+      for (const dir of [...missing]) {
+        try {
+          const w = watch(dir, () => this.later());
+          w.on("error", () => {});
+          this.watchers.push(w);
+          missing.delete(dir);
+        } catch {
+          // Not there yet; the poll below picks it up when it appears.
+        }
       }
-    }
+      return missing.size === 0;
+    };
+    if (attach()) return;
+    // Folders such as ~/.tacet/themes are created while Tacet runs, and a missing folder cannot be watched.
+    this.poll = setInterval(() => {
+      const before = missing.size;
+      if (attach()) {
+        clearInterval(this.poll);
+        this.poll = undefined;
+      }
+      // Files may have landed between the folder appearing and the watcher attaching.
+      if (missing.size < before) this.later();
+    }, POLL_MS);
+    this.poll.unref();
+  }
+
+  // Runs from timers, where a throw would take the process down.
+  private later(): void {
+    clearTimeout(this.timer);
+    this.timer = setTimeout(() => {
+      try {
+        this.reload();
+      } catch {
+        // The next change retries.
+      }
+    }, DEBOUNCE_MS);
+    this.timer.unref();
   }
 }

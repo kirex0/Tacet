@@ -161,4 +161,28 @@ describe("theme store", () => {
     await Promise.race([changed, new Promise((_, no) => setTimeout(() => no(new Error("no change seen")), 5000).unref())]);
     assert.equal(store.state().appearance.motion, "full");
   });
+
+  it("a folder created after start is watched once it appears", async () => {
+    const store = new ThemeStore({ userDir, appearanceFile, watch: true });
+    stores.push(store);
+    store.setAppearance({ theme: "tacet" });
+    const changed = new Promise<void>((resolve) => store.onChange(() => resolve()));
+    // The chosen theme arriving from a folder that did not exist is the visible change.
+    writeFileSync(appearanceFile, JSON.stringify({ theme: "late" }));
+    writeTheme(userDir, "late", { name: "Late" });
+    await Promise.race([changed, new Promise((_, no) => setTimeout(() => no(new Error("no change seen")), 10000).unref())]);
+    assert.ok(store.list().some((e) => e.id === "late"));
+    assert.equal(store.state().theme.id, "late");
+  });
+
+  it("a throwing listener does not stop the others", () => {
+    const store = open();
+    let got = 0;
+    store.onChange(() => {
+      throw new Error("boom");
+    });
+    store.onChange(() => got++);
+    store.setAppearance({ motion: "off" });
+    assert.equal(got, 1);
+  });
 });
