@@ -1,5 +1,7 @@
 import { Box, Text } from "ink";
+import { useContext } from "react";
 import { COMMANDS, parseCommand, workflowOf, type Completion, type CompletionItem } from "../core/commands.js";
+import { paint, ThemeContext } from "./theme.js";
 
 /** Most items on screen at once; headings and the usage line come on top of this. */
 export const VISIBLE = 8;
@@ -72,23 +74,25 @@ export function popupLines(input: string, completion: Completion | undefined, pi
   return lines;
 }
 
-export function Popup({ lines }: { lines: PopupLine[] }) {
+export function Popup({ lines, background }: { lines: PopupLine[]; background?: string }) {
+  const theme = useContext(ThemeContext);
   if (lines.length === 0) return null;
+  const faint = paint(theme, "textFaint");
   return (
-    <Box flexDirection="column" paddingX={1}>
+    <Box flexDirection="column" paddingX={1} backgroundColor={background}>
       {lines.map((line, index) =>
         line.kind === "heading" ? (
-          <Text key={index} bold dimColor wrap="truncate">
+          <Text key={index} bold {...paint(theme, "textMuted")} wrap="truncate">
             {line.text}
           </Text>
         ) : line.kind === "usage" ? (
-          <Text key={index} dimColor wrap="truncate">
+          <Text key={index} {...faint} wrap="truncate">
             {line.text}
           </Text>
         ) : (
           <Text key={index} inverse={line.selected} wrap="truncate">
             {line.text}
-            <Text dimColor={!line.selected}>{line.detail}</Text>
+            <Text {...(line.selected ? {} : faint)}>{line.detail}</Text>
           </Text>
         ),
       )}

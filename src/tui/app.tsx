@@ -1,11 +1,15 @@
 import { Box, Text, useApp, useInput } from "ink";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { Card, ChatBlock, ConductorState, GatewayEvent, ModelChoice, ModelSettings, ScheduleInfo, ScheduleRun, WorkerInfo } from "../core/types.js";
-import type { Appearance, AppearanceState } from "../theme/appearance.js";
+import { effectiveMotion, type Appearance, type AppearanceState } from "../theme/appearance.js";
+import { isTerminalReply } from "../theme/detect.js";
+import { resolveTheme, type Capabilities } from "../theme/resolve.js";
+import { displayState } from "../theme/states.js";
 import type { ThemeEntry } from "../theme/store.js";
 import { complete, parseCommand } from "../core/commands.js";
 import { blockLines, wrap } from "./blocks.js";
 import { accepted, enterAccepts, fresh, helpText, move, Popup, popupLines, type Pick } from "./complete.js";
+import { borderProps, paint, ThemeContext, titledTop, workerRow } from "./theme.js";
 
 /** The part of the gateway the TUI needs. An HTTP client can stand in for it later. */
 export interface TuiGateway {
@@ -40,6 +44,11 @@ export interface AppProps {
   initialMessages?: string[];
   /** Opens a URL in the user's browser. */
   openUrl?: (url: string) => void;
+  /** What the terminal can draw, found before the first render. */
+  caps: Capabilities;
+  /** The terminal's own background, when it answered the query. */
+  background: "dark" | "light" | undefined;
+  signals: { reduced: boolean; ssh: boolean };
 }
 
 const WORKER_PANE = 34;
@@ -58,18 +67,7 @@ function untilDue(iso: string): string {
 const modelLine = (who: string, slot: { profile: string | null; model: string | null }) =>
   `${who}: ${slot.profile ? `${slot.profile}, ${slot.model ?? "the agent's default model"}` : "asks which agent each time"}`;
 
-const stateColor = (worker: WorkerInfo) =>
-  worker.waitingOn
-    ? "magenta"
-    : worker.state === "running" || worker.state === "starting"
-      ? "yellow"
-      : worker.state === "idle"
-        ? "green"
-        : worker.state === "failed"
-          ? "red"
-          : "gray";
-
-export function App({ gateway, title, initialMessages = [], openUrl }: AppProps) {
+export function App({ gateway, title, initialMessages = [], openUrl, caps, background, signals }: AppProps) {
   const { exit } = useApp();
   const stdout = process.stdout;
   const [size, setSize] = useState({ columns: stdout.columns ?? 100, rows: stdout.rows ?? 30 });
@@ -85,6 +83,9 @@ export function App({ gateway, title, initialMessages = [], openUrl }: AppProps)
   /** The text Esc closed the list for; it stays closed until the text changes. */
   const [dismissed, setDismissed] = useState<string | null>(null);
   const askedModels = useRef(false);
+  const [state, setState] = useState<AppearanceState>(() => gateway.getAppearance());
+  /** True once /motion was used in this session: an explicit choice beats the reduced-motion and ssh hints. */
+  const [explicitMotion, setExplicitMotion] = useState(false);
 
   const add = (entry: Entry) => setEntries((all) => [...all, entry].slice(-500));
 
@@ -98,6 +99,11 @@ export function App({ gateway, title, initialMessages = [], openUrl }: AppProps)
   useEffect(() => {
     gateway.workflowCommands().then(setFlows).catch(() => {});
   }, [gateway]);
+
+  useEffect(() => gateway.onAppearance((next, note) => {
+    setState(next);
+    if (note) add({ who: "info", text: note });
+  }), [gateway]);
 
   useEffect(() => {
     const putWorker = (worker: WorkerInfo) => setWorkers((all) => new Map(all).set(worker.id, worker));
@@ -199,6 +205,9 @@ export function App({ gateway, title, initialMessages = [], openUrl }: AppProps)
   }, [gateway]);
 
   const card = cards[0];
+  const { appearance } = state;
+  // Read on each render like the schedules: the list is short and the files can change under us.
+  const themes = gateway.listThemes().filter((t) => t.file && !t.problems?.length);
   const answer = (reply: { optionId?: string; text?: string }) => {
     if (!card) return;
     gateway.answerCard(card.id, reply).catch((error: Error) => add({ who: "info", text: `could not answer: ${error.message}` }));
@@ -215,6 +224,38 @@ export function App({ gateway, title, initialMessages = [], openUrl }: AppProps)
       .then(() => add({ who: "info", text: `worker ${worker.id} stopped` }))
       .catch((error: Error) => add({ who: "info", text: `could not stop worker ${worker.id}: ${error.message}` }));
     if (!now && worker.state === "running") add({ who: "info", text: `stopping worker ${worker.id}; it writes a summary first (/stop ${worker.id} now skips it)` });
+  };
+
+  const appearanceCommand = (name: "theme" | "motion" | "scene", args: string, usage: string, tell: (text: string) => void) => {
+    const [first, second, ...extra] = args.split(/\s+/).filter(Boolean);
+    const change = (patch: Partial<Appearance>, done: (next: AppearanceState) => string) => {
+      try {
+        const next = gateway.setAppearance(patch);
+        setState(next);
+        tell(done(next));
+      } catch (error) {
+        tell(`${(error as Error).message}\nusage: ${usage}`);
+      }
+    };
+    if (name === "theme" && !first) {
+      const motionNow = effectiveMotion(appearance.motion, { ...signals, explicit: explicitMotion });
+      const rows = themes.map((t) => `${t.id === state.theme.id ? theme.glyphs.bullet : " "} ${t.id.padEnd(14)} ${t.name} ${theme.glyphs.separator} ${t.source}`);
+      tell([...rows, `mode ${appearance.mode} (drawn ${theme.mode}) ${theme.glyphs.separator} motion ${motionNow} ${theme.glyphs.separator} scene ${appearance.scene}`, `switch with ${usage}; /theme mode auto|dark|light`].join("\n"));
+    } else if (name === "theme" && first === "mode") {
+      const mode = second as Appearance["mode"];
+      if (!["auto", "dark", "light"].includes(mode) || extra.length) tell("usage: /theme mode auto|dark|light");
+      else change({ mode }, () => `mode is now ${mode}`);
+    } else if (name === "theme") {
+      if (second) tell(`usage: ${usage}`);
+      else change({ theme: first! }, (next) => `theme is now ${next.theme.file.name}`);
+    } else {
+      const allowed = name === "motion" ? ["off", "calm", "full"] : ["off", "small", "tall"];
+      if (!first || !allowed.includes(first) || second) tell(`usage: ${usage}`);
+      else {
+        if (name === "motion") setExplicitMotion(true);
+        change({ [name]: first } as Partial<Appearance>, () => `${name} is now ${first}`);
+      }
+    }
   };
 
   /** Runs what was typed: a Tacet command, or else a message to the conductor (workflows too; the gateway adds the note). */
@@ -286,6 +327,8 @@ export function App({ gateway, title, initialMessages = [], openUrl }: AppProps)
           );
         }
       }
+    } else if (name === "theme" || name === "motion" || name === "scene") {
+      appearanceCommand(name, args, parsed!.command.usage, tell);
     } else if (name === "a") {
       if (!args) tell("usage: /a <text>");
       else if (!card) tell("there is no open card to answer");
@@ -305,8 +348,9 @@ export function App({ gateway, title, initialMessages = [], openUrl }: AppProps)
         schedules: gateway.listSchedules().map((s) => ({ name: s.name, paused: s.paused })),
         workers: [...workers.values()].filter((w) => w.state !== "stopped" && w.state !== "failed").map((w) => ({ id: w.id, taskId: w.taskId, state: w.state })),
         hasTextCard: Boolean(card?.allowText),
+        themes: themes.map((t) => ({ id: t.id, name: t.name })),
       }),
-    [input, flows, models, workers, card, gateway, entries],
+    [input, flows, models, workers, card, gateway, entries, state],
   );
   // Esc closes the list for this text only: any change to the text opens it again, even back to the same words.
   useEffect(() => {
@@ -317,6 +361,18 @@ export function App({ gateway, title, initialMessages = [], openUrl }: AppProps)
   const active = pick.forInput === input ? pick : fresh(input);
   const open = items.length > 0;
   const highlighted = items[Math.min(active.hi, items.length - 1)];
+
+  // While the list is open on /theme, the highlighted theme is drawn instead; closing the list puts the chosen one back.
+  const previewing = open && /^\/theme\s/i.test(input) ? themes.find((t) => t.id === highlighted?.label) : undefined;
+  const shownTheme = previewing ?? { id: state.theme.id, file: state.theme.file };
+  const mode = appearance.mode === "auto" ? (background ?? "dark") : appearance.mode;
+  const theme = useMemo(
+    () => resolveTheme(shownTheme.id, shownTheme.file!, { mode, caps, accent: appearance.accent }),
+    [shownTheme.id, shownTheme.file, mode, caps, appearance.accent],
+  );
+  const painted = appearance.paintBackground && caps.depth !== "none";
+  const bg = painted ? theme.colors.bg : undefined;
+  const surface = painted ? theme.colors.surface : undefined;
 
   useEffect(() => {
     // The conductor's model catalogue is asked for the first time /model is typed; a failure leaves the list without values.
@@ -330,6 +386,8 @@ export function App({ gateway, title, initialMessages = [], openUrl }: AppProps)
   }, [input, gateway]);
 
   useInput((typed, key) => {
+    // A terminal's late answer to the background query arrives as typing; it is not for the input line.
+    if (isTerminalReply(typed)) return;
     if (key.ctrl && typed === "c") {
       void gateway.shutdown().finally(() => exit());
       return;
@@ -377,7 +435,7 @@ export function App({ gateway, title, initialMessages = [], openUrl }: AppProps)
     const push = (entry: Entry) => {
       if (entry.who === "block") {
         // Drawn from current worker state on every render, so a workers block stays live.
-        for (const text of blockLines(entry.block, workers.values(), chatWidth)) all.push({ who: "block", text });
+        for (const text of blockLines(entry.block, workers.values(), chatWidth, theme.glyphs)) all.push({ who: "block", text });
         return;
       }
       const label = entry.who === "info" ? "" : `${entry.who}: `;
@@ -386,57 +444,70 @@ export function App({ gateway, title, initialMessages = [], openUrl }: AppProps)
     entries.forEach(push);
     if (streaming.trim()) push({ who: "conductor", text: streaming });
     return all.slice(-chatHeight);
-  }, [entries, streaming, workers, chatWidth, chatHeight]);
+  }, [entries, streaming, workers, chatWidth, chatHeight, theme]);
 
   const list = [...workers.values()];
   const running = list.filter((w) => w.state === "running" || w.state === "starting").length;
   const status = `conductor ${conductor} · ${running} running · ${cards.length} card${cards.length === 1 ? "" : "s"}`;
   // The longest line that fits beside what is typed. The README lists everything either way.
-  const hints = [`${status} · / lists commands, Tab completes · Ctrl+C quits`, `${status} · / lists commands · Ctrl+C quits`, `/ lists commands · Ctrl+C quits`, "/ for commands"];
+  const dot = ` ${theme.glyphs.separator} `;
+  const hints = [[status, "/ lists commands, Tab completes", "Ctrl+C quits"].join(dot), [status, "/ lists commands", "Ctrl+C quits"].join(dot), ["/ lists commands", "Ctrl+C quits"].join(dot), "/ for commands"];
   const hint = hints.find((line) => line.length + input.length + 6 <= size.columns) ?? "";
 
+  const chatPane = size.columns - WORKER_PANE;
+  const edge = paint(theme, "border");
+  const roleOf = (who: Entry["who"]) => paint(theme, who === "you" ? "accent" : who === "info" ? "textFaint" : "text");
+
   return (
-    <Box flexDirection="column" width={size.columns} height={size.rows - 1}>
-      <Box flexGrow={1}>
-        <Box flexDirection="column" flexGrow={1} borderStyle="single" paddingX={1}>
-          <Text bold>{title}</Text>
-          {lines.map((line, index) => (
-            <Text key={index} dimColor={line.who === "info"} color={line.who === "you" ? "cyan" : undefined}>
-              {line.text || " "}
-            </Text>
-          ))}
+    <ThemeContext.Provider value={theme}>
+      <Box flexDirection="column" width={size.columns} height={size.rows - 1} backgroundColor={bg}>
+        <Box flexGrow={1}>
+          <Box flexDirection="column" flexGrow={1}>
+            <Text {...edge} wrap="truncate">{titledTop(theme, title, chatPane)}</Text>
+            <Box flexDirection="column" flexGrow={1} {...borderProps(theme, "border")} borderTop={false} paddingX={1}>
+              {lines.map((line, index) => (
+                <Text key={index} {...roleOf(line.who)}>
+                  {line.text || " "}
+                </Text>
+              ))}
+            </Box>
+          </Box>
+          <Box flexDirection="column" width={WORKER_PANE}>
+            <Text {...edge} wrap="truncate">{titledTop(theme, "Workers", WORKER_PANE)}</Text>
+            <Box flexDirection="column" flexGrow={1} {...borderProps(theme, "border")} borderTop={false} paddingX={1}>
+              {list.length === 0 ? <Text {...paint(theme, "textFaint")}>none yet</Text> : null}
+              {list.slice(-(Math.max(4, size.rows - 7))).map((worker) => {
+                const shown = displayState(worker);
+                const row = workerRow(theme, worker, theme.worker[shown].frames[0] ?? "", WORKER_PANE - 4);
+                const mark = paint(theme, row.role);
+                return (
+                  <Text key={worker.id} wrap="truncate">
+                    <Text {...mark}>{row.glyph}</Text> {row.task} <Text {...mark}>{row.word}</Text> <Text {...paint(theme, "textFaint")}>{row.rest}</Text>
+                  </Text>
+                );
+              })}
+            </Box>
+          </Box>
         </Box>
-        <Box flexDirection="column" width={WORKER_PANE} borderStyle="single" paddingX={1}>
-          <Text bold>Workers</Text>
-          {list.length === 0 ? <Text dimColor>none yet</Text> : null}
-          {list.slice(-(Math.max(4, size.rows - 7))).map((worker) => (
-            <Text key={worker.id} wrap="truncate">
-              <Text color={stateColor(worker)}>{(worker.stopping ? "stopping" : worker.waitingOn ? "waiting" : worker.state).padEnd(8)}</Text> {worker.taskId}{" "}
-              <Text dimColor>
-                {worker.agent} {worker.id}
+        {card ? (
+          <Box flexDirection="column" {...borderProps(theme, "warning")} paddingX={1} backgroundColor={surface}>
+            {cardLines.map((line, index) => (
+              <Text key={index} bold={index === 0} {...(index === cardLines.length - 1 ? paint(theme, "textFaint") : {})}>
+                {line || " "}
               </Text>
-            </Text>
-          ))}
+            ))}
+          </Box>
+        ) : null}
+        <Popup lines={popup} background={surface} />
+        <Box paddingX={1} justifyContent="space-between">
+          <Text>
+            <Text {...paint(theme, "accent")}>{theme.glyphs.prompt}</Text>
+            {input}
+            <Text inverse> </Text>
+          </Text>
+          <Text {...paint(theme, "textFaint")}>{hint}</Text>
         </Box>
       </Box>
-      {card ? (
-        <Box flexDirection="column" borderStyle="round" borderColor="magenta" paddingX={1}>
-          {cardLines.map((line, index) => (
-            <Text key={index} bold={index === 0} dimColor={index === cardLines.length - 1}>
-              {line || " "}
-            </Text>
-          ))}
-        </Box>
-      ) : null}
-      <Popup lines={popup} />
-      <Box paddingX={1} justifyContent="space-between">
-        <Text>
-          <Text color="cyan">{"> "}</Text>
-          {input}
-          <Text inverse> </Text>
-        </Text>
-        <Text dimColor>{hint}</Text>
-      </Box>
-    </Box>
+    </ThemeContext.Provider>
   );
 }

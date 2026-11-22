@@ -406,6 +406,10 @@ test("the terminal renders every block as plain lines that fit the pane", () => 
     ["Plan", "  [x] Read", "  [~] Write a much", "      longer step", "      here", "  [ ] Test"],
   );
 
+  assert.deepEqual(
+    blockLines({ id: "b3", type: "plan", title: "Plan", items: [{ text: "Read", status: "done" }, { text: "Write", status: "doing" }, { text: "Test", status: "todo" }] }, [], 20, { planDone: "✓", planDoing: "◐", planTodo: "○" }),
+    ["Plan", "  ✓ Read", "  ◐ Write", "  ○ Test"],
+  );
   assert.deepEqual(blockLines({ id: "b4", type: "link", title: "PROJ-12", url: "https://example.com/browse/PROJ-12", source: "Jira", state: "Open" }, [], 60), [
     "PROJ-12 (Jira · Open)",
     "https://example.com/browse/PROJ-12",

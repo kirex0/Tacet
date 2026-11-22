@@ -23,6 +23,7 @@ import { version } from "./config.js";
 import type { Card, WorkerInfo } from "./core/types.js";
 import type { Gateway } from "./gateway.js";
 import { SqliteStorage } from "./providers/sqlite.js";
+import { detectCapabilities, motionSignals, queryBackground } from "./theme/detect.js";
 import { createGateway, databasePath, parseFlags, resolveSettings } from "./settings.js";
 
 const { flags, rest } = parseFlags(process.argv.slice(2));
@@ -172,14 +173,21 @@ Flags: --conductor <profile>  --worker <profile|ask>  --trust <ask|standard|trus
       const { gateway, settings, token } = createGateway(flags);
       await gateway.listen();
       const withdraw = register(gateway, token, false);
+      // Asked before Ink takes over stdin, so the terminal's answer is not read as typing.
+      const caps = detectCapabilities(process.env, process.platform);
+      const background = await queryBackground(process.stdin, process.stdout, process.env);
+      const signals = motionSignals(process.env);
       const app = render(
         createElement(App, {
           gateway,
           title: `Tacet · conductor ${settings.conductor} · workers ${settings.workerLabel} · ${settings.projectRoot}`,
           initialMessages: rest,
           openUrl,
+          caps,
+          background,
+          signals,
         }),
-        { exitOnCtrlC: false },
+        { exitOnCtrlC: false, incrementalRendering: true, maxFps: 15 },
       );
       await app.waitUntilExit();
       withdraw();
