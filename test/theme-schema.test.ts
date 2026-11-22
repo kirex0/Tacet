@@ -196,3 +196,14 @@ test("a glyph is one line of at most four cells", () => {
   assert.ok(hasPath(load((t) => (t.glyphs.prompt = "12345")).errors, "glyphs.prompt"));
   assert.ok(hasPath(load((t) => (t.glyphs.prompt = "a\nb")).errors, "glyphs.prompt"));
 });
+
+test("empty or enormous sprites and animations give errors, never a throw", () => {
+  const sprite = (s: Json) => load((t) => (t.scene.actors.sprites[0] = s));
+  for (const s of [{ frames: [] }, { art: [] }, { frames: [[]] }, { art: Array.from({ length: 60000 }, () => "") }]) {
+    const out = sprite(s);
+    assert.ok(hasPath(out.errors, "scene.actors.sprites[0]"), JSON.stringify(s).slice(0, 40));
+    assert.equal(out.theme, undefined);
+  }
+  const frames = load((t) => (t.motion.worker.running.frames = []));
+  assert.ok(frames.errors.length > 0);
+});

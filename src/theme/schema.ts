@@ -324,8 +324,9 @@ function checkScene(scene: SceneFile, err: Report): void {
     if (s.left) checkSprite(`${path}.left`, s.left);
     if ((s.art === undefined) === (s.frames === undefined)) return err(path, "a sprite needs exactly one of art or frames");
     const list = s.art ? [s.art] : s.frames!;
+    if (list.length === 0) return err(path, "a sprite needs at least one frame");
     if (list.length > MAX_SPRITE_FRAMES) return err(path, `a sprite has at most ${MAX_SPRITE_FRAMES} frames; this has ${list.length}`);
-    if (list.some((f) => f.length === 0)) return err(path, "a sprite frame needs at least one line");
+    if (list.some((f) => f.length === 0 || f.length > MAX_SPRITE_HEIGHT)) return err(path, `a sprite frame needs 1 to ${MAX_SPRITE_HEIGHT} lines`);
     let clean = true;
     list.forEach((lines, f) =>
       lines.forEach((line, row) => {
@@ -337,7 +338,7 @@ function checkScene(scene: SceneFile, err: Report): void {
       }),
     );
     if (!clean) return;
-    const size = (lines: string[]) => ({ w: Math.max(...lines.map(cells)), h: lines.length });
+    const size = (lines: string[]) => ({ w: lines.reduce((m, l) => Math.max(m, cells(l)), 0), h: lines.length });
     const base = size(list[0]!);
     if (list.some((f) => size(f).w !== base.w || size(f).h !== base.h)) return err(path, "all frames of a sprite must be the same size");
     if (base.w > MAX_SPRITE_WIDTH || base.h > MAX_SPRITE_HEIGHT) return err(path, `a sprite is at most ${MAX_SPRITE_WIDTH} x ${MAX_SPRITE_HEIGHT} cells; this is ${base.w} x ${base.h}`);
