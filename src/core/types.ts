@@ -84,6 +84,8 @@ export interface WorkerInfo {
   tags: string[];
   phase?: string;
   model?: string;
+  /** The schedule run whose turn started this worker. Its reports and questions belong to that run. */
+  scheduleRun?: string;
   /** Set while the worker is waiting for an answer to a question it asked. */
   waitingOn?: string;
   /** The workflow command this worker was started on, when it runs one of the agent's own workflows. */
@@ -168,12 +170,46 @@ export interface CardOption {
 }
 
 /** A prompt the conductor is sent on a timer. */
+/** Which models Tacet runs, and the names the human can use for them. A null model means the agent's own default. */
+export interface ModelSettings {
+  conductor: { profile: string | null; model: string | null };
+  /** A null profile means "ask": the agent is chosen per task. */
+  /** Workers have no model of Tacet's own: the agent's configuration decides unless a request or a routing rule names one. */
+  worker: { profile: string | null };
+  reviewModel: string | null;
+  aliases: Record<string, string>;
+}
+
 export interface ScheduleInfo {
   name: string;
   prompt: string;
   /** In words: "every 2 hours", "at 09:00 on mon, tue". */
   when: string;
+  /** When the timer last fired it. A run started with "run now" does not move this. */
   lastRun?: string;
+  paused: boolean;
+  /** When the timer will next fire it. Absent while paused. A time already past means it is due now. */
+  nextDue?: string;
+  /** How the newest run, started by the timer or by hand, stands. */
+  lastRunStatus?: ScheduleRun["status"];
+  /** How many runs are kept for it. */
+  runs: number;
+}
+
+/** One time a schedule fired, and everything that came of it. */
+export interface ScheduleRun {
+  id: string;
+  schedule: string;
+  trigger: "timer" | "manual";
+  startedAt: string;
+  endedAt?: string;
+  status: "running" | "needs_you" | "done" | "failed";
+  /** What the conductor was sent. */
+  prompt: string;
+  /** What the conductor said, one entry per turn it spent on this run, each at most 4000 characters. */
+  replies: string[];
+  workers: Array<{ id: string; taskId: string; agent: string; model?: string; state: string; report?: { status: string; summary: string } }>;
+  error?: string;
 }
 
 /** A pull request Tacet opened for a task and is watching. */
@@ -218,6 +254,8 @@ export interface Card {
   recommendation?: string;
   workerId?: string;
   taskId?: string;
+  /** The schedule run this card was raised for, so the run can say it is waiting on the human. */
+  scheduleRun?: string;
   status: "open" | "answered" | "expired";
   answer?: { optionId?: string; text?: string };
   createdAt: string;
@@ -245,7 +283,9 @@ export type GatewayEventBody =
   | { type: "worker.review"; workerId: string; review?: Review }
   | { type: "pr.changed"; pr: PullRequest; note: string }
   | { type: "schedule.changed"; schedules: ScheduleInfo[] }
-  | { type: "schedule.ran"; name: string }
+  | { type: "schedule.ran"; name: string; run: string }
+  | { type: "schedule.run"; run: ScheduleRun }
+  | { type: "models.changed"; models: ModelSettings }
   | { type: "notify.sent"; cardId: string; sent: boolean; error?: string }
   | { type: "worker.overlap"; workerId: string; overlaps: Array<{ with: string; files: string[] }>; fresh: string[] }
   | { type: "worker.turn_started"; worker: WorkerInfo }

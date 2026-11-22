@@ -1,5 +1,5 @@
 import { useEffect, useReducer, useState } from "react";
-import type { Card, ChatBlock, ConductorState, GatewayEvent, Rule, WorkerInfo } from "../../src/core/types.ts";
+import type { Card, ChatBlock, ConductorState, GatewayEvent, ModelSettings, Rule, ScheduleInfo, ScheduleRun, WorkerInfo } from "../../src/core/types.ts";
 
 export interface Settings {
   projectRoot: string;
@@ -13,7 +13,8 @@ export interface Settings {
   checks: Array<{ name: string; command: string }>;
   watch: { repeatLimit: number; silentMinutes: number; maxTurnMinutes: number };
   review: "optional" | "required" | "off";
-  schedules: Array<{ name: string; prompt: string; when: string; lastRun?: string }>;
+  schedules: ScheduleInfo[];
+  models: ModelSettings;
   notify: { afterSeconds: number; includeBody: boolean } | null;
   turnsToday: number;
   profiles: Array<{ name: string; agent: string; tags: string[]; available: boolean }>;
@@ -36,6 +37,10 @@ export interface State {
   tools: Record<string, Array<{ id: string; title: string; status: string }>>;
   cards: Card[];
   rules: Rule[];
+  models: ModelSettings | null;
+  schedules: ScheduleInfo[];
+  /** Run history by schedule name, newest first. Loaded once at start, then kept current by events. */
+  runs: Record<string, ScheduleRun[]>;
   lastSeq: number;
 }
 
@@ -48,14 +53,28 @@ export const initial: State = {
   tools: {},
   cards: [],
   rules: [],
+  models: null,
+  schedules: [],
+  runs: {},
   lastSeq: 0,
 };
 
-type Action = { type: "event"; event: GatewayEvent } | { type: "rules"; rules: Rule[] };
+type Action =
+  | { type: "event"; event: GatewayEvent }
+  | { type: "snapshot"; rules: Rule[]; models: ModelSettings; schedules: ScheduleInfo[] }
+  | { type: "runs"; name: string; runs: ScheduleRun[] };
+
+/** Newest first, one entry per run id, at most the 30 the gateway keeps. */
+const mergeRuns = (list: ScheduleRun[], incoming: ScheduleRun[]): ScheduleRun[] => {
+  const byId = new Map(list.map((run) => [run.id, run]));
+  for (const run of incoming) byId.set(run.id, run);
+  return [...byId.values()].sort((a, b) => Date.parse(b.startedAt) - Date.parse(a.startedAt)).slice(0, 30);
+};
 
 /** Rebuilds everything the GUI shows from the gateway's event stream. */
 export function reduce(state: State, action: Action): State {
-  if (action.type === "rules") return { ...state, rules: action.rules };
+  if (action.type === "snapshot") return { ...state, rules: action.rules, models: action.models, schedules: action.schedules };
+  if (action.type === "runs") return { ...state, runs: { ...state.runs, [action.name]: mergeRuns(action.runs, state.runs[action.name] ?? []) } };
   const event = action.event;
   if (event.seq <= state.lastSeq) return state;
   const next = { ...state, lastSeq: event.seq };
@@ -89,8 +108,15 @@ export function reduce(state: State, action: Action): State {
       return event.sent ? next : { ...next, lines: info(`A notification could not be sent: ${event.error}`) };
     case "schedule.ran":
       return { ...next, lines: info(`Schedule "${event.name}" is due; the conductor has been sent it`) };
-    case "schedule.changed":
-      return { ...next, lines: info(event.schedules.length ? `Schedules: ${event.schedules.map((s) => `${s.name} (${s.when})`).join(", ")}` : "No schedules are set") };
+    case "schedule.changed": {
+      // Also sent whenever a run changes status, so it refreshes the Schedules screen and says nothing in the chat.
+      const names = new Set(event.schedules.map((s) => s.name));
+      return { ...next, schedules: event.schedules, runs: Object.fromEntries(Object.entries(state.runs).filter(([name]) => names.has(name))) };
+    }
+    case "schedule.run":
+      return { ...next, runs: { ...state.runs, [event.run.schedule]: mergeRuns(state.runs[event.run.schedule] ?? [], [event.run]) } };
+    case "models.changed":
+      return { ...next, models: event.models };
     case "pr.changed":
       return { ...next, lines: info(`Pull request #${event.pr.number} for ${event.pr.task}: ${event.note}`) };
     case "worker.overlap": {
@@ -218,7 +244,13 @@ export function useGateway() {
       .then((snapshot) => {
         if (closed) return;
         setSettings(snapshot);
-        dispatch({ type: "rules", rules: snapshot.rules });
+        dispatch({ type: "snapshot", rules: snapshot.rules, models: snapshot.models, schedules: snapshot.schedules });
+        // Runs are not in the snapshot: load each schedule's history once; events keep it current after that.
+        for (const schedule of snapshot.schedules) {
+          api<ScheduleRun[]>("GET", `/schedules/${encodeURIComponent(schedule.name)}/runs`)
+            .then((runs) => !closed && dispatch({ type: "runs", name: schedule.name, runs }))
+            .catch(() => {});
+        }
         // EventSource resends the last event id on reconnect, so nothing is missed or repeated.
         source = new EventSource("/v1/events?after=0");
         source.onopen = () => setConnection("live");

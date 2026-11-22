@@ -172,6 +172,43 @@ async function route(gateway: Gateway, req: IncomingMessage, res: ServerResponse
       return ok({ stopping: gateway.readWorker(id).worker.stopping === true });
     }
 
+    case "GET /models": {
+      const profile = url.searchParams.get("profile");
+      if (profile) return ok({ profile, models: await gateway.listModels(profile) });
+      const settings = (await gateway.snapshot()).models;
+      const catalogue: Record<string, string[]> = {};
+      // An agent that is not installed has no list to show; that is not an error here.
+      for (const name of new Set([settings.conductor.profile, settings.worker.profile])) {
+        if (name) catalogue[name] = await gateway.listModels(name).catch(() => []);
+      }
+      return ok({ settings, catalogue });
+    }
+    case "PUT /models": {
+      const body = await readJson(req);
+      const field = (name: string) => {
+        const value = body[name];
+        if (value === undefined || value === null || typeof value === "string") return value;
+        throw new HttpError(400, `"${name}" must be a string or null`);
+      };
+      if ("workerModel" in body) throw new HttpError(400, "there is no default model for workers: name a model for a piece of work in chat, or add a routing rule");
+      return ok(await gateway.setModels({ conductorModel: field("conductorModel") }));
+    }
+
+    // No route creates a schedule: the conductor proposes one in chat and the human confirms it on a card.
+    case "GET /schedules":
+      return ok(gateway.listSchedules());
+    case "GET /schedules/:id/runs":
+      return ok(gateway.listScheduleRuns(scheduleName(gateway, id)));
+    case "POST /schedules/:id/run":
+      return ok(await gateway.runScheduleNow(scheduleName(gateway, id)));
+    case "POST /schedules/:id/pause":
+      return ok(await gateway.setSchedulePaused(scheduleName(gateway, id), true));
+    case "POST /schedules/:id/resume":
+      return ok(await gateway.setSchedulePaused(scheduleName(gateway, id), false));
+    case "DELETE /schedules/:id":
+      await gateway.removeSchedule(scheduleName(gateway, id));
+      return ok({ removed: true });
+
     case "POST /rules": {
       const body = await readJson(req);
       const kind = body.kind === "routing" ? "routing" : "instruction";
@@ -190,6 +227,19 @@ async function route(gateway: Gateway, req: IncomingMessage, res: ServerResponse
       return ok();
   }
   throw new HttpError(404, "not found");
+}
+
+/** The schedule a URL names, as the store spells it. Names may hold spaces, so they arrive URL-encoded. */
+function scheduleName(gateway: Gateway, encoded: string): string {
+  let name: string;
+  try {
+    name = decodeURIComponent(encoded);
+  } catch {
+    throw new HttpError(400, "the schedule name is not valid URL encoding");
+  }
+  const found = gateway.listSchedules().find((s) => s.name.toLowerCase() === name.trim().toLowerCase());
+  if (!found) throw new HttpError(404, `no schedule named "${name}"`);
+  return found.name;
 }
 
 function serveStatic(staticDir: string, path: string, res: ServerResponse): boolean {

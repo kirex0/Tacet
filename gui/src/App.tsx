@@ -1,13 +1,14 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from "react";
-import type { Rule, WorkerInfo } from "../../src/core/types.ts";
+import type { ModelSettings, Rule, WorkerInfo } from "../../src/core/types.ts";
 import { Block } from "./blocks.tsx";
 import { clock, DecisionCard, Icon, PHASE_LABEL, PHASE_TONE, phaseOf, Prose, RestMark, StatusDot, Tile, useAction, type IconName, type Phase } from "./parts.tsx";
 
 const REVIEW_LABEL = { running: "in progress", approved: "approved", changes_requested: "changes requested", unclear: "no clear verdict" } as const;
+import { finishedSince, readSeen, Schedules, writeSeen } from "./schedules.tsx";
 import { api, useGateway, type Settings, type State } from "./store.ts";
 import { ACCENTS, applyAccent, applyTheme, storedAccent, storedTheme, type Theme } from "./theme.ts";
 
-type View = "conversation" | "board" | "rules" | "settings";
+type View = "conversation" | "board" | "rules" | "schedules" | "settings";
 
 const STARTERS = ["Start on a ticket: paste its link", "Run two tasks in parallel", "From now on, always…", "What is everyone working on?"];
 
@@ -17,10 +18,23 @@ export function App() {
   const [selected, setSelected] = useState<string | null>(null);
   const [theme, setTheme] = useState<Theme>(storedTheme);
   const waiting = state.cards.length;
+  const [seen, setSeen] = useState(readSeen);
+  const unseenRuns = finishedSince(state.runs, seen);
 
   useEffect(() => {
     document.title = waiting ? `(${waiting}) Tacet` : "Tacet";
   }, [waiting]);
+
+  // While the Schedules screen is open, what finishes is seen: the count on its nav entry starts again from now.
+  useEffect(() => {
+    if (view !== "schedules" || !unseenRuns) return;
+    const now = new Date().toISOString();
+    writeSeen(now);
+    setSeen(now);
+  }, [view, unseenRuns]);
+  useEffect(() => {
+    writeSeen(seen);
+  }, [seen]);
 
   const chooseTheme = (next: Theme) => {
     setTheme(next);
@@ -59,6 +73,7 @@ export function App() {
     ["conversation", "Conversation", "chat", waiting],
     ["board", "Board", "board", open.length],
     ["rules", "Rules", "rules", state.rules.length],
+    ["schedules", "Schedules", "clock", unseenRuns],
     ["settings", "Settings", "settings", 0],
   ];
   const conductorLine =
@@ -130,7 +145,18 @@ export function App() {
           />
         )}
         {view === "rules" && <Rules rules={state.rules} settings={settings} />}
-        {view === "settings" && <SettingsView settings={settings} theme={theme} onTheme={chooseTheme} />}
+        {view === "schedules" && (
+          <Schedules
+            schedules={state.schedules}
+            runs={state.runs}
+            workers={state.workers}
+            onOpenWorker={(id) => {
+              setSelected(id);
+              setView("conversation");
+            }}
+          />
+        )}
+        {view === "settings" && <SettingsView settings={settings} models={state.models ?? settings.models} theme={theme} onTheme={chooseTheme} />}
       </main>
 
       {inspecting && <Inspector worker={inspecting} tools={state.tools[inspecting.id] ?? []} onClose={() => setSelected(null)} />}
@@ -771,7 +797,7 @@ function Rules({ rules, settings }: { rules: Rule[]; settings: Settings }) {
   );
 }
 
-function SettingsView({ settings, theme, onTheme }: { settings: Settings; theme: Theme; onTheme: (theme: Theme) => void }) {
+function SettingsView({ settings, models, theme, onTheme }: { settings: Settings; models: ModelSettings; theme: Theme; onTheme: (theme: Theme) => void }) {
   const [permission, setPermission] = useState(typeof Notification === "undefined" ? "unsupported" : Notification.permission);
   const [accent, setAccent] = useState(storedAccent);
   const chooseAccent = (colour: string) => {
@@ -792,7 +818,6 @@ function SettingsView({ settings, theme, onTheme }: { settings: Settings; theme:
         ? `Sent when a card has waited ${settings.notify.afterSeconds} seconds${settings.notify.includeBody ? ", with the card's text" : ", title only"}`
         : "Off. Set notify.url in the config, or TACET_NOTIFY_URL.",
     ],
-    ["Schedules", settings.schedules.length ? settings.schedules.map((s) => `${s.name} (${s.when})`).join(" · ") : "None. Ask the conductor to do something regularly."],
     [
       "Review before merge",
       settings.review === "required"
@@ -826,6 +851,8 @@ function SettingsView({ settings, theme, onTheme }: { settings: Settings; theme:
           Project settings are set when Tacet starts, in <code>.tacet/config.json</code> or by flags.
         </p>
       </header>
+
+      <ModelsGroup models={models} />
 
       <h2 className="label">This browser</h2>
       <div className="rows">
@@ -933,3 +960,75 @@ const FactRow = ({ name, value }: { name: string; value: string }) => (
     <dd>{value}</dd>
   </>
 );
+
+/** The models Tacet runs. What the agents offer is fetched here; what is chosen comes from the event stream. */
+function ModelsGroup({ models }: { models: ModelSettings }) {
+  // null while loading: the first request can take a few seconds because it starts the agent briefly.
+  const [catalogue, setCatalogue] = useState<Record<string, string[]> | null>(null);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    let current = true;
+    api<{ catalogue: Record<string, string[]> }>("GET", "/models")
+      .then((read) => current && setCatalogue(read.catalogue))
+      .catch(() => current && setFailed(true));
+    return () => {
+      current = false;
+    };
+  }, []);
+
+  return (
+    <>
+      <h2 className="label">Models</h2>
+      <div className="rows">
+        <ModelRow title="Conductor" profile={models.conductor.profile} model={models.conductor.model} field="conductorModel" catalogue={catalogue} failed={failed} />
+      </div>
+      <p className="quiet">
+        Workers have no model setting here. Each one runs on whatever your agent and your workflows are already set up to use, unless you name a model for a piece of work ("write the doc with fable, then review it with sonnet") or a routing rule on the Rules screen names one.
+      </p>
+    </>
+  );
+}
+
+function ModelRow({ title, profile, model, field, catalogue, failed }: { title: string; profile: string | null; model: string | null; field: "conductorModel"; catalogue: Record<string, string[]> | null; failed: boolean }) {
+  const [pending, setPending] = useState<string | null>(null);
+  const { error, busy, run } = useAction();
+  const offered = profile && catalogue ? (catalogue[profile] ?? []) : [];
+  // A model set in the config file may be spelled differently from the agent's list: keep it selectable.
+  const options = model && !offered.includes(model) ? [model, ...offered] : offered;
+  const choose = (value: string) => {
+    setPending(value);
+    run(api("PUT", "/models", { [field]: value || null }).finally(() => setPending(null)));
+  };
+  const loading = Boolean(profile) && !catalogue && !failed;
+
+  return (
+    <div className="card row model-row">
+      <Tile tone="accent">
+        <Icon name="agent" size={22} />
+      </Tile>
+      <div className="row-main">
+        <strong>{title}</strong>
+        <p>{profile ?? "Asks you which agent, each time"}</p>
+      </div>
+      {profile && (
+        <div className="model-pick">
+          {loading ? (
+            <span className="quiet">Asking the agent what it offers…</span>
+          ) : options.length === 0 ? (
+            <span className="quiet">{failed ? "Could not read the models this agent offers." : "This agent offers no choice of model."}</span>
+          ) : (
+            <select value={pending ?? model ?? ""} disabled={busy} aria-label={`${title} model`} onChange={(event) => choose(event.target.value)}>
+              <option value="">Agent's default</option>
+              {options.map((name) => (
+                <option key={name} value={name}>
+                  {name}
+                </option>
+              ))}
+            </select>
+          )}
+        </div>
+      )}
+      {error && <p className="error model-error">{error}</p>}
+    </div>
+  );
+}

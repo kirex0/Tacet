@@ -147,6 +147,7 @@ export class AcpAdapter implements AgentAdapter {
     let sessionId: string;
     let availableModels: string[] = [];
     let resume = false;
+    let selectModel: (id: string) => Promise<unknown> = async () => {};
     const needsLogin = false;
     try {
       const initRequest: InitializeRequest = {
@@ -193,15 +194,16 @@ export class AcpAdapter implements AgentAdapter {
       availableModels = option
         ? (option.options ?? []).flatMap((o) => (typeof o.value === "string" ? [o.value] : []))
         : (shape.models?.availableModels?.map((m) => m.modelId) ?? []);
+      selectModel = (id) =>
+        option
+          ? connection.agent.request("session/set_config_option", { sessionId, configId: option.id, value: id })
+          : connection.agent.request("session/set_model", { sessionId, modelId: id });
       if (model) {
         if (!availableModels.includes(model)) {
           const detail = availableModels.length ? `available: ${availableModels.join(", ")}` : "it offers no model choice";
           throw new ModelError(`${profile.agent} cannot run model "${model}" (${detail})`);
         }
-        const change = option
-          ? connection.agent.request("session/set_config_option", { sessionId, configId: option.id, value: model })
-          : connection.agent.request("session/set_model", { sessionId, modelId: model });
-        await Promise.race([change, diedEarly]);
+        await Promise.race([selectModel(model), diedEarly]);
       }
     } catch (error) {
       connection.close();
@@ -225,6 +227,13 @@ export class AcpAdapter implements AgentAdapter {
       availableModels,
       commands,
       exited: proc.exited,
+      async setModel(id) {
+        if (!availableModels.includes(id)) {
+          const detail = availableModels.length ? `available: ${availableModels.join(", ")}` : "it offers no model choice";
+          throw new ModelError(`${profile.agent} cannot run model "${id}" (${detail})`);
+        }
+        await selectModel(id);
+      },
       async prompt(text) {
         const response = await connection.agent.request("session/prompt", {
           sessionId,

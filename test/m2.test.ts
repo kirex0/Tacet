@@ -21,7 +21,7 @@ import { describeTickets, detectTickets } from "../src/tickets.js";
 class FakeSession implements AgentSession {
   readonly sessionId = `s-${Math.random().toString(36).slice(2, 8)}`;
   readonly capabilities = { resume: false, needsLogin: false };
-  readonly availableModels: string[] = [];
+  readonly availableModels: string[] = ["big-model", "small-model"];
   readonly exited = new Promise<{ code: number | null }>(() => {});
   readonly prompts: string[] = [];
   constructor(readonly options: StartSessionOptions, private readonly adapter: FakeAdapter) {}
@@ -44,7 +44,8 @@ class FakeAdapter implements AgentAdapter {
     return session;
   }
   workers() {
-    return this.sessions.filter((s) => s.options.profile.name !== "boss");
+    // A probe session, opened only to read the model list, has no tools attached.
+    return this.sessions.filter((s) => s.options.profile.name !== "boss" && s.options.mcpServers);
   }
 }
 

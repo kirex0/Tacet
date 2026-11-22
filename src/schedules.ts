@@ -12,6 +12,8 @@ export interface Schedule {
   at?: string;
   /** With `at`: the days it runs on, "mon" to "sun". Left out: every day. */
   days?: string[];
+  /** A paused schedule never fires on the timer. "Run now" still works. */
+  paused?: boolean;
   createdAt: string;
 }
 
@@ -79,6 +81,27 @@ export function isDue(schedule: Schedule, lastRun: string | undefined, now: Date
   return now.getTime() >= today.getTime() && since < today.getTime();
 }
 
+/**
+ * The first instant at which `isDue` is true, or undefined while paused.
+ * Already due: `now`. Kept beside `isDue` because the two must agree.
+ */
+export function nextDue(schedule: Schedule, lastRun: string | undefined, now: Date): Date | undefined {
+  if (schedule.paused) return undefined;
+  const since = new Date(lastRun ?? schedule.createdAt).getTime();
+  if (schedule.every) return new Date(Math.max(since + everyMs(schedule.every), now.getTime()));
+  const { hours, minutes } = timeOfDay(schedule.at!);
+  // isDue looks at today only, so a day that has passed is never a candidate.
+  for (let ahead = 0; ahead <= 7; ahead += 1) {
+    const day = new Date(now);
+    day.setDate(day.getDate() + ahead);
+    day.setHours(hours, minutes, 0, 0);
+    if (schedule.days && !schedule.days.includes(DAYS[day.getDay()]!)) continue;
+    if (since >= day.getTime()) continue;
+    return new Date(Math.max(day.getTime(), now.getTime()));
+  }
+  return undefined;
+}
+
 /** Schedules live in a JSON file in the project, beside the rules, so a team can commit and share them. */
 export class ScheduleStore {
   private schedules: Schedule[] = [];
@@ -105,6 +128,16 @@ export class ScheduleStore {
     this.schedules = [...this.schedules.filter((s) => s.name.toLowerCase() !== schedule.name.toLowerCase()), saved];
     await this.save();
     return saved;
+  }
+
+  async setPaused(name: string, paused: boolean): Promise<Schedule | undefined> {
+    const found = this.schedules.find((s) => s.name.toLowerCase() === name.trim().toLowerCase());
+    if (!found) return undefined;
+    // Left out rather than false, so an unpaused file looks as it always did.
+    if (paused) found.paused = true;
+    else delete found.paused;
+    await this.save();
+    return { ...found };
   }
 
   async remove(name: string): Promise<boolean> {

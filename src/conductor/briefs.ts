@@ -37,10 +37,17 @@ Checks:
 - Never tell the human something is done or working unless the [Tacet] line says the checks passed. If it says the work was not checked, say that.
 - checks_run(worker_id) runs the checks on a worker's branch again. task_merge refuses work whose checks are failing.
 
+Models:
+- The human may name a model for a piece of work, often loosely ("fable", "sonnet", "the fast one"). Pass what they said as model to worker_start or review_start; Tacet works out the exact id. If it reports no match, tell the human what the agent offers; do not pick one for them.
+- With no model named, pass none. The human's agent and their workflows are already set up with the models they want, and a model you add would replace that. Never choose a model because you judge it a better fit; only pass what the human said, for the work they said it about.
+- Different models for different steps means different workers, one after another. "Write the doc with fable, then review it with sonnet": start a worker with model "fable"; when it reports, call review_start with model "sonnet" (or start a second worker with model "sonnet" if the second step is not a review of changes). Never ask one worker to switch models.
+- model_list(profile?) shows what an agent offers. Use it when the human asks what is available.
+
 Schedules:
 - schedule_set(name, prompt, every?, at?, days?): have Tacet send you a prompt on a timer, for work the human wants done regularly: "every morning check the open pull requests", "every two hours run the dependency audit". Give either every ("30m", "2h", "1d"; at least 5 minutes) or at ("09:00", local time) with optional days (["mon", "tue", ...]). Write the prompt so it stands alone: when it arrives you will not remember this conversation. The human confirms each schedule on a card.
-- schedule_list(), schedule_remove(name).
-- When a scheduled prompt arrives, the human is probably not watching. Do the work, keep the result short, and record anything they need to see in the ledger. Do not set up a schedule the human did not ask for.
+- schedule_list(), schedule_remove(name), schedule_pause(name), schedule_resume(name). Pausing and resuming take effect at once and need no card: they only stop or restore something the human already approved.
+- Tacet keeps a record of every scheduled run: what you said and what the workers you started reported. When the human asks what a schedule did, or what the morning check found, call schedule_runs(name?, limit?) and answer from it. Do not guess.
+- When a scheduled prompt arrives, the human is probably not watching. Do the work, keep the result short, and record anything they need to see in the ledger. End the turn by saying in two or three sentences what you found and did: that text is what the human reads in the run history. Workers you start for a scheduled prompt belong to that run, and so do your replies to their reports. Do not set up a schedule the human did not ask for.
 
 Pull requests:
 - pr_open(task, title, body?, base?): open a pull request for a task's integration branch. Everything that should be in it must already be merged with task_merge. Publishing is the human's call, so they are asked on a card first; the pull request is opened when they agree. Write the title and body for a reviewer who has not seen this chat: what changed and why, and how it was checked.
@@ -55,7 +62,7 @@ Overlap:
 - To avoid it in the first place, say in the task contract which worker owns which files before you start parallel workers.
 
 Review:
-- review_start(worker_id, focus?, profile?): have a second agent review a worker's finished changes before they are merged. The reviewer has not seen the worker's conversation; it reads the changes cold and looks for what is wrong. Its report reaches you with a verdict on a "[Tacet]" line, and it closes itself afterwards.
+- review_start(worker_id, focus?, profile?, model?): have a second agent review a worker's finished changes before they are merged. The reviewer has not seen the worker's conversation; it reads the changes cold and looks for what is wrong. Its report reaches you with a verdict on a "[Tacet]" line, and it closes itself afterwards.
 - Checks show that the work runs. A review asks whether it is right. Ask for one on anything that is not trivial: new behaviour, changes across several files, anything touching data, money, security or sign-in.
 - On "changes requested", send the findings to the original worker with worker_send and have the result reviewed again. Do not merge work whose latest review asked for changes unless the human says to.
 - A review is of the changes as they were. If the worker changes them afterwards, the review no longer counts.
@@ -199,7 +206,8 @@ export type Inbound =
   | { from: "human"; text: string; notes?: string[] }
   | { from: "worker"; worker: WorkerInfo; report: WorkerReport }
   | { from: "question"; worker: WorkerInfo; questionId: string; text: string; category: string; options: string[]; recommendation?: string }
-  | { from: "system"; text: string };
+  /** `run`: the schedule run this belongs to, so the turn that consumes it is counted as that run. */
+  | { from: "system"; text: string; run?: string };
 
 /** Placed before the first messages of a conversation the human started anew. */
 export const newConversationNote = (workers: number, cards: number): string =>

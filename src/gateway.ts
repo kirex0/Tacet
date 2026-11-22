@@ -1,7 +1,8 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
-import { join } from "node:path";
-import type { AgentAdapter, AgentAnswer, AgentCommand, AgentQuestion, AgentSession, McpServerSpec } from "./adapters/adapter.js";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
+import type { AgentAdapter, AgentAnswer, AgentCommand, AgentQuestion, AgentSession, McpServerSpec, StartSessionOptions } from "./adapters/adapter.js";
 import { detectAvailable } from "./agents/detect.js";
 import { MAX_BLOCKS_PER_TURN, parseBlock, type BlockBody, type BlockRequest } from "./conductor/blocks.js";
 import { runCheck, type Check } from "./checks.js";
@@ -15,12 +16,14 @@ import type {
   ConductorState,
   GatewayEvent,
   GatewayEventBody,
+  ModelSettings,
   PermissionDecision,
   PermissionRequest,
   Rule,
   PullRequest,
   Review,
   ScheduleInfo,
+  ScheduleRun,
   Stuck,
   Verification,
   WorkerInfo,
@@ -36,11 +39,18 @@ import type { AuthProvider, Principal } from "./providers/auth.js";
 import type { RunnerProvider } from "./providers/runner.js";
 import type { StorageProvider } from "./providers/storage.js";
 import { sendNotice, type NotifyOptions } from "./notify.js";
+import { resolveModel } from "./models.js";
 import { parseScope, RuleStore } from "./rules/store.js";
-import { describeSchedule, isDue, parseSchedule, ScheduleStore, type Schedule } from "./schedules.js";
+import { describeSchedule, isDue, nextDue, parseSchedule, ScheduleStore, type Schedule } from "./schedules.js";
 import { createApi } from "./server/api.js";
 import { startToolServer, type ToolServer } from "./server/http.js";
 import { describeTickets, detectTickets } from "./tickets.js";
+
+/** Older runs of a schedule are deleted when a new one is made. */
+const MAX_RUNS_PER_SCHEDULE = 30;
+
+/** How long a model list is trusted before it is read again. */
+const MODEL_LIST_TTL_MS = 10 * 60_000;
 
 export interface Budget {
   /** Most turns all workers on one task may take in total. */
@@ -85,6 +95,8 @@ export interface ReviewPolicy {
   mode?: "optional" | "required" | "off";
   /** Profile that reviews. Default: the same agent as the worker under review. */
   agent?: string;
+  /** Model reviewers run on, unless the request or a routing rule names one. Default: the worker default. */
+  model?: string;
 }
 
 export interface GatewayOptions {
@@ -100,6 +112,13 @@ export interface GatewayOptions {
   conductorProfile?: string;
   /** Profile for workers when neither the request nor a routing rule names one. Unset: detect, and ask if several. */
   defaultWorkerProfile?: string;
+  /** Model for the conductor: an id the agent offers or a loose name. Unset: the agent's own default. */
+  conductorModel?: string;
+  /** Model for workers when neither the request nor a routing rule names one. Unset: the agent's own default. */
+  /** Names for models, such as { fast: "haiku" }. */
+  modelAliases?: Record<string, string>;
+  /** The project's config file. Model changes made while running are written here; unset, they are not kept. */
+  configFile?: string;
   /** Overrides detection of which profiles are usable on this machine. */
   availableProfiles?: string[];
   maxWorkers?: number;
@@ -145,6 +164,10 @@ export interface StartWorkerRequest {
   command?: string;
   /** This worker reviews the changes of that one. */
   reviewOf?: string;
+  /** The model to run, as the human said it. Resolved against the agent's own list before anything starts. */
+  model?: string;
+  /** Set when the conductor starts this during a scheduled run's turn. */
+  scheduleRun?: string;
 }
 
 type Caller = { role: "conductor" } | { role: "worker"; workerId: string };
@@ -279,6 +302,9 @@ function workflowCommand(value: string | undefined): string | undefined {
   return command;
 }
 
+/** The schedule run an item for the conductor belongs to: its own, or that of the worker it comes from. */
+const runOf = (item: Inbound): string | undefined => (item.from === "system" ? item.run : item.from === "human" ? undefined : item.worker.scheduleRun);
+
 /** Owns every agent session. Front ends only send commands here and render the event stream. */
 export class Gateway {
   private readonly live = new Map<string, LiveWorker>();
@@ -292,13 +318,28 @@ export class Gateway {
   private readonly ledger = new Map<string, LedgerEntry>();
   private readonly loginCodes = new Map<string, number>();
   private readonly workflows = new Map<string, { at: number; commands: AgentCommand[] }>();
+  /** Each agent's model list as last seen, and when. Also kept in storage so a restart has it at once. */
+  private readonly catalogue = new Map<string, { at: number; models: string[] }>();
+  private configChain: Promise<unknown> = Promise.resolve();
+  private readonly probes = new Map<string, Promise<string[]>>();
+  /** The models in force now. They start from options; `setModels` changes them. */
+  private models: { conductor?: string; worker?: string };
   /** Serialises check runs across workers. */
   private checkChain: Promise<unknown> = Promise.resolve();
   private watchTimer?: NodeJS.Timeout;
   private prTimer?: NodeJS.Timeout;
   private scheduleTimer?: NodeJS.Timeout;
   private readonly schedules: ScheduleStore;
-  private readonly scheduleRuns = new Map<string, string>();
+  /** When the timer last fired each schedule, by name. */
+  private readonly scheduleLastRun = new Map<string, string>();
+  private readonly runs = new Map<string, ScheduleRun>();
+  /** The order runs were made in, to sort runs that began in the same millisecond. */
+  private readonly runOrder = new Map<string, number>();
+  /** Each run as last stored and announced, so only real changes are written and emitted. */
+  private readonly runSeen = new Map<string, string>();
+  private readonly runsToCheck = new Set<string>();
+  private runFlush?: NodeJS.Immediate;
+  private runSeq = 0;
   private readonly prs = new Map<string, WatchedPr>();
   private prPolling = false;
   /** Files each pair of workers is already known to share, so the conductor is told once per file. */
@@ -321,9 +362,13 @@ export class Gateway {
 
   private readonly conductor = {
     session: undefined as AgentSession | undefined,
+    /** A conductor model chosen while a turn was running; applied when the turn ends. null: back to the default. */
+    pendingModel: undefined as { model: string | null } | undefined,
     /** Session to try to reattach to after a restart. */
     resumeId: undefined as string | undefined,
     queue: [] as Inbound[],
+    /** The schedule runs whose items the turn in flight is answering. */
+    activeRuns: new Set<string>(),
     busy: false,
     first: true,
     text: "",
@@ -340,6 +385,7 @@ export class Gateway {
 
   constructor(private readonly options: GatewayOptions) {
     this.trustMode = options.trustMode ?? "standard";
+    this.models = { conductor: options.conductorModel };
     this.alwaysHuman = new Set(options.alwaysHuman ?? DEFAULT_ALWAYS_HUMAN);
     this.rules = new RuleStore(options.rulesFile ?? join(options.projectRoot, ".tacet", "rules.json"));
     this.schedules = new ScheduleStore(options.schedulesFile ?? join(options.projectRoot, ".tacet", "schedules.json"));
@@ -353,6 +399,8 @@ export class Gateway {
   /** Loads rules, detects usable agents, starts the HTTP server and picks up whatever an earlier run left behind. */
   async listen(): Promise<void> {
     await this.rules.load();
+    const known = (await this.options.storage.get<Record<string, { at: number; models: string[] }>>("state", "models")) ?? {};
+    for (const [profile, entry] of Object.entries(known)) this.catalogue.set(profile, entry);
     this.available = this.options.availableProfiles ?? (await detectAvailable(this.options.profiles));
     this.toolServer ??= await startToolServer(
       (token, tool, args) => {
@@ -362,11 +410,15 @@ export class Gateway {
       },
       { port: this.options.port, routes: createApi(this, guiDir) },
     );
+    await this.loadRuns();
     await this.recover();
     for (const pr of await this.options.storage.list<WatchedPr>("prs")) this.prs.set(pr.task, pr);
     this.watchPrs();
     await this.schedules.load();
-    for (const [name, at] of Object.entries((await this.options.storage.get<Record<string, string>>("state", "scheduleRuns")) ?? {})) this.scheduleRuns.set(name, at);
+    // The storage key predates run records; it holds the timer's last-run times.
+    for (const [name, at] of Object.entries((await this.options.storage.get<Record<string, string>>("state", "scheduleRuns")) ?? {})) this.scheduleLastRun.set(name, at);
+    // A run left "running" by a stopped process is worked out afresh from what is open now.
+    for (const id of this.runs.keys()) this.touchRun(id);
     this.scheduleTimer ??= setInterval(() => this.runSchedules(), this.options.scheduleTickMs ?? 30_000);
     this.scheduleTimer.unref();
     this.watchTimer ??= setInterval(() => this.watchWorkers(), this.options.watch?.intervalMs ?? 15_000);
@@ -424,6 +476,7 @@ export class Gateway {
       budget: this.options.budget ?? {},
       checks: (this.options.checks ?? []).map((c) => ({ name: c.name, command: c.command })),
       review: this.options.review?.mode ?? "optional",
+      models: this.modelSettings(),
       pullRequests: this.listPullRequests(),
       schedules: this.listSchedules(),
       notify: this.options.notify && (this.options.notify.url ?? process.env.TACET_NOTIFY_URL) ? { afterSeconds: this.options.notify.afterSeconds ?? 60, includeBody: Boolean(this.options.notify.includeBody) } : null,
@@ -671,10 +724,12 @@ export class Gateway {
   }
 
   private raiseCard(
-    spec: Pick<Card, "kind" | "title" | "body" | "options" | "allowText"> & Partial<Pick<Card, "recommendation" | "workerId" | "taskId">>,
+    spec: Pick<Card, "kind" | "title" | "body" | "options" | "allowText"> & Partial<Pick<Card, "recommendation" | "workerId" | "taskId" | "scheduleRun">>,
     action: CardAction,
   ): Card {
-    const card: Card = { ...spec, id: shortId(), status: "open", createdAt: now() };
+    // A card about a scheduled run's worker is that run's card too.
+    const scheduleRun = spec.scheduleRun ?? (spec.workerId ? this.live.get(spec.workerId)?.info.scheduleRun : undefined);
+    const card: Card = { ...spec, scheduleRun, id: shortId(), status: "open", createdAt: now() };
     this.cards.set(card.id, card);
     this.cardActions.set(card.id, action);
     void this.options.storage.put("cards", card.id, { card, action });
@@ -741,7 +796,7 @@ export class Gateway {
         if (answer?.optionId === "accept") await this.removeRule(action.ruleId);
         return;
       case "conductor":
-        if (answer) this.toConductor({ from: "system", text: `The human answered your card "${action.title}": ${this.answerLabel(card, answer)}` });
+        if (answer) this.toConductor({ from: "system", run: card.scheduleRun, text: `The human answered your card "${action.title}": ${this.answerLabel(card, answer)}` });
         return;
       case "budget":
         if (answer?.optionId !== "raise") return;
@@ -772,15 +827,15 @@ export class Gateway {
       case "schedule_add":
         if (answer?.optionId !== "accept") return;
         await this.schedules.set(action.schedule);
-        this.scheduleRuns.delete(action.schedule.name);
+        this.scheduleLastRun.delete(action.schedule.name);
         this.emit({ type: "schedule.changed", schedules: this.listSchedules() });
-        this.toConductor({ from: "system", text: `The human accepted the schedule "${action.schedule.name}" (${describeSchedule(action.schedule)}).` });
+        this.toConductor({ from: "system", run: card.scheduleRun, text: `The human accepted the schedule "${action.schedule.name}" (${describeSchedule(action.schedule)}).` });
         return;
       case "pr_open":
         if (answer?.optionId === "open" || answer?.optionId === "draft") {
-          await this.openPr(action, answer.optionId === "draft");
+          await this.openPr(action, answer.optionId === "draft", card.scheduleRun);
         } else {
-          this.toConductor({ from: "system", text: `The human ${answer ? `answered the pull request card for task ${action.task}: ${this.answerLabel(card, answer)}` : `did not answer the pull request card for task ${action.task}`}. No pull request was opened.` });
+          this.toConductor({ from: "system", run: card.scheduleRun, text: `The human ${answer ? `answered the pull request card for task ${action.task}: ${this.answerLabel(card, answer)}` : `did not answer the pull request card for task ${action.task}`}. No pull request was opened.` });
         }
         return;
       case "stuck": {
@@ -814,7 +869,7 @@ export class Gateway {
             this.toConductor({ from: "system", text: `Could not start the worker for ${pending.taskId}: ${(error as Error).message}` });
           }
         }
-        this.toConductor({ from: "system", text: `The human chose ${name} for task ${action.taskId}; ${action.waiting.length} worker(s) started.` });
+        this.toConductor({ from: "system", run: card.scheduleRun, text: `The human chose ${name} for task ${action.taskId}; ${action.waiting.length} worker(s) started.` });
         return;
       }
     }
@@ -930,7 +985,8 @@ export class Gateway {
 
     const command = workflowCommand(request.command ?? profile.entry);
     const target = { agent: profile.agent, tags, phase: request.phase };
-    const model = this.rules.matching(target, "routing").find((r) => r.model && (!r.agent || r.agent === profile.name))?.model;
+    // Resolved before anything is created, so a name the agent does not know starts nothing.
+    const model = await this.workerModelFor(profile, request, this.rules.matching(target, "routing").find((r) => r.model && (!r.agent || r.agent === profile.name))?.model);
     const instructions = this.rules.matching(target, "instruction").map((r) => r.text);
     // The newest are kept when there are many: a brief is not the place for a whole wiki.
     const lessons = this.rules.matching(target, "lesson").map((r) => r.text).slice(-20);
@@ -955,6 +1011,7 @@ export class Gateway {
       tags,
       phase: request.phase,
       model,
+      scheduleRun: request.scheduleRun,
       command,
       brief: request.reviewOf ? undefined : request.brief.slice(0, 3000),
       reviewOf: request.reviewOf,
@@ -969,11 +1026,22 @@ export class Gateway {
     this.live.set(id, worker);
     // Stored before the caller is told it started, so an acknowledged start survives a crash.
     await this.saveWorker(worker);
+    this.noteRunWorker(worker);
     if (workspace.note) {
       this.emit({ type: "worker.log", workerId: id, line: `tacet: no separate worktree (${workspace.note}); working in ${workspace.cwd}` });
     }
     void this.openWorker(worker, profile);
     return { worker: { ...info } };
+  }
+
+  /**
+   * First that is set wins: the request, a routing rule, the reviewer model. Otherwise Tacet selects nothing.
+   * There is deliberately no blanket default for workers: the human's agent and workflows are already set up
+   * with the models they want, and Tacet only goes over that for work the human named a model for.
+   */
+  private async workerModelFor(profile: AgentProfile, request: StartWorkerRequest, routed: string | undefined): Promise<string | undefined> {
+    const named = request.model ?? routed ?? (request.reviewOf ? this.options.review?.model : undefined);
+    return named ? this.resolveFor(profile.name, named) : undefined;
   }
 
   private askWhichAgent(request: StartWorkerRequest, tags: string[]): Card {
@@ -999,6 +1067,7 @@ export class Gateway {
         options,
         allowText: false,
         taskId: request.taskId,
+        scheduleRun: request.scheduleRun,
       },
       { type: "agent_choice", taskId: request.taskId, scope, waiting: [request] },
     );
@@ -1115,6 +1184,7 @@ export class Gateway {
     await this.closeWorker(worker);
     this.emit({ type: "worker.report", workerId: info.id, report });
     this.toConductor({ from: "worker", worker: { ...info }, report });
+    this.touchRun(info.scheduleRun);
     // A caller waiting for the stop should find the report already delivered to listeners.
     await this.eventChain;
   }
@@ -1368,6 +1438,181 @@ export class Gateway {
     }
   }
 
+  // ---- models -------------------------------------------------------------
+
+  /** The models an agent offers, as last seen. A stored list is used at once and refreshed in the background once it is ten minutes old. */
+  async listModels(profileName: string): Promise<string[]> {
+    const known = this.catalogue.get(profileName);
+    if (!known) return this.probeModels(profileName);
+    if (Date.now() - known.at > MODEL_LIST_TTL_MS) void this.probeModels(profileName).catch(() => {});
+    return known.models;
+  }
+
+  /** Opens a throwaway session, as listWorkflows does, to read what the agent offers. */
+  private probeModels(profileName: string): Promise<string[]> {
+    const running = this.probes.get(profileName);
+    if (running) return running;
+    const probe = (async () => {
+      const session = await this.options.adapter.start({
+        profile: this.profile(profileName),
+        cwd: this.options.projectRoot,
+        runner: this.options.runner,
+        hooks: { onUpdate: () => {}, onLog: () => {}, onPermission: async () => ({ outcome: "cancelled", reason: "listing models" }), onQuestion: async () => ({ action: "cancel" }) },
+      });
+      try {
+        const models = [...session.availableModels];
+        this.noteModels(profileName, models, true);
+        return models;
+      } finally {
+        await session.close().catch(() => {});
+      }
+    })();
+    this.probes.set(profileName, probe);
+    const forget = () => void this.probes.delete(profileName);
+    probe.then(forget, forget);
+    return probe;
+  }
+
+  /** Records a model list seen at no cost. An empty list from a live session does not replace a known one. */
+  private noteModels(profileName: string, models: string[], probed = false): void {
+    const known = this.catalogue.get(profileName);
+    if (known && !models.length && !probed) return;
+    const changed = !known || known.models.join("\n") !== models.join("\n");
+    this.catalogue.set(profileName, { at: Date.now(), models: [...models] });
+    if (changed || probed) void this.options.storage.put("state", "models", Object.fromEntries(this.catalogue));
+  }
+
+  /** Turns what the human said into an id the agent offers. Throws, with what the agent does offer, when nothing matches. */
+  private async resolveFor(profileName: string, name: string): Promise<string> {
+    const agent = this.profile(profileName).agent;
+    const aliases = this.options.modelAliases ?? {};
+    const first = await this.listModels(profileName);
+    try {
+      return resolveModel(first, name, aliases, agent);
+    } catch (error) {
+      // The list may be old: a model released since it was read should not be refused.
+      const known = this.catalogue.get(profileName);
+      if (!known || Date.now() - known.at < 60_000) throw error;
+      const fresh = await this.probeModels(profileName).catch(() => first);
+      return resolveModel(fresh, name, aliases, agent);
+    }
+  }
+
+  /** The models in force, with names shown as the agent's ids where the list is already known. */
+  private modelSettings(): ModelSettings {
+    const aliases = this.options.modelAliases ?? {};
+    const shown = (profile: string | undefined, name: string | undefined): string | null => {
+      if (!name) return null;
+      const models = profile ? this.catalogue.get(profile)?.models : undefined;
+      try {
+        return models ? resolveModel(models, name, aliases) : name;
+      } catch {
+        return name;
+      }
+    };
+    const conductor = this.options.conductorProfile;
+    const worker = this.options.defaultWorkerProfile;
+    return {
+      conductor: { profile: conductor ?? null, model: shown(conductor, this.models.conductor) },
+      worker: { profile: worker ?? null },
+      reviewModel: this.options.review?.model ?? null,
+      aliases: { ...aliases },
+    };
+  }
+
+  /**
+   * Changes the conductor's or the default worker's model. A string sets it, null goes back to the agent's default,
+   * a key left out is untouched. Nothing changes if a name does not resolve. Running workers keep the model they have.
+   */
+  async setModels(change: { conductorModel?: string | null }): Promise<ModelSettings> {
+    const next = { ...this.models };
+    const written: Record<string, string | null> = {};
+    const pick = async (key: "conductor", value: string | null | undefined, profile: string | undefined) => {
+      if (value === undefined) return;
+      const field = `${key}Model`;
+      if (value === null) {
+        next[key] = undefined;
+      } else {
+        if (typeof value !== "string" || !value.trim()) throw new Error(`"${field}" must be a model name, or null for the agent's default`);
+        if (!profile) throw new Error("this gateway was started without a conductor");
+        next[key] = await this.resolveFor(profile, value);
+      }
+      written[field] = next[key] ?? null;
+    };
+    await pick("conductor", change.conductorModel, this.options.conductorProfile);
+    if (!Object.keys(written).length) return this.modelSettings();
+
+    await this.writeConfig(written);
+    const conductorChanged = "conductorModel" in written && next.conductor !== this.models.conductor;
+    this.models = next;
+    this.emit({ type: "models.changed", models: this.modelSettings() });
+    if (conductorChanged) await this.applyConductorModel(next.conductor ?? null);
+    return this.modelSettings();
+  }
+
+  /** Writes only these keys into the project's config file; null removes one. The rest of the file is left as it was. */
+  private writeConfig(keys: Record<string, string | null>): Promise<void> {
+    const file = this.options.configFile;
+    if (!file) return Promise.resolve();
+    const write = this.configChain.then(async () => {
+      let current: Record<string, unknown> = {};
+      if (existsSync(file)) {
+        const text = (await readFile(file, "utf8")).trim();
+        const parsed: unknown = text ? JSON.parse(text) : {};
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error(`could not update ${file}: it must contain a JSON object`);
+        current = parsed as Record<string, unknown>;
+      }
+      for (const [key, value] of Object.entries(keys)) {
+        if (value === null) delete current[key];
+        else current[key] = value;
+      }
+      await mkdir(dirname(file), { recursive: true });
+      await writeFile(file, `${JSON.stringify(current, null, 2)}\n`);
+    });
+    this.configChain = write.catch(() => {});
+    return write;
+  }
+
+  private async applyConductorModel(model: string | null): Promise<void> {
+    const conductor = this.conductor;
+    if (conductor.busy) {
+      // Between turns, not in the middle of one.
+      conductor.pendingModel = { model };
+      return;
+    }
+    if (!conductor.session) return;
+    // Held busy so a message that arrives meanwhile waits for the new model instead of racing the switch.
+    conductor.busy = true;
+    try {
+      await this.switchConductorModel(model);
+    } finally {
+      conductor.busy = false;
+      if (conductor.queue.length > 0) void this.pumpConductor();
+    }
+  }
+
+  /**
+   * Switches the open conductor session in place when the agent can. Otherwise, or when clearing the model, the session is
+   * closed and the next turn reopens it by resume with the model passed to start, so the conversation is kept.
+   */
+  private async switchConductorModel(model: string | null): Promise<void> {
+    const conductor = this.conductor;
+    const session = conductor.session;
+    if (!session) return;
+    if (model && session.setModel) {
+      try {
+        await session.setModel(model);
+        return;
+      } catch {
+        // Falls through to reopening.
+      }
+    }
+    conductor.resumeId = session.sessionId;
+    conductor.session = undefined;
+    await this.saveConductor();
+    await session.close().catch(() => {});
+  }
+
   private decidePermission(worker: LiveWorker, request: PermissionRequest): Promise<PermissionDecision> {
     const record = (decision: PermissionDecision) => {
       this.emit({ type: "worker.permission", workerId: worker.info.id, request, decision });
@@ -1460,12 +1705,24 @@ export class Gateway {
           tags: stringList(args.tags),
           phase: optionalString(args.phase)?.toLowerCase(),
           command: optionalString(args.command),
+          model: optionalString(args.model),
+          scheduleRun: this.currentRun(),
         });
         if ("card" in outcome) {
           return { pending_card: outcome.card.id, message: "The human is being asked which agent to use. The worker starts when they answer." };
         }
         const { worker } = outcome;
         return { worker_id: worker.id, state: worker.state, agent: worker.agent, model: worker.model ?? null, branch: worker.branch ?? null, workflow: worker.command ?? null };
+      }
+      case "model_list": {
+        const profile = optionalString(args.profile) ?? this.options.defaultWorkerProfile ?? this.available[0] ?? this.options.conductorProfile;
+        if (!profile) throw new Error('no agent profile to list models for; pass "profile"');
+        return {
+          profile,
+          models: await this.listModels(profile),
+          conductor_model: this.models.conductor ?? null,
+          aliases: this.options.modelAliases ?? {},
+        };
       }
       case "workflow_list": {
         const profile = optionalString(args.profile) ?? this.options.defaultWorkerProfile ?? this.available[0] ?? this.options.conductorProfile;
@@ -1537,6 +1794,7 @@ export class Gateway {
             body: this.describeRule(rule),
             options: [{ id: "accept", label: "Save rule" }, { id: "reject", label: "Don't save" }],
             allowText: false,
+            scheduleRun: this.currentRun(),
           },
           { type: "rule_add", rule },
         );
@@ -1555,6 +1813,7 @@ export class Gateway {
             body: this.describeRule(rule),
             options: [{ id: "accept", label: "Remove rule" }, { id: "reject", label: "Keep it" }],
             allowText: false,
+            scheduleRun: this.currentRun(),
           },
           { type: "rule_remove", ruleId: id },
         );
@@ -1582,6 +1841,7 @@ export class Gateway {
             body: optionalString(args.body) ?? "",
             options: stringList(args.options).map((label, index) => ({ id: `o${index + 1}`, label })),
             allowText: true,
+            scheduleRun: this.currentRun(),
           },
           { type: "conductor", title },
         );
@@ -1623,17 +1883,53 @@ export class Gateway {
             body: `**${schedule.name}** · ${describeSchedule(schedule)}\n\nEach time, the conductor is sent:\n\n${schedule.prompt.slice(0, 1500)}\n\nIt runs only while Tacet is running. Use \`tacet start\` to keep it running in the background.`,
             options: [{ id: "accept", label: replaces ? "Change it" : "Schedule it" }, { id: "reject", label: "Don't" }],
             allowText: false,
+            scheduleRun: this.currentRun(),
           },
           { type: "schedule_add", schedule },
         );
         return { pending_card: card.id, message: "The human has been asked to confirm this schedule. It does not run until they accept." };
       }
       case "schedule_list":
-        return { schedules: this.listSchedules().map((s) => ({ name: s.name, when: s.when, prompt: s.prompt, last_run: s.lastRun ?? null })) };
+        return {
+          schedules: this.listSchedules().map((s) => ({
+            name: s.name,
+            when: s.when,
+            prompt: s.prompt,
+            last_run: s.lastRun ?? null,
+            paused: s.paused,
+            next_due: s.nextDue ?? null,
+            last_run_status: s.lastRunStatus ?? null,
+          })),
+        };
       case "schedule_remove": {
         const name = asString(args.name, "name");
         if (!(await this.removeSchedule(name))) throw new Error(`no schedule named "${name}"`);
         return { removed: true };
+      }
+      // Stopping or restoring something the human already approved needs no card.
+      case "schedule_pause":
+      case "schedule_resume": {
+        const info = await this.setSchedulePaused(asString(args.name, "name"), tool === "schedule_pause");
+        return { name: info.name, paused: info.paused, next_due: info.nextDue ?? null };
+      }
+      case "schedule_runs": {
+        const name = optionalString(args.name);
+        if (name && !this.findSchedule(name)) throw new Error(`no schedule named "${name}"`);
+        const limit = args.limit === undefined ? 5 : args.limit;
+        if (typeof limit !== "number" || !Number.isInteger(limit) || limit < 1 || limit > 20) throw new Error('"limit" must be a whole number from 1 to 20');
+        return {
+          runs: this.listScheduleRuns(name, limit).map((r) => ({
+            run_id: r.id,
+            schedule: r.schedule,
+            trigger: r.trigger,
+            started_at: r.startedAt,
+            ended_at: r.endedAt ?? null,
+            status: r.status,
+            error: r.error ?? null,
+            replies: r.replies,
+            workers: r.workers.map((w) => ({ worker_id: w.id, task: w.taskId, agent: w.agent, model: w.model ?? null, state: w.state, report: w.report ?? null })),
+          })),
+        };
       }
       case "pr_open": {
         const task = asString(args.task, "task");
@@ -1661,6 +1957,7 @@ export class Gateway {
             ],
             allowText: true,
             taskId: task,
+            scheduleRun: this.currentRun(),
           },
           { type: "pr_open", task, title, body, base },
         );
@@ -1680,13 +1977,14 @@ export class Gateway {
         return { url: pr.url, number: pr.number, state: status.state, checks: status.checks, comments: status.comments.map((c) => ({ author: c.author, where: c.path ? `${c.path}${c.line ? `:${c.line}` : ""}` : null, verdict: c.verdict ?? null, body: c.body.slice(0, 1200) })) };
       }
       case "review_start": {
-        const outcome = await this.startReview(asString(args.worker_id, "worker_id"), { focus: optionalString(args.focus), profile: optionalString(args.profile) });
+        const outcome = await this.startReview(asString(args.worker_id, "worker_id"), { focus: optionalString(args.focus), profile: optionalString(args.profile), model: optionalString(args.model), scheduleRun: this.currentRun() });
         if ("card" in outcome) {
           return { pending_card: outcome.card.id, message: "The human is being asked which agent should review. The review starts when they answer." };
         }
         return {
           reviewer_id: outcome.worker.id,
           agent: outcome.worker.agent,
+          model: outcome.worker.model ?? null,
           message: "The review has started. Its verdict arrives as a report. End your turn; do not wait or poll.",
         };
       }
@@ -1798,6 +2096,7 @@ export class Gateway {
   }
 
   private emit(body: GatewayEventBody): void {
+    this.touchRunsFor(body);
     this.eventChain = this.eventChain
       .then(() => this.options.storage.appendEvent(body))
       .then((event) => {
@@ -2046,8 +2345,7 @@ export class Gateway {
 
   private startSession(worker: LiveWorker, profile: AgentProfile, resumeSessionId?: string): Promise<AgentSession> {
     const { info } = worker;
-    return this.options.adapter.start({
-      profile,
+    return this.startAndNote(profile, {
       cwd: info.cwd,
       runner: this.options.runner,
       model: info.model,
@@ -2060,6 +2358,16 @@ export class Gateway {
         onQuestion: (question) => this.askForAgent(worker, question),
       },
     });
+  }
+
+  /** Starts a session and keeps what it reports about models, which costs nothing extra. */
+  private async startAndNote(profile: AgentProfile, options: Omit<StartSessionOptions, "profile">): Promise<AgentSession> {
+    const session = await this.options.adapter.start({ profile, ...options });
+    // Only a new session on the agent's own default shows the list as it really is: Claude Code, for one,
+    // renames the selected model in a session's list ("claude-fable-5-2" becomes "fable"), which would
+    // make an id that was valid a minute ago look unknown.
+    if (!options.model && !options.resumeSessionId) this.noteModels(profile.name, session.availableModels);
+    return session;
   }
 
   private async openWorker(worker: LiveWorker, profile: AgentProfile): Promise<void> {
@@ -2171,6 +2479,7 @@ export class Gateway {
     // Progress notes are kept for worker_read but do not wake the conductor.
     if (report.status === "progress") {
       this.emit({ type: "worker.report", workerId: worker.info.id, report });
+      this.touchRun(worker.info.scheduleRun);
       return;
     }
     worker.handedOff = true;
@@ -2180,6 +2489,7 @@ export class Gateway {
       // Marked before any waiting begins, so the gateway never looks idle while a report is held.
       worker.verifying = true;
       void this.verifyThenDeliver(worker, report).finally(() => (worker.verifying = false));
+      this.touchRun(worker.info.scheduleRun);
       return;
     }
     this.deliverReport(worker, report);
@@ -2188,29 +2498,235 @@ export class Gateway {
   // ---- schedules ----------------------------------------------------------
 
   listSchedules(): ScheduleInfo[] {
-    return this.schedules.list().map((s) => ({ name: s.name, prompt: s.prompt, when: describeSchedule(s), lastRun: this.scheduleRuns.get(s.name) }));
+    const at = new Date();
+    return this.schedules.list().map((s) => {
+      const lastRun = this.scheduleLastRun.get(s.name);
+      const runs = this.listScheduleRuns(s.name);
+      return {
+        name: s.name,
+        prompt: s.prompt,
+        when: describeSchedule(s),
+        lastRun,
+        paused: Boolean(s.paused),
+        nextDue: nextDue(s, lastRun, at)?.toISOString(),
+        lastRunStatus: runs[0]?.status,
+        runs: runs.length,
+      };
+    });
+  }
+
+  private findSchedule(name: string): Schedule | undefined {
+    const wanted = name.trim().toLowerCase();
+    return this.schedules.list().find((s) => s.name.toLowerCase() === wanted);
   }
 
   async removeSchedule(name: string): Promise<boolean> {
+    const found = this.findSchedule(name);
     const removed = await this.schedules.remove(name);
-    if (removed) this.emit({ type: "schedule.changed", schedules: this.listSchedules() });
+    if (removed && found) {
+      // Its history goes with it: a run of a schedule that no longer exists has nothing to hang on.
+      for (const run of this.listScheduleRuns(found.name, Infinity)) this.dropRun(run.id);
+      if (this.scheduleLastRun.delete(found.name)) await this.saveLastRuns();
+      this.emit({ type: "schedule.changed", schedules: this.listSchedules() });
+    }
     return removed;
+  }
+
+  /** Stops a schedule firing on its timer, or lets it fire again. Resuming does not make up the runs it missed. */
+  async setSchedulePaused(name: string, paused: boolean): Promise<ScheduleInfo> {
+    const found = this.findSchedule(name);
+    if (!found) throw new Error(`no schedule named "${name}"`);
+    if (Boolean(found.paused) !== paused) {
+      await this.schedules.setPaused(found.name, paused);
+      if (!paused) {
+        // As if it had just run, so the time that passed while it was paused is not owed.
+        this.scheduleLastRun.set(found.name, now());
+        await this.saveLastRuns();
+      }
+      this.emit({ type: "schedule.changed", schedules: this.listSchedules() });
+    }
+    return this.listSchedules().find((s) => s.name === found.name)!;
   }
 
   /** Sends the conductor every schedule that has come due. `at` is only ever passed by tests. */
   runSchedules(at: Date = new Date()): void {
     if (this.closing || !this.options.conductorProfile) return;
     for (const schedule of this.schedules.list()) {
-      if (!isDue(schedule, this.scheduleRuns.get(schedule.name), at)) continue;
+      if (schedule.paused || !isDue(schedule, this.scheduleLastRun.get(schedule.name), at)) continue;
       // Recorded before it is sent, so a slow conductor is not sent the same thing on the next pass.
-      this.scheduleRuns.set(schedule.name, at.toISOString());
-      void this.options.storage.put("state", "scheduleRuns", Object.fromEntries(this.scheduleRuns));
-      this.emit({ type: "schedule.ran", name: schedule.name });
-      this.toConductor({
-        from: "system",
-        text: `The schedule "${schedule.name}" (${describeSchedule(schedule)}) is due. The human set this up in advance and is probably not watching. Do it as you would if they had just asked:\n${schedule.prompt}`,
-      });
+      this.scheduleLastRun.set(schedule.name, at.toISOString());
+      void this.saveLastRuns();
+      this.startRun(schedule, "timer");
     }
+  }
+
+  /** Fires a schedule now, paused or not. The timer's own clock is left alone. */
+  async runScheduleNow(name: string): Promise<ScheduleRun> {
+    if (!this.options.conductorProfile) throw new Error("this gateway was started without a conductor");
+    if (this.closing) throw new Error("the gateway is shutting down");
+    const schedule = this.findSchedule(name);
+    if (!schedule) throw new Error(`no schedule named "${name}"`);
+    const run = this.startRun(schedule, "manual");
+    await this.options.storage.put("scheduleRuns", run.id, run);
+    return structuredClone(run);
+  }
+
+  /** Runs of one schedule, or of all, newest first. */
+  listScheduleRuns(name?: string, limit = 30): ScheduleRun[] {
+    const wanted = name?.trim().toLowerCase();
+    return [...this.runs.values()]
+      .filter((r) => !wanted || r.schedule.toLowerCase() === wanted)
+      .sort((a, b) => (a.startedAt === b.startedAt ? this.runOrder.get(b.id)! - this.runOrder.get(a.id)! : a.startedAt < b.startedAt ? 1 : -1))
+      .slice(0, limit)
+      .map((r) => structuredClone(r));
+  }
+
+  private saveLastRuns(): Promise<void> {
+    return this.options.storage.put("state", "scheduleRuns", Object.fromEntries(this.scheduleLastRun));
+  }
+
+  private startRun(schedule: Schedule, trigger: ScheduleRun["trigger"]): ScheduleRun {
+    const when = describeSchedule(schedule);
+    const text =
+      trigger === "timer"
+        ? `The schedule "${schedule.name}" (${when}) is due. The human set this up in advance and is probably not watching. Do it as you would if they had just asked:\n${schedule.prompt}`
+        : `The human asked for the schedule "${schedule.name}" (${when}) to run now. They set it up in advance and may be watching. Do it as you would if they had just asked:\n${schedule.prompt}`;
+    const run: ScheduleRun = { id: shortId(), schedule: schedule.name, trigger, startedAt: now(), status: "running", prompt: text, replies: [], workers: [] };
+    this.runs.set(run.id, run);
+    this.runOrder.set(run.id, this.runSeq++);
+    this.runSeen.set(run.id, JSON.stringify(run));
+    // Stored before the conductor is sent it, so a run that was announced survives a crash.
+    void this.options.storage.put("scheduleRuns", run.id, run);
+    const mine = this.listScheduleRuns(schedule.name, Infinity);
+    for (const old of mine.slice(MAX_RUNS_PER_SCHEDULE)) this.dropRun(old.id);
+    this.emit({ type: "schedule.ran", name: schedule.name, run: run.id });
+    this.emit({ type: "schedule.run", run: structuredClone(run) });
+    this.emit({ type: "schedule.changed", schedules: this.listSchedules() });
+    this.toConductor({ from: "system", text, run: run.id });
+    return run;
+  }
+
+  private dropRun(id: string): void {
+    this.runs.delete(id);
+    this.runOrder.delete(id);
+    this.runSeen.delete(id);
+    this.runsToCheck.delete(id);
+    void this.options.storage.remove("scheduleRuns", id);
+  }
+
+  private async loadRuns(): Promise<void> {
+    const stored = (await this.options.storage.list<ScheduleRun>("scheduleRuns")).sort((a, b) => (a.startedAt < b.startedAt ? -1 : 1));
+    for (const [index, run] of stored.entries()) {
+      this.runs.set(run.id, run);
+      this.runOrder.set(run.id, index);
+      this.runSeq = index + 1;
+      this.runSeen.set(run.id, JSON.stringify(run));
+    }
+  }
+
+  /** The run the conductor's turn in flight is working for. Anything it starts or raises belongs to that run. */
+  private currentRun(): string | undefined {
+    return this.conductor.activeRuns.values().next().value;
+  }
+
+  /** Puts a worker the conductor just started into its run. */
+  private noteRunWorker(worker: LiveWorker): void {
+    const run = worker.info.scheduleRun ? this.runs.get(worker.info.scheduleRun) : undefined;
+    if (!run || run.workers.some((w) => w.id === worker.info.id)) return;
+    run.workers.push(this.runEntry(worker));
+    this.touchRun(run.id);
+  }
+
+  private runEntry(worker: LiveWorker): ScheduleRun["workers"][number] {
+    const { info } = worker;
+    const report = info.lastReport;
+    return {
+      id: info.id,
+      taskId: info.taskId,
+      agent: info.agent,
+      model: info.model,
+      state: info.state,
+      report: report ? { status: report.status, summary: report.summary.slice(0, 800) } : undefined,
+    };
+  }
+
+  private endRunTurn(reply: string): void {
+    for (const id of this.conductor.activeRuns) {
+      const run = this.runs.get(id);
+      if (!run) continue;
+      run.replies.push(reply.slice(0, 4000));
+      this.touchRun(id);
+    }
+    this.conductor.activeRuns = new Set();
+  }
+
+  private failRun(id: string | undefined, error: string): void {
+    const run = id ? this.runs.get(id) : undefined;
+    if (!run) return;
+    run.error = error;
+    this.touchRun(run.id);
+  }
+
+  /** Events that can change how a run stands. Reports are touched where they are delivered, once the conductor has been queued. */
+  private touchRunsFor(body: GatewayEventBody): void {
+    switch (body.type) {
+      case "worker.started":
+      case "worker.turn_started":
+      case "worker.turn_ended":
+      case "worker.ended":
+      case "worker.recovered":
+        this.touchRun(body.worker.scheduleRun);
+        return;
+      case "worker.checks":
+        this.touchRun(this.live.get(body.workerId)?.info.scheduleRun);
+        return;
+      case "card.raised":
+      case "card.resolved":
+        this.touchRun(body.card.scheduleRun);
+        return;
+    }
+  }
+
+  /**
+   * Asks for a run's status to be worked out again. Done once the current tick is over, so a worker that has
+   * just ended and a report that is about to be queued for the conductor do not make the run look finished.
+   */
+  private touchRun(id: string | undefined): void {
+    if (!id || !this.runs.has(id)) return;
+    this.runsToCheck.add(id);
+    this.runFlush ??= setImmediate(() => {
+      this.runFlush = undefined;
+      const ids = [...this.runsToCheck];
+      this.runsToCheck.clear();
+      if (!this.closing) for (const runId of ids) this.refreshRun(runId);
+    });
+  }
+
+  private refreshRun(id: string): void {
+    const run = this.runs.get(id);
+    if (!run) return;
+    for (const [index, entry] of run.workers.entries()) {
+      const worker = this.live.get(entry.id);
+      if (worker) run.workers[index] = this.runEntry(worker);
+    }
+    const busy = run.workers.some((entry) => {
+      const worker = this.live.get(entry.id);
+      if (!worker) return false;
+      const { info } = worker;
+      return info.state === "starting" || info.state === "running" || worker.queue.length > 0 || worker.verifying || info.verification?.status === "running";
+    });
+    const queued = this.conductor.activeRuns.has(id) || this.conductor.queue.some((item) => runOf(item) === id);
+    const waiting = [...this.cards.values()].some((card) => card.status === "open" && card.scheduleRun === id);
+    run.status = run.error ? "failed" : waiting ? "needs_you" : queued || busy ? "running" : "done";
+    if (run.status === "running" || run.status === "needs_you") delete run.endedAt;
+    else run.endedAt ??= now();
+    const json = JSON.stringify(run);
+    if (json === this.runSeen.get(id)) return;
+    this.runSeen.set(id, json);
+    void this.options.storage.put("scheduleRuns", id, run);
+    this.emit({ type: "schedule.run", run: structuredClone(run) });
+    // The list shows each schedule's last status.
+    this.emit({ type: "schedule.changed", schedules: this.listSchedules() });
   }
 
   // ---- lessons ------------------------------------------------------------
@@ -2272,7 +2788,7 @@ export class Gateway {
   }
 
   /** Publishes a task's integration branch. Only ever reached through the human's answer to a card. */
-  private async openPr(request: { task: string; title: string; body: string; base?: string }, draft: boolean): Promise<void> {
+  private async openPr(request: { task: string; title: string; body: string; base?: string }, draft: boolean, run?: string): Promise<void> {
     const branch = `tacet/${slug(request.task)}`;
     try {
       await this.pullRequests.push(this.options.projectRoot, branch, this.options.pr?.remote ?? "origin");
@@ -2281,9 +2797,9 @@ export class Gateway {
       this.prs.set(request.task, pr);
       await this.savePr(pr, draft ? "Opened as a draft" : "Opened");
       this.watchPrs();
-      this.toConductor({ from: "system", text: `The human agreed, and the pull request for task ${request.task} is open${draft ? " as a draft" : ""}: ${url}. Tacet is watching its checks and comments; you will be told what happens. Give the human the link.` });
+      this.toConductor({ from: "system", run, text: `The human agreed, and the pull request for task ${request.task} is open${draft ? " as a draft" : ""}: ${url}. Tacet is watching its checks and comments; you will be told what happens. Give the human the link.` });
     } catch (error) {
-      this.toConductor({ from: "system", text: `The human agreed to a pull request for task ${request.task}, but it could not be opened: ${(error as Error).message}` });
+      this.toConductor({ from: "system", run, text: `The human agreed to a pull request for task ${request.task}, but it could not be opened: ${(error as Error).message}` });
     }
   }
 
@@ -2378,7 +2894,7 @@ export class Gateway {
   // ---- review -------------------------------------------------------------
 
   /** Starts a second agent, with none of the first one's context, on the first one's finished changes. */
-  async startReview(workerId: string, options: { focus?: string; profile?: string } = {}): Promise<{ worker: WorkerInfo } | { card: Card }> {
+  async startReview(workerId: string, options: { focus?: string; profile?: string; model?: string; scheduleRun?: string } = {}): Promise<{ worker: WorkerInfo } | { card: Card }> {
     if ((this.options.review?.mode ?? "optional") === "off") throw new Error("reviews are turned off in this project's config");
     const target = this.worker(workerId);
     const { info } = target;
@@ -2402,6 +2918,8 @@ export class Gateway {
       tags: info.tags,
       phase: "review",
       reviewOf: info.id,
+      model: options.model,
+      scheduleRun: options.scheduleRun,
     });
     if ("worker" in outcome) this.setReview(target, { status: "running", by: outcome.worker.id, agent: outcome.worker.agent, at: now() });
     return outcome;
@@ -2441,6 +2959,8 @@ export class Gateway {
     worker.info.lastReport = report;
     this.emit({ type: "worker.report", workerId: worker.info.id, report });
     this.toConductor({ from: "worker", worker: { ...worker.info }, report });
+    // After the item is queued, so the run does not look finished between the report and the conductor's turn.
+    this.touchRun(worker.info.scheduleRun);
   }
 
   private setVerification(worker: LiveWorker, verification: Verification): void {
@@ -2588,11 +3108,14 @@ export class Gateway {
 
   private async openConductor(): Promise<AgentSession> {
     this.setConductorState("starting");
+    const conductorProfile = this.profile(this.options.conductorProfile!);
+    // Resolved first: a name the agent does not know fails the conductor with the list, not with a protocol error.
+    const model = this.models.conductor ? await this.resolveFor(conductorProfile.name, this.models.conductor) : undefined;
     const start = (resumeSessionId?: string) =>
-      this.options.adapter.start({
-        profile: this.profile(this.options.conductorProfile!),
+      this.startAndNote(conductorProfile, {
         cwd: this.options.projectRoot,
         runner: this.options.runner,
+        model,
         resumeSessionId,
         mcpServers: this.mcpServer({ role: "conductor" }),
         hooks: {
@@ -2664,6 +3187,7 @@ export class Gateway {
 
         // Reports that arrived together are delivered together: one turn, not one per report.
         const items = conductor.queue.splice(0);
+        conductor.activeRuns = new Set(items.map(runOf).filter((id): id is string => id !== undefined && this.runs.has(id)));
         if (conductor.fresh) {
           const workers = [...this.live.values()].filter((w) => isOpen(w.info)).length;
           const cards = [...this.cards.values()].filter((c) => c.status === "open").length;
@@ -2682,10 +3206,15 @@ export class Gateway {
         if (!conductor.clearing) await this.saveConductor();
         const reply = conductor.text.trim() || `(the conductor ended its turn with stop reason "${stopReason}" and no reply)`;
         this.emit({ type: "chat.message", from: "conductor", text: reply });
+        this.endRunTurn(reply);
         // Blocks belong under the reply they came with. An interrupted turn keeps its text but not its blocks.
         if (stopReason !== "cancelled" && !conductor.clearing) {
           for (const { block } of held) if (block) this.emit({ type: "chat.block", block });
         }
+        // A model chosen during this turn takes effect between turns.
+        const pending = conductor.pendingModel;
+        conductor.pendingModel = undefined;
+        if (pending && !conductor.clearing) await this.switchConductorModel(pending.model);
       }
       this.setConductorState("idle");
     } catch (error) {
@@ -2693,6 +3222,8 @@ export class Gateway {
       if (this.closing) return;
       let message = error instanceof Error ? error.message : String(error);
       if (/authentication required/i.test(message)) message = "the conductor's agent is not logged in";
+      // The prompts of runs that never got a turn are lost with the queue, so those runs failed too.
+      for (const id of new Set([...conductor.activeRuns, ...conductor.queue.map(runOf)])) this.failRun(id, message);
       conductor.queue.length = 0;
       await conductor.session?.close().catch(() => {});
       conductor.session = undefined;
@@ -2700,6 +3231,8 @@ export class Gateway {
       this.setConductorState("failed", message);
       this.emit({ type: "chat.message", from: "conductor", text: `The conductor failed: ${message}. Send a message to restart it.` });
     } finally {
+      conductor.pendingModel = undefined;
+      conductor.activeRuns = new Set();
       conductor.busy = false;
       conductor.loop = undefined;
     }

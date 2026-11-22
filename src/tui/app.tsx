@@ -1,6 +1,6 @@
 import { Box, Text, useApp, useInput } from "ink";
 import { useEffect, useMemo, useState } from "react";
-import type { Card, ChatBlock, ConductorState, GatewayEvent, WorkerInfo } from "../core/types.js";
+import type { Card, ChatBlock, ConductorState, GatewayEvent, ModelSettings, ScheduleInfo, ScheduleRun, WorkerInfo } from "../core/types.js";
 import { blockLines, wrap } from "./blocks.js";
 
 /** The part of the gateway the TUI needs. An HTTP client can stand in for it later. */
@@ -9,6 +9,13 @@ export interface TuiGateway {
   chat(text: string): void;
   clearConversation(): Promise<{ cleared: boolean }>;
   answerCard(cardId: string, answer: { optionId?: string; text?: string }): Promise<void>;
+  snapshot(): Promise<{ models: ModelSettings }>;
+  listModels(profile: string): Promise<string[]>;
+  setModels(change: { conductorModel?: string | null }): Promise<ModelSettings>;
+  listSchedules(): ScheduleInfo[];
+  listScheduleRuns(name?: string, limit?: number): ScheduleRun[];
+  runScheduleNow(name: string): Promise<ScheduleRun>;
+  setSchedulePaused(name: string, paused: boolean): Promise<ScheduleInfo>;
   loginLink(): string;
   shutdown(): Promise<void>;
 }
@@ -25,6 +32,20 @@ export interface AppProps {
 }
 
 const WORKER_PANE = 34;
+
+const RUN_STATUS: Record<ScheduleRun["status"], string> = { running: "running", needs_you: "waiting on a card", done: "done", failed: "failed" };
+
+/** "in 40 min", "in 3 hours", or "due now". */
+function untilDue(iso: string): string {
+  const minutes = Math.ceil((Date.parse(iso) - Date.now()) / 60_000);
+  if (minutes <= 0) return "due now";
+  if (minutes < 60) return `in ${minutes} min`;
+  const hours = Math.round(minutes / 60);
+  return hours < 48 ? `in ${hours} hour${hours === 1 ? "" : "s"}` : `in ${Math.round(hours / 24)} days`;
+}
+
+const modelLine = (who: string, slot: { profile: string | null; model: string | null }) =>
+  `${who}: ${slot.profile ? `${slot.profile}, ${slot.model ?? "the agent's default model"}` : "asks which agent each time"}`;
 
 const stateColor = (worker: WorkerInfo) =>
   worker.waitingOn
@@ -181,6 +202,57 @@ export function App({ gateway, title, initialMessages = [], openUrl }: AppProps)
         const link = gateway.loginLink();
         openUrl?.(link);
         add({ who: "info", text: `opening the web GUI. If no browser opens, use this one-time link: ${link}` });
+      } else if (/^\/models?(\s|$)/.test(message)) {
+        const [, who, ...words] = message.split(/\s+/);
+        const name = words.join(" ");
+        const key = who === "conductor" ? "conductorModel" : undefined;
+        if (!who) {
+          gateway
+            .snapshot()
+            .then(({ models }) => {
+              add({ who: "info", text: `${modelLine("conductor", models.conductor)}\nworkers run on whatever your agent and workflows are set up to use, unless you name a model for a piece of work or a routing rule does\nchange the conductor's with /model conductor <name>; "default" clears` });
+            })
+            .catch((error: Error) => add({ who: "info", text: `could not read the models: ${error.message}` }));
+        } else if (!key || !name) add({ who: "info", text: "usage: /model, /model conductor <name>; use \"default\" to clear. Workers have no default model: name one for a piece of work in chat." });
+        else {
+          gateway
+            .setModels({ [key]: name.toLowerCase() === "default" ? null : name })
+            .then(({ conductor }) => {
+              add({ who: "info", text: `the conductor now uses ${conductor.model ?? "the agent's default model"}` });
+            })
+            .catch((error: Error) => add({ who: "info", text: `could not change the model: ${error.message}` }));
+        }
+      } else if (/^\/schedules?(\s|$)/.test(message)) {
+        const [, first, ...rest] = message.split(/\s+/);
+        const action = ["run", "pause", "resume"].includes(first ?? "") ? first : undefined;
+        const name = (action ? rest : first ? [first, ...rest] : []).join(" ");
+        const tell = (text: string) => add({ who: "info", text });
+        const fail = (error: Error) => tell(`${error.message}`);
+        if (action && !name) tell(`usage: /schedules ${action} <name>`);
+        else if (action === "run") {
+          gateway.runScheduleNow(name).then((run) => tell(`schedule "${run.schedule}" is running now; see it with /schedules ${run.schedule}`)).catch(fail);
+        } else if (action) {
+          gateway.setSchedulePaused(name, action === "pause").then((info) => tell(`schedule "${info.name}" ${info.paused ? "paused" : "resumed"}`)).catch(fail);
+        } else if (!name) {
+          const all = gateway.listSchedules();
+          tell(
+            all.length
+              ? all.map((s) => `${s.name}: ${s.when} · ${s.paused ? "paused" : s.nextDue ? `next ${untilDue(s.nextDue)}` : "not scheduled"} · last run ${s.lastRunStatus ? RUN_STATUS[s.lastRunStatus] : "none yet"}`).join("\n")
+              : "no schedules. Ask the conductor to do something regularly, for example: every weekday at 9, check the open pull requests.",
+          );
+        } else {
+          const all = gateway.listSchedules();
+          const found = all.find((s) => s.name.toLowerCase() === name.toLowerCase());
+          if (!found) tell(`no schedule named "${name}"`);
+          else {
+            const runs = gateway.listScheduleRuns(found.name, 5);
+            tell(
+              runs.length
+                ? [`${found.name}: last ${runs.length} run${runs.length === 1 ? "" : "s"}`, ...runs.map((r) => `${new Date(r.startedAt).toLocaleString()} · ${RUN_STATUS[r.status]}${r.error ? ` · ${r.error}` : ""}${r.replies.at(-1) ? `\n  ${r.replies.at(-1)!.slice(0, 300)}` : ""}`)].join("\n")
+                : `${found.name} has not run yet. /schedules run ${found.name} starts it now.`,
+            );
+          }
+        }
       } else if (reply) {
         if (!card) add({ who: "info", text: "there is no open card to answer" });
         else answer({ text: reply[1] });
@@ -227,7 +299,7 @@ export function App({ gateway, title, initialMessages = [], openUrl }: AppProps)
   const running = list.filter((w) => w.state === "running" || w.state === "starting").length;
   const status = `conductor ${conductor} · ${running} running · ${cards.length} card${cards.length === 1 ? "" : "s"} · /ui opens the browser`;
   // /clear is named only when the line has room for it; the README lists it either way.
-  const withClear = `${status} · /clear starts over · Ctrl+C quits`;
+  const withClear = `${status} · /clear starts over · /model · /schedules · Ctrl+C quits`;
   const hint = withClear.length + input.length + 6 <= size.columns ? withClear : `${status} · Ctrl+C quits`;
 
   return (
