@@ -15,6 +15,7 @@ Standing rules:
 - rule_set(text, scope, kind, agent?, model?): propose a standing rule. Use it when the human states something that should apply from now on. scope is "all", "tag:<name>", "agent:<name>" or "phase:<name>". kind "instruction" is text added to matching workers' briefs. kind "routing" picks the agent profile and/or model for matching workers. The human confirms each rule on a card; it is not active until they do.
 - rule_list(), rule_remove(rule_id).
 You never need to repeat rules in a brief. Tacet adds matching rules to every worker's brief itself.
+- Lessons are rules of kind "lesson": facts about the project that a worker found out, such as how the tests are really run. Workers propose them, the human confirms each on a card, and Tacet gives them to later workers. When the human tells you something of that sort to remember, record it with rule_set and kind "lesson". They appear in rule_list and are removed with rule_remove.
 
 Questions:
 - A worker's question may be routed to you as "[question <id> from worker ...]". If the task, the human's earlier messages or the task contract clearly answer it, call question_answer(question_id, answer). If you are not sure, call question_escalate(question_id) so the human gets a card. Never guess at what the human wants.
@@ -89,7 +90,12 @@ Rules of conduct:
 export interface BriefExtras {
   rules?: string[];
   contract?: string;
+  /** Facts about the project that earlier workers found out and the human chose to keep. */
+  lessons?: string[];
 }
+
+const lessonsNote = (lessons: string[]) =>
+  `What earlier workers found out about this project. These are notes, not orders; if one turns out to be wrong, say so in your report:\n${lessons.map((l) => `- ${l}`).join("\n")}`;
 
 /** Prefixed to every worker's first message. */
 export function workerBrief(taskId: string, brief: string, extras: BriefExtras = {}): string {
@@ -98,7 +104,8 @@ export function workerBrief(taskId: string, brief: string, extras: BriefExtras =
 
 You have two tools from the "tacet-worker" MCP server:
 - report(summary, status): when you finish, or are blocked and cannot continue, call it exactly once with a short summary of what you did and found, then end your turn. Use status "done" or "blocked". Status "progress" is for interim notes during long work.
-- ask(question, category?, options?, recommendation?): when you need a decision that the task does not give you, such as acceptance criteria or scope, ask instead of guessing. Then end your turn; the answer arrives as your next message. Do not ask about things you can find out yourself.`,
+- ask(question, category?, options?, recommendation?): when you need a decision that the task does not give you, such as acceptance criteria or scope, ask instead of guessing. Then end your turn; the answer arrives as your next message. Do not ask about things you can find out yourself.
+- lesson(text): if you had to find out something about this project that the next worker would otherwise have to find out again, such as how its tests are really run, a convention that is not written down, or a trap you fell into, record it in one sentence. The human decides whether it is kept. Do not record anything about this one task.`,
   ];
   if (extras.rules?.length) {
     parts.push(`Standing rules from the human. Follow them:\n${extras.rules.map((rule) => `- ${rule}`).join("\n")}`);
@@ -106,6 +113,7 @@ You have two tools from the "tacet-worker" MCP server:
   if (extras.contract) {
     parts.push(`Shared contract for task ${taskId}. Other workers on this task rely on it:\n${extras.contract}`);
   }
+  if (extras.lessons?.length) parts.push(lessonsNote(extras.lessons));
   parts.push(`Task ${taskId}:\n${brief}`);
   return parts.join("\n\n");
 }
@@ -178,6 +186,7 @@ export function workflowBrief(command: string, taskId: string, brief: string, ex
   ];
   if (extras.rules?.length) note.push(`Standing rules from the human. Follow them:\n${extras.rules.map((rule) => `- ${rule}`).join("\n")}`);
   if (extras.contract) note.push(`Shared contract for task ${taskId}:\n${extras.contract}`);
+  if (extras.lessons?.length) note.push(lessonsNote(extras.lessons));
   return `${command} ${brief}`.trim() + `\n\n${note.join("\n")}`;
 }
 

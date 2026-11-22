@@ -198,6 +198,8 @@ interface LiveWorker {
   /** The files it has changed, as last read from git, and when that was. */
   files?: string[];
   filesAt?: number;
+  /** How many lessons it has proposed, so one worker cannot fill the human's screen with cards. */
+  lessons?: number;
   /** The reading of its changed files in flight, and whether another was asked for meanwhile. */
   noting?: Promise<void>;
   noteAgain?: boolean;
@@ -696,6 +698,8 @@ export class Gateway {
       }
       case "rule_add":
         if (answer?.optionId === "accept") await this.addRule(action.rule);
+        // A lesson can be kept in the human's own wording.
+        else if (answer?.text && action.rule.kind === "lesson") await this.addRule({ ...action.rule, text: answer.text.slice(0, 400) });
         return;
       case "rule_remove":
         if (answer?.optionId === "accept") await this.removeRule(action.ruleId);
@@ -795,6 +799,7 @@ export class Gateway {
   private describeRule(rule: Pick<Rule, "text" | "scope" | "kind" | "agent" | "model">): string {
     const applies = rule.scope === "all" ? "every worker" : `workers matching ${rule.scope}`;
     if (rule.kind === "instruction") return `Tell ${applies}: "${rule.text}"`;
+    if (rule.kind === "lesson") return `Remember for ${applies}: "${rule.text}"`;
     const what = [rule.agent && `agent ${rule.agent}`, rule.model && `model ${rule.model}`].filter(Boolean).join(" and ");
     return `Use ${what} for ${applies} (${rule.text})`;
   }
@@ -884,6 +889,8 @@ export class Gateway {
     const target = { agent: profile.agent, tags, phase: request.phase };
     const model = this.rules.matching(target, "routing").find((r) => r.model && (!r.agent || r.agent === profile.name))?.model;
     const instructions = this.rules.matching(target, "instruction").map((r) => r.text);
+    // The newest are kept when there are many: a brief is not the place for a whole wiki.
+    const lessons = this.rules.matching(target, "lesson").map((r) => r.text).slice(-20);
 
     const id = randomUUID().slice(0, 8);
     const workspace = request.cwd
@@ -909,7 +916,7 @@ export class Gateway {
       brief: request.reviewOf ? undefined : request.brief.slice(0, 3000),
       reviewOf: request.reviewOf,
     };
-    const extras = { rules: instructions, contract: this.ledger.get(request.taskId)?.contract };
+    const extras = { rules: instructions, contract: this.ledger.get(request.taskId)?.contract, lessons };
     const brief = request.rawBrief
       ? request.brief
       : command
@@ -1387,6 +1394,7 @@ export class Gateway {
     if (caller.role === "worker") {
       const worker = this.worker(caller.workerId);
       if (tool === "ask") return this.askQuestion(worker, args);
+      if (tool === "lesson") return this.proposeLesson(worker, args);
       if (tool !== "report") throw new Error(`workers cannot call "${tool}"`);
       if (worker.info.stopping) {
         // This is its stop summary. It is delivered once, with what git shows it left behind.
@@ -1466,7 +1474,7 @@ export class Gateway {
         };
 
       case "rule_set": {
-        const kind = args.kind === "routing" ? "routing" : "instruction";
+        const kind = args.kind === "routing" ? "routing" : args.kind === "lesson" ? "lesson" : "instruction";
         const rule = {
           text: asString(args.text, "text"),
           scope: parseScope(asString(args.scope, "scope")),
@@ -2101,6 +2109,41 @@ export class Gateway {
       return;
     }
     this.deliverReport(worker, report);
+  }
+
+  // ---- lessons ------------------------------------------------------------
+
+  /**
+   * A worker found out something about the project. It reaches later workers only if the human keeps it:
+   * anything written into every future brief is the human's to approve, whoever suggested it.
+   */
+  private proposeLesson(worker: LiveWorker, args: Record<string, unknown>): { proposed: boolean; message: string } {
+    const text = asString(args.text, "text").replace(/\s+/g, " ");
+    if (text.length > 400) throw new Error("a lesson is one sentence; this one is longer than 400 characters");
+    const tag = optionalString(args.applies_to);
+    const scope = tag ? parseScope(tag.includes(":") ? tag : `tag:${tag}`) : "all";
+    const same = (other: string) => other.trim().toLowerCase() === text.toLowerCase();
+    if (this.rules.list().some((r) => r.kind === "lesson" && same(r.text))) return { proposed: false, message: "That is already recorded. Carry on." };
+    const asked = [...this.cards.values()].some((c) => {
+      const action = c.status === "open" ? this.cardActions.get(c.id) : undefined;
+      return action?.type === "rule_add" && action.rule.kind === "lesson" && same(action.rule.text);
+    });
+    if (asked) return { proposed: false, message: "The human has already been asked about that. Carry on." };
+    if ((worker.lessons ?? 0) >= 3) return { proposed: false, message: "You have proposed three lessons already, which is the most one worker may. Put anything else in your report." };
+    worker.lessons = (worker.lessons ?? 0) + 1;
+    const rule = { text, scope, kind: "lesson" } satisfies Omit<Rule, "id" | "createdAt">;
+    this.raiseCard(
+      {
+        kind: "rule",
+        title: "Remember this for future workers?",
+        body: `Worker ${worker.info.id} on ${worker.info.taskId} found out:\n\n"${text}"\n\nIf you keep it, ${scope === "all" ? "every later worker" : `later workers matching ${scope}`} is told this. You can also type it in your own words.`,
+        options: [{ id: "accept", label: "Remember it" }, { id: "reject", label: "Don't" }],
+        allowText: true,
+        taskId: worker.info.taskId,
+      },
+      { type: "rule_add", rule },
+    );
+    return { proposed: true, message: "The human decides whether it is kept. Carry on with your task." };
   }
 
   // ---- pull requests ------------------------------------------------------

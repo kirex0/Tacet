@@ -722,6 +722,7 @@ function Rules({ rules, settings }: { rules: Rule[]; settings: Settings }) {
                 <div className="label">
                   {rule.scope === "all" ? "Every worker" : rule.scope}
                   {rule.kind === "routing" ? ` · routes to ${[rule.agent, rule.model].filter(Boolean).join(" · ")}` : ""}
+                  {rule.kind === "lesson" ? " · learned by a worker" : ""}
                 </div>
                 <strong>{rule.text}</strong>
               </div>
