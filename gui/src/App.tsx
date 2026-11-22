@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from "react";
 import type { Rule, WorkerInfo } from "../../src/core/types.ts";
+import { Block } from "./blocks.tsx";
 import { clock, DecisionCard, Icon, PHASE_LABEL, PHASE_TONE, phaseOf, Prose, RestMark, StatusDot, Tile, useAction, type IconName, type Phase } from "./parts.tsx";
 import { api, useGateway, type Settings, type State } from "./store.ts";
 import { ACCENTS, applyAccent, applyTheme, storedAccent, storedTheme, type Theme } from "./theme.ts";
@@ -115,7 +116,7 @@ export function App() {
       </aside>
 
       <main className="stage">
-        {view === "conversation" && <Conversation state={state} />}
+        {view === "conversation" && <Conversation state={state} workers={workers} onOpenWorker={setSelected} />}
         {view === "board" && (
           <Board
             workers={workers}
@@ -179,7 +180,7 @@ function WorkerList({ workers, selected, onSelect }: { workers: WorkerInfo[]; se
   );
 }
 
-function Conversation({ state }: { state: State }) {
+function Conversation({ state, workers, onOpenWorker }: { state: State; workers: WorkerInfo[]; onOpenWorker: (workerId: string) => void }) {
   const [text, setText] = useState("");
   const { error, run } = useAction();
   const end = useRef<HTMLDivElement>(null);
@@ -254,7 +255,9 @@ function Conversation({ state }: { state: State }) {
           ) : (
             <ol className="thread">
               {state.lines.map((line) =>
-                line.who === "info" ? (
+                line.who === "block" ? (
+                  <Block key={line.seq} block={line.block} workers={workers} onOpen={onOpenWorker} />
+                ) : line.who === "info" ? (
                   <li key={line.seq} className="note">
                     <span>{line.text}</span>
                     <time>{clock(line.at)}</time>
