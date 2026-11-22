@@ -1,0 +1,212 @@
+/**
+ * Loads theme files from the built-in, user and project folders, applies precedence, watches for
+ * changes, and keeps the user's appearance choices. Node-only: the pure theme modules know nothing of files.
+ */
+import { mkdirSync, readFileSync, readdirSync, renameSync, watch, writeFileSync, rmSync, type FSWatcher } from "node:fs";
+import { homedir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { DEFAULT_APPEARANCE, parseAppearance, type Appearance, type AppearanceState } from "./appearance.js";
+import { modesOf } from "./resolve.js";
+import { parseTheme, type ThemeFile, type ThemeProblem } from "./schema.js";
+
+export interface ThemeEntry { id: string; name: string; description?: string; source: "builtin" | "user" | "project"; modes: Array<"dark" | "light">; hasScene: boolean; file?: ThemeFile; problems?: ThemeProblem[] }
+export interface ThemeStoreOptions { builtinDir?: string; userDir?: string; projectDir?: string; /** Left out: choices are kept in memory only. */ appearanceFile?: string; watch?: boolean }
+
+// The same two levels up from src/theme/ under tsx and from dist/theme/ when built.
+export const builtinThemesDir = () => fileURLToPath(new URL("../../themes", import.meta.url));
+export const userThemesDir = () => join(homedir(), ".tacet", "themes");
+export const appearancePath = () => join(homedir(), ".tacet", "appearance.json");
+
+type Source = ThemeEntry["source"];
+// Later sources replace earlier ones.
+const SOURCES: Source[] = ["builtin", "user", "project"];
+const ID = /^[a-z0-9][a-z0-9-]{0,39}$/;
+const DEBOUNCE_MS = 200;
+const FALLBACK_ID = "tacet";
+
+interface Slot { source: Source; id: string; good?: ThemeFile; problems?: ThemeProblem[] }
+
+export class ThemeStore {
+  private readonly dirs: Array<{ source: Source; dir: string }>;
+  private readonly appearanceFile: string | undefined;
+  private readonly slots = new Map<string, Slot>();
+  private readonly listeners = new Set<(state: AppearanceState, note?: string) => void>();
+  private readonly watchers: FSWatcher[] = [];
+  private timer: NodeJS.Timeout | undefined;
+  private appearance: Appearance = { ...DEFAULT_APPEARANCE };
+  private entries: ThemeEntry[] = [];
+
+  constructor(options: ThemeStoreOptions = {}) {
+    this.dirs = [
+      { source: "builtin", dir: options.builtinDir ?? builtinThemesDir() },
+      { source: "user", dir: options.userDir ?? userThemesDir() },
+      ...(options.projectDir ? [{ source: "project" as const, dir: options.projectDir }] : []),
+    ];
+    this.appearanceFile = options.appearanceFile;
+    this.scan();
+    this.readAppearance();
+    if (options.watch) this.startWatching();
+  }
+
+  list(): ThemeEntry[] {
+    return this.entries.map((e) => ({ ...e }));
+  }
+
+  state(): AppearanceState {
+    const wanted = this.entries.find((e) => e.id === this.appearance.theme && e.file);
+    const chosen = wanted ?? this.entries.find((e) => e.id === FALLBACK_ID && e.file);
+    if (!chosen?.file) throw new Error(`the built-in "${FALLBACK_ID}" theme could not be loaded`);
+    return { appearance: { ...this.appearance }, theme: { id: chosen.id, file: chosen.file } };
+  }
+
+  setAppearance(change: Partial<Appearance>): AppearanceState {
+    const next: Appearance = { ...this.appearance, ...change };
+    // A theme that cannot be loaded is not chosen; the other fields still apply.
+    if (change.theme !== undefined && !this.entries.some((e) => e.id === change.theme && e.file)) next.theme = this.appearance.theme;
+    this.writeAppearance(next);
+    this.appearance = next;
+    const state = this.state();
+    this.notify(state);
+    return state;
+  }
+
+  onChange(listener: (state: AppearanceState, note?: string) => void): () => void {
+    this.listeners.add(listener);
+    return () => void this.listeners.delete(listener);
+  }
+
+  reload(): void {
+    const before = this.signature();
+    const noted = this.scan();
+    this.readAppearance();
+    const note = noted.length > 0 ? noted.join("; ") : undefined;
+    if (note !== undefined || this.signature() !== before) this.notify(this.state(), note);
+  }
+
+  close(): void {
+    clearTimeout(this.timer);
+    for (const w of this.watchers.splice(0)) w.close();
+    this.listeners.clear();
+  }
+
+  private signature(): string {
+    const s = this.state();
+    return JSON.stringify([s.appearance, s.theme]);
+  }
+
+  private notify(state: AppearanceState, note?: string): void {
+    for (const listener of [...this.listeners]) listener(state, note);
+  }
+
+  /** Re-reads every folder. Returns a note for each file whose problems are new since the last scan. */
+  private scan(): string[] {
+    const notes: string[] = [];
+    const seen = new Set<string>();
+    for (const { source, dir } of this.dirs) {
+      let names: string[];
+      try {
+        names = readdirSync(dir);
+      } catch {
+        continue;
+      }
+      for (const name of names) {
+        if (!name.endsWith(".json")) continue;
+        const id = name.slice(0, -".json".length);
+        if (!ID.test(id)) continue;
+        const key = `${source}:${id}`;
+        let text: string;
+        try {
+          text = readFileSync(join(dir, name), "utf8");
+        } catch {
+          // Likely caught mid-save; whatever was served before stays.
+          if (this.slots.has(key)) seen.add(key);
+          continue;
+        }
+        seen.add(key);
+        const slot = this.slots.get(key) ?? { source, id };
+        const { theme, errors } = parseTheme(id, text);
+        const earlier = JSON.stringify(slot.problems ?? null);
+        if (theme) {
+          slot.good = theme;
+          delete slot.problems;
+        } else {
+          slot.problems = errors;
+        }
+        this.slots.set(key, slot);
+        if (slot.problems && JSON.stringify(slot.problems) !== earlier) {
+          const first = slot.problems[0];
+          const more = slot.problems.length > 1 ? ` (and ${slot.problems.length - 1} more)` : "";
+          notes.push(`${name}: ${first ? `${first.path}: ${first.message}` : "could not be loaded"}${more}`);
+        }
+      }
+    }
+    for (const key of [...this.slots.keys()]) if (!seen.has(key)) this.slots.delete(key);
+    this.entries = this.resolve();
+    return notes;
+  }
+
+  private resolve(): ThemeEntry[] {
+    const byId = new Map<string, Slot[]>();
+    for (const slot of this.slots.values()) byId.set(slot.id, [...(byId.get(slot.id) ?? []), slot]);
+    const out: ThemeEntry[] = [];
+    for (const [id, slots] of byId) {
+      // Highest precedence first; a file that never loaded does not hide a working one below it.
+      slots.sort((a, b) => SOURCES.indexOf(b.source) - SOURCES.indexOf(a.source));
+      const slot = slots.find((s) => s.good) ?? slots[0]!;
+      const entry: ThemeEntry = { id, name: slot.good?.name ?? id, source: slot.source, modes: slot.good ? modesOf(slot.good) : [], hasScene: slot.good?.scene !== undefined };
+      if (slot.good?.description !== undefined) entry.description = slot.good.description;
+      if (slot.good) entry.file = slot.good;
+      if (slot.problems) entry.problems = slot.problems;
+      out.push(entry);
+    }
+    return out.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  }
+
+  // Unreadable or garbled settings change nothing and are never rewritten; the next save replaces them.
+  private readAppearance(): void {
+    if (!this.appearanceFile) return;
+    let text: string;
+    try {
+      text = readFileSync(this.appearanceFile, "utf8");
+    } catch {
+      return;
+    }
+    try {
+      this.appearance = parseAppearance(JSON.parse(text));
+    } catch {
+      /* keep what we have */
+    }
+  }
+
+  // Written beside the target and renamed, so a crash never leaves half a file.
+  private writeAppearance(value: Appearance): void {
+    if (!this.appearanceFile) return;
+    const tmp = `${this.appearanceFile}.${process.pid}.tmp`;
+    mkdirSync(dirname(this.appearanceFile), { recursive: true });
+    try {
+      writeFileSync(tmp, `${JSON.stringify(value, null, 2)}\n`);
+      renameSync(tmp, this.appearanceFile);
+    } catch (e) {
+      rmSync(tmp, { force: true });
+      throw e;
+    }
+  }
+
+  private startWatching(): void {
+    const dirs = new Set(this.dirs.map((d) => d.dir));
+    if (this.appearanceFile) dirs.add(dirname(this.appearanceFile));
+    for (const dir of dirs) {
+      try {
+        const w = watch(dir, () => {
+          clearTimeout(this.timer);
+          this.timer = setTimeout(() => this.reload(), DEBOUNCE_MS);
+        });
+        w.on("error", () => {});
+        this.watchers.push(w);
+      } catch {
+        // A folder that does not exist yet is simply not watched.
+      }
+    }
+  }
+}
