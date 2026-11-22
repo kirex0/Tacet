@@ -37,6 +37,8 @@ export interface WorkerInfo {
   branch?: string;
   /** False when the worker shares the main checkout because no worktree could be made. */
   isolated: boolean;
+  /** True once a stopped worker's worktree was removed because it held no changes. */
+  workspaceRemoved?: boolean;
   state: WorkerState;
   sessionId?: string;
   turns: number;
@@ -124,6 +126,7 @@ export type GatewayEventBody =
   | { type: "worker.permission"; workerId: string; request: PermissionRequest; decision: PermissionDecision }
   | { type: "worker.log"; workerId: string; line: string }
   | { type: "worker.report"; workerId: string; report: WorkerReport }
+  | { type: "worker.turn_started"; worker: WorkerInfo }
   | { type: "worker.turn_ended"; worker: WorkerInfo }
   | { type: "worker.ended"; worker: WorkerInfo }
   | { type: "chat.message"; from: "human" | "conductor"; text: string }

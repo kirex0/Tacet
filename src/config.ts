@@ -9,6 +9,9 @@ const inPackage = (relative: string) => fileURLToPath(new URL(relative, new URL(
  */
 export const tsxLoader = import.meta.resolve("tsx");
 
+/** Where `npm run build:gui` puts the web GUI. */
+export const guiDir = inPackage("dist/gui");
+
 /** Command line that runs one of this package's TypeScript entry points from any directory. */
 export const nodeScript = (relative: string): { command: string; args: string[] } => ({
   command: process.execPath,

@@ -7,6 +7,7 @@ export interface TuiGateway {
   subscribe(listener: (event: GatewayEvent) => void, afterSeq?: number): Promise<() => void>;
   chat(text: string): void;
   answerCard(cardId: string, answer: { optionId?: string; text?: string }): Promise<void>;
+  loginLink(): string;
   shutdown(): Promise<void>;
 }
 
@@ -20,6 +21,8 @@ export interface AppProps {
   title: string;
   /** Messages to send on start, one after another as typed. */
   initialMessages?: string[];
+  /** Opens a URL in the user's browser. */
+  openUrl?: (url: string) => void;
 }
 
 const WORKER_PANE = 34;
@@ -55,7 +58,7 @@ const stateColor = (worker: WorkerInfo) =>
           ? "red"
           : "gray";
 
-export function App({ gateway, title, initialMessages = [] }: AppProps) {
+export function App({ gateway, title, initialMessages = [], openUrl }: AppProps) {
   const { exit } = useApp();
   const stdout = process.stdout;
   const [size, setSize] = useState({ columns: stdout.columns ?? 100, rows: stdout.rows ?? 30 });
@@ -92,6 +95,7 @@ export function App({ gateway, title, initialMessages = [] }: AppProps) {
           putWorker({ ...event.worker, state: "running" });
           add({ who: "info", text: `worker ${event.worker.id} started on ${event.worker.taskId} (${event.worker.agent}${event.worker.model ? `, ${event.worker.model}` : ""})` });
           break;
+        case "worker.turn_started":
         case "worker.turn_ended":
         case "worker.ended":
           putWorker(event.worker);
@@ -143,7 +147,11 @@ export function App({ gateway, title, initialMessages = [] }: AppProps) {
       setInput("");
       if (!message) return;
       const reply = /^\/(?:a|answer)\s+(.+)$/s.exec(message);
-      if (reply) {
+      if (message === "/ui") {
+        const link = gateway.loginLink();
+        openUrl?.(link);
+        add({ who: "info", text: `opening the web GUI. If no browser opens, use this one-time link: ${link}` });
+      } else if (reply) {
         if (!card) add({ who: "info", text: "there is no open card to answer" });
         else answer({ text: reply[1] });
       } else gateway.chat(message);
@@ -223,7 +231,7 @@ export function App({ gateway, title, initialMessages = [] }: AppProps) {
           <Text inverse> </Text>
         </Text>
         <Text dimColor>
-          conductor {conductor} · {running} running · {cards.length} card{cards.length === 1 ? "" : "s"} · Ctrl+C quits
+          conductor {conductor} · {running} running · {cards.length} card{cards.length === 1 ? "" : "s"} · /ui opens the browser · Ctrl+C quits
         </Text>
       </Box>
     </Box>

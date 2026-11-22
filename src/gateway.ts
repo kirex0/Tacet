@@ -3,7 +3,7 @@ import { join } from "node:path";
 import type { AgentAdapter, AgentSession, McpServerSpec } from "./adapters/adapter.js";
 import { detectAvailable } from "./agents/detect.js";
 import { composeTurn, followUp, workerBrief, type Inbound } from "./conductor/briefs.js";
-import { nodeScript } from "./config.js";
+import { guiDir, nodeScript } from "./config.js";
 import type {
   AgentProfile,
   Card,
@@ -21,10 +21,11 @@ import type {
 import { commitAll, mergeIntoIntegration } from "./git/merge.js";
 import { prepareWorkspace, removeIfUntouched } from "./git/worktree.js";
 import { defaultBlocklist, evaluatePermission, type TrustMode } from "./policy/trust.js";
-import type { AuthProvider } from "./providers/auth.js";
+import type { AuthProvider, Principal } from "./providers/auth.js";
 import type { RunnerProvider } from "./providers/runner.js";
 import type { StorageProvider } from "./providers/storage.js";
 import { parseScope, RuleStore } from "./rules/store.js";
+import { createApi } from "./server/api.js";
 import { startToolServer, type ToolServer } from "./server/http.js";
 import { describeTickets, detectTickets } from "./tickets.js";
 
@@ -50,6 +51,8 @@ export interface GatewayOptions {
   askTimeoutMs?: number;
   blocklist?: RegExp[];
   rulesFile?: string;
+  /** Preferred port for the API and GUI. Default: any free port. */
+  port?: number;
 }
 
 export interface StartWorkerRequest {
@@ -115,6 +118,7 @@ export class Gateway {
   private readonly cardHandlers = new Map<string, (answer: CardAnswer | undefined) => void | Promise<void>>();
   private readonly questions = new Map<string, Question>();
   private readonly contracts = new Map<string, string>();
+  private readonly loginCodes = new Map<string, number>();
   /** Per task: the agent the human chose, or the open card and the starts waiting on it. */
   private readonly agentChoice = new Map<string, { profile?: string; cardId?: string; waiting: StartWorkerRequest[] }>();
   private readonly rules: RuleStore;
@@ -149,11 +153,62 @@ export class Gateway {
   async listen(): Promise<void> {
     await this.rules.load();
     this.available = this.options.availableProfiles ?? (await detectAvailable(this.options.profiles));
-    this.toolServer ??= await startToolServer((token, tool, args) => {
-      const caller = this.tokens.get(token);
-      if (!caller) throw new Error("unknown token");
-      return this.handleTool(caller, tool, args);
-    });
+    this.toolServer ??= await startToolServer(
+      (token, tool, args) => {
+        const caller = this.tokens.get(token);
+        if (!caller) throw new Error("unknown token");
+        return this.handleTool(caller, tool, args);
+      },
+      { port: this.options.port, routes: createApi(this, guiDir) },
+    );
+  }
+
+  /** Base URL of the API and GUI, once listening. */
+  get url(): string {
+    if (!this.toolServer) throw new Error("the gateway is not listening yet");
+    return this.toolServer.url;
+  }
+
+  // ---- sign-in and state for front ends -----------------------------------
+
+  authenticate(token: string | undefined): Promise<Principal | null> {
+    return this.options.auth.authenticate({ token });
+  }
+
+  /** A link that signs a browser in once. It expires after five minutes. */
+  loginLink(): string {
+    if (!this.options.auth.sessionToken) throw new Error("this auth provider does not support sign-in links");
+    const code = randomBytes(16).toString("hex");
+    this.loginCodes.set(code, Date.now() + 5 * 60_000);
+    return `${this.url}/auth/${code}`;
+  }
+
+  /** Trades a sign-in code for the session token. Each code works once. */
+  redeemLoginCode(code: string): string | undefined {
+    const expires = this.loginCodes.get(code);
+    this.loginCodes.delete(code);
+    if (!expires || expires < Date.now()) return undefined;
+    return this.options.auth.sessionToken?.();
+  }
+
+  /** Settings and other state that does not arrive through the event stream. */
+  async snapshot() {
+    return {
+      projectRoot: this.options.projectRoot,
+      trustMode: this.trustMode,
+      conductorProfile: this.options.conductorProfile ?? null,
+      conductorState: this.conductor.state,
+      defaultWorkerProfile: this.options.defaultWorkerProfile ?? null,
+      maxWorkers: this.options.maxWorkers ?? 8,
+      alwaysHuman: [...this.alwaysHuman],
+      profiles: this.options.profiles.map((p) => ({ name: p.name, agent: p.agent, tags: p.tags ?? [], available: this.available.includes(p.name) })),
+      rules: this.rules.list(),
+    };
+  }
+
+  /** Stops the conductor's current turn. Queued messages are kept. */
+  async interruptConductor(): Promise<void> {
+    if (this.conductor.busy) await this.conductor.session?.cancel().catch(() => {});
   }
 
   /** Subscribes to events. Pass the last sequence number seen to replay what was missed first. */
@@ -384,9 +439,12 @@ export class Gateway {
     return card;
   }
 
-  /** Delivers a message to a worker as its next turn. */
-  async sendToWorker(workerId: string, message: string): Promise<void> {
-    this.enqueue(this.worker(workerId), followUp(message));
+  /** Delivers a message to a worker as its next turn. A message from the human is also noted to the conductor. */
+  async sendToWorker(workerId: string, message: string, from: "conductor" | "human" = "conductor"): Promise<void> {
+    const worker = this.worker(workerId);
+    if (from === "conductor") return this.enqueue(worker, followUp(message));
+    this.enqueue(worker, `Message from the human:\n${message}`);
+    this.toConductor({ from: "system", text: `The human sent worker ${workerId} (task ${worker.info.taskId}) a message directly: ${message}` });
   }
 
   private enqueue(worker: LiveWorker, message: string): void {
@@ -816,6 +874,7 @@ export class Gateway {
         worker.turnText = "";
         worker.handedOff = false;
         await this.options.storage.saveWorker(info);
+        this.emit({ type: "worker.turn_started", worker: { ...info } });
 
         const { stopReason } = await Promise.race([session.prompt(message), died]);
         if ((info.state as string) === "stopped") return;
@@ -887,8 +946,7 @@ export class Gateway {
     // Empty worktrees would otherwise pile up; ones with work in them are always kept.
     if (worker.info.isolated && worker.info.branch) {
       if (await removeIfUntouched(this.options.projectRoot, worker.info.cwd, worker.info.branch)) {
-        worker.info.branch = undefined;
-        worker.info.isolated = false;
+        worker.info.workspaceRemoved = true;
       }
     }
     await this.options.storage.saveWorker(worker.info);
