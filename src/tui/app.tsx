@@ -7,6 +7,7 @@ import { blockLines, wrap } from "./blocks.js";
 export interface TuiGateway {
   subscribe(listener: (event: GatewayEvent) => void, afterSeq?: number): Promise<() => void>;
   chat(text: string): void;
+  clearConversation(): Promise<{ cleared: boolean }>;
   answerCard(cardId: string, answer: { optionId?: string; text?: string }): Promise<void>;
   loginLink(): string;
   shutdown(): Promise<void>;
@@ -68,6 +69,10 @@ export function App({ gateway, title, initialMessages = [], openUrl }: AppProps)
           break;
         case "chat.block":
           add({ who: "block", block: event.block });
+          break;
+        case "chat.cleared":
+          setStreaming("");
+          add({ who: "info", text: "── new conversation · the conductor does not remember anything above ──" });
           break;
         case "conductor.state":
           setConductor(event.state);
@@ -135,7 +140,13 @@ export function App({ gateway, title, initialMessages = [], openUrl }: AppProps)
       setInput("");
       if (!message) return;
       const reply = /^\/(?:a|answer)\s+(.+)$/s.exec(message);
-      if (message === "/ui") {
+      if (message === "/clear") {
+        // No confirmation, even mid-turn: Ctrl+C is just as final here.
+        gateway
+          .clearConversation()
+          .then(({ cleared }) => !cleared && add({ who: "info", text: "nothing to clear" }))
+          .catch((error: Error) => add({ who: "info", text: `could not clear: ${error.message}` }));
+      } else if (message === "/ui") {
         const link = gateway.loginLink();
         openUrl?.(link);
         add({ who: "info", text: `opening the web GUI. If no browser opens, use this one-time link: ${link}` });
@@ -183,6 +194,10 @@ export function App({ gateway, title, initialMessages = [], openUrl }: AppProps)
 
   const list = [...workers.values()];
   const running = list.filter((w) => w.state === "running" || w.state === "starting").length;
+  const status = `conductor ${conductor} · ${running} running · ${cards.length} card${cards.length === 1 ? "" : "s"} · /ui opens the browser`;
+  // /clear is named only when the line has room for it; the README lists it either way.
+  const withClear = `${status} · /clear starts over · Ctrl+C quits`;
+  const hint = withClear.length + input.length + 6 <= size.columns ? withClear : `${status} · Ctrl+C quits`;
 
   return (
     <Box flexDirection="column" width={size.columns} height={size.rows - 1}>
@@ -223,9 +238,7 @@ export function App({ gateway, title, initialMessages = [], openUrl }: AppProps)
           {input}
           <Text inverse> </Text>
         </Text>
-        <Text dimColor>
-          conductor {conductor} · {running} running · {cards.length} card{cards.length === 1 ? "" : "s"} · /ui opens the browser · Ctrl+C quits
-        </Text>
+        <Text dimColor>{hint}</Text>
       </Box>
     </Box>
   );

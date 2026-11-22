@@ -182,6 +182,7 @@ function WorkerList({ workers, selected, onSelect }: { workers: WorkerInfo[]; se
 
 function Conversation({ state, workers, onOpenWorker }: { state: State; workers: WorkerInfo[]; onOpenWorker: (workerId: string) => void }) {
   const [text, setText] = useState("");
+  const [confirming, setConfirming] = useState(false);
   const { error, run } = useAction();
   const end = useRef<HTMLDivElement>(null);
   const field = useRef<HTMLTextAreaElement>(null);
@@ -225,9 +226,36 @@ function Conversation({ state, workers, onOpenWorker }: { state: State; workers:
   };
   const empty = state.lines.length === 0 && !state.streaming.trim() && state.cards.length === 0;
   const thinking = state.conductor === "thinking" || state.conductor === "starting";
+  // Everything before the latest divider is from a conversation the conductor no longer remembers.
+  const divider = state.lines.findLastIndex((line) => line.who === "divider");
+  const current = state.lines.slice(divider + 1).some((line) => line.who === "you" || line.who === "conductor");
+  const canClear = current || thinking || Boolean(state.streaming.trim());
+  const clear = () => {
+    setConfirming(false);
+    run(api("POST", "/chat/clear"));
+  };
 
   return (
     <div className="conversation">
+      <div className="conversation-head">
+        {confirming ? (
+          <div className="confirm" role="alertdialog" aria-label="Start a new conversation">
+            <span>The conductor is working. Stop it and start a new conversation?</span>
+            <button type="button" onClick={clear}>
+              Start new
+            </button>
+            <button type="button" className="ghost" onClick={() => setConfirming(false)}>
+              Cancel
+            </button>
+          </div>
+        ) : (
+          canClear && (
+            <button type="button" className="ghost" onClick={() => (thinking ? setConfirming(true) : clear())}>
+              New conversation
+            </button>
+          )
+        )}
+      </div>
       <div className="scroll">
         <div className="column">
           {empty ? (
@@ -254,21 +282,29 @@ function Conversation({ state, workers, onOpenWorker }: { state: State; workers:
             </div>
           ) : (
             <ol className="thread">
-              {state.lines.map((line) =>
+              {state.lines.map((line, index) =>
                 line.who === "block" ? (
                   <Block key={line.seq} block={line.block} workers={workers} onOpen={onOpenWorker} />
+                ) : line.who === "divider" ? (
+                  <li key={line.seq} className="divider">
+                    <div className="divider-rule">
+                      <strong>New conversation</strong>
+                      <time>{clock(line.at)}</time>
+                    </div>
+                    <p>The conductor does not remember anything above this line.</p>
+                  </li>
                 ) : line.who === "info" ? (
                   <li key={line.seq} className="note">
                     <span>{line.text}</span>
                     <time>{clock(line.at)}</time>
                   </li>
                 ) : line.who === "you" ? (
-                  <li key={line.seq} className="msg you">
+                  <li key={line.seq} className={index < divider ? "msg you earlier" : "msg you"}>
                     <div className="bubble">{line.text}</div>
                     <time>{clock(line.at)}</time>
                   </li>
                 ) : (
-                  <li key={line.seq} className="msg conductor">
+                  <li key={line.seq} className={index < divider ? "msg conductor earlier" : "msg conductor"}>
                     <Tile tone="accent" size="sm">
                       <RestMark size={15} />
                     </Tile>
