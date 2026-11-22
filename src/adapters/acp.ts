@@ -1,7 +1,7 @@
 import { client, ndJsonStream, PROTOCOL_VERSION } from "@agentclientprotocol/sdk";
 import type { InitializeRequest, LoadSessionRequest, NewSessionRequest, SessionNotification } from "@agentclientprotocol/sdk";
 import type { WorkerUpdate } from "../core/types.js";
-import type { AgentAdapter, AgentSession, StartSessionOptions } from "./adapter.js";
+import type { AgentAdapter, AgentCommand, AgentQuestion, AgentQuestionField, AgentSession, StartSessionOptions } from "./adapter.js";
 
 const CLIENT_INFO = { name: "tacet", version: "0.0.1" };
 
@@ -49,6 +49,38 @@ export function normalizeUpdate(update: SessionNotification["update"]): WorkerUp
 
 class ModelError extends Error {}
 
+type SchemaOption = { const?: unknown; title?: unknown; description?: unknown };
+type SchemaProperty = { type?: unknown; title?: unknown; description?: unknown; oneOf?: SchemaOption[]; enum?: unknown[]; items?: { anyOf?: SchemaOption[]; enum?: unknown[] } };
+
+const asText = (value: unknown): string | undefined => (typeof value === "string" && value.trim() ? value : undefined);
+
+/**
+ * Reads an ACP form elicitation into plain questions. Each property is one question;
+ * a `<key>_custom` property beside it is that question's free-text box, not a question of its own.
+ */
+export function readFormQuestion(message: string, schema: unknown): AgentQuestion {
+  const properties = ((schema as { properties?: Record<string, SchemaProperty> } | undefined)?.properties ?? {}) as Record<string, SchemaProperty>;
+  const fields: AgentQuestionField[] = [];
+  for (const [key, property] of Object.entries(properties)) {
+    if (key.endsWith("_custom") && key.slice(0, -"_custom".length) in properties) continue;
+    const multiple = property.type === "array";
+    const choices: SchemaOption[] | undefined = multiple ? (property.items?.anyOf ?? property.items?.enum?.map((value) => ({ const: value }))) : (property.oneOf ?? property.enum?.map((value) => ({ const: value })));
+    const options = (choices ?? []).flatMap((option) => {
+      const value = asText(option.const);
+      return value ? [{ value, label: asText(option.title) ?? value, description: asText(option.description) }] : [];
+    });
+    fields.push({
+      key,
+      title: asText(property.title),
+      description: asText(property.description),
+      options,
+      multiple,
+      customKey: `${key}_custom` in properties ? `${key}_custom` : undefined,
+    });
+  }
+  return { message, fields };
+}
+
 /** Drives any agent that speaks the Agent Client Protocol over stdio. */
 export class AcpAdapter implements AgentAdapter {
   async start({ profile, cwd, runner, hooks, mcpServers = [], model, resumeSessionId }: StartSessionOptions): Promise<AgentSession> {
@@ -58,6 +90,8 @@ export class AcpAdapter implements AgentAdapter {
       cwd,
       env: profile.env,
     });
+    const commands: AgentCommand[] = [];
+    let replaying = false;
     const stderrTail: string[] = [];
     proc.onStderrLine((line) => {
       hooks.onLog(line);
@@ -68,7 +102,24 @@ export class AcpAdapter implements AgentAdapter {
     const app = client({ name: "tacet" })
       .onNotification("session/update", ({ params }) => {
         // Loading an earlier session replays its whole history; none of that is news.
-        if (!replaying) hooks.onUpdate(normalizeUpdate(params.update));
+        if (replaying) return;
+        const update = params.update as { sessionUpdate: string; availableCommands?: Array<{ name?: unknown; description?: unknown }> };
+        if (update.sessionUpdate === "available_commands_update") {
+          // Each announcement is the whole list, so it replaces what was known.
+          commands.length = 0;
+          for (const command of update.availableCommands ?? []) {
+            const name = asText(command.name);
+            if (name) commands.push({ name, description: asText(command.description) });
+          }
+        }
+        hooks.onUpdate(normalizeUpdate(params.update));
+      })
+      .onRequest("elicitation/create", async ({ params }) => {
+        const request = params as { mode?: string; message?: string; requestedSchema?: unknown };
+        // Only forms are advertised. Anything else is declined, not guessed at.
+        if (request.mode !== "form") return { action: "decline" as const };
+        const answer = await hooks.onQuestion(readFormQuestion(request.message ?? "", request.requestedSchema));
+        return answer.action === "accept" ? { action: "accept" as const, content: answer.content } : { action: "cancel" as const };
       })
       .onRequest("session/request_permission", async ({ params }) => {
         const decision = await hooks.onPermission({
@@ -92,7 +143,6 @@ export class AcpAdapter implements AgentAdapter {
     });
     diedEarly.catch(() => {});
 
-    let replaying = false;
     let sessionId: string;
     let availableModels: string[] = [];
     let resume = false;
@@ -100,7 +150,8 @@ export class AcpAdapter implements AgentAdapter {
     try {
       const initRequest: InitializeRequest = {
         protocolVersion: PROTOCOL_VERSION,
-        clientCapabilities: {},
+        // Advertising form elicitation lets an agent's own question prompt reach the human through Tacet.
+        clientCapabilities: { elicitation: { form: {} } },
         clientInfo: CLIENT_INFO,
       };
       const init = await Promise.race([connection.agent.request("initialize", initRequest), diedEarly]);
@@ -171,6 +222,7 @@ export class AcpAdapter implements AgentAdapter {
       sessionId,
       capabilities: { resume, needsLogin },
       availableModels,
+      commands,
       exited: proc.exited,
       async prompt(text) {
         const response = await connection.agent.request("session/prompt", {

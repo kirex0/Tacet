@@ -1039,6 +1039,9 @@ a.block-link:hover {
   margin-top: 3px;
   overflow-wrap: anywhere;
 }
+.decision-head p {
+  white-space: pre-wrap;
+}
 .decision-head p:empty {
   display: none;
 }
