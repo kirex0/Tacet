@@ -83,6 +83,13 @@ export function reduce(state: State, action: Action): State {
     case "worker.turn_started":
     case "worker.turn_ended":
       return { ...next, workers: put(event.worker) };
+    case "worker.overlap": {
+      const worker = state.workers[event.workerId];
+      const other = event.overlaps.at(-1)?.with;
+      // Each overlap is reported for both workers; one line is enough.
+      const line = event.fresh.length && other && event.workerId < other ? `Workers ${event.workerId} and ${other} have both changed ${event.fresh.slice(0, 4).join(", ")}${event.fresh.length > 4 ? ", and more" : ""}` : "";
+      return { ...next, workers: worker ? put({ ...worker, overlaps: event.overlaps.length ? event.overlaps : undefined }) : state.workers, lines: line ? info(line) : state.lines };
+    }
     case "worker.review": {
       const worker = state.workers[event.workerId];
       const status = event.review?.status;

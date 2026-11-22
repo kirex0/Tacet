@@ -97,6 +97,11 @@ export function App({ gateway, title, initialMessages = [], openUrl }: AppProps)
             add({ who: "info", text: `worker ${event.worker.id} failed: ${event.worker.error}` });
           }
           break;
+        case "worker.overlap": {
+          const other = event.overlaps.at(-1)?.with;
+          if (event.fresh.length && other && event.workerId < other) add({ who: "info", text: `workers ${event.workerId} and ${other} have both changed ${event.fresh.slice(0, 4).join(", ")}` });
+          break;
+        }
         case "worker.review": {
           const status = event.review?.status;
           if (status === "running") add({ who: "info", text: `worker ${event.review!.by} is reviewing worker ${event.workerId}'s changes` });

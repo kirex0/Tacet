@@ -54,6 +54,8 @@ export interface Watch {
   maxTurnMinutes?: number;
   /** How often running workers are looked at. Default 15 seconds. */
   intervalMs?: number;
+  /** How often a running worker's changed files are compared with other workers'. Default 60 seconds. 0 leaves it to the end of each turn. */
+  overlapEveryMs?: number;
 }
 
 export interface ReviewPolicy {
@@ -168,6 +170,9 @@ interface LiveWorker {
   nudged?: boolean;
   /** The turn in flight is being cancelled so a message can be put in front of the worker now. */
   interrupting?: boolean;
+  /** The files it has changed, as last read from git, and when that was. */
+  files?: string[];
+  filesAt?: number;
 }
 
 interface StoredWorker {
@@ -251,6 +256,8 @@ export class Gateway {
   /** Serialises check runs across workers. */
   private checkChain: Promise<unknown> = Promise.resolve();
   private watchTimer?: NodeJS.Timeout;
+  /** Files each pair of workers is already known to share, so the conductor is told once per file. */
+  private readonly overlaps = new Map<string, Set<string>>();
   /** Per task: the agent the human chose on a card. */
   private readonly agentChoice = new Map<string, string>();
   /** Extra turns the human granted today, per limit. */
@@ -1532,7 +1539,13 @@ export class Gateway {
           );
         }
         const committed = await commitAll(worker.info.cwd, `${worker.info.taskId}: work by ${worker.info.agent} worker ${worker.info.id}`);
-        return { committed_new_changes: committed, ...(await mergeIntoIntegration(this.options.projectRoot, worker.info.taskId, worker.info.branch)) };
+        const result = await mergeIntoIntegration(this.options.projectRoot, worker.info.taskId, worker.info.branch);
+        if (result.merged) {
+          worker.info.merged = true;
+          this.dropOverlaps(worker);
+          await this.saveWorker(worker);
+        }
+        return { committed_new_changes: committed, ...result };
       }
       case "chat_block": {
         if (this.conductor.clearing) throw new Error("the human is starting a new conversation; this block will not be shown");
@@ -1694,6 +1707,8 @@ export class Gateway {
     const at = Date.now();
     for (const worker of this.live.values()) {
       const { info } = worker;
+      const overlapEvery = watch.overlapEveryMs ?? 60_000;
+      if (info.state === "running" && overlapEvery > 0 && at - (worker.filesAt ?? worker.turnBegan ?? at) >= overlapEvery) void this.noteChanges(worker);
       if (info.state !== "running" || info.stopping || worker.verifying || worker.interrupting) continue;
       // A worker waiting on the human is quiet for a good reason, and one already asked about is not asked again.
       if ([...this.cards.values()].some((c) => c.status === "open" && c.workerId === info.id)) continue;
@@ -1742,6 +1757,75 @@ export class Gateway {
       },
       { type: "stuck", workerId: info.id },
     );
+  }
+
+  // ---- overlap ------------------------------------------------------------
+
+  /** Whether a worker holds changes of its own that are not yet in the integration branch. */
+  private holdsUnmergedWork(worker: LiveWorker): boolean {
+    const { info } = worker;
+    return Boolean(info.isolated && info.branch && !info.merged && !info.workspaceRemoved && !info.reviewOf);
+  }
+
+  /**
+   * Reads what a worker has changed and compares it with every other worker's unmerged changes.
+   * Two workers in the same file is cheap to sort out now and expensive at merge.
+   */
+  private async noteChanges(worker: LiveWorker): Promise<void> {
+    const { info } = worker;
+    if (!this.holdsUnmergedWork(worker) || !existsSync(info.cwd) || this.closing) return;
+    worker.filesAt = Date.now();
+    try {
+      worker.files = (await workerChanges(this.options.projectRoot, { ...info, branch: info.branch! })).files.map((f) => f.path);
+    } catch {
+      return;
+    }
+    if (this.closing) return;
+    for (const other of this.live.values()) {
+      if (other === worker || !this.holdsUnmergedWork(other)) continue;
+      const key = [info.id, other.info.id].sort().join(" ");
+      const theirs = new Set(other.files ?? []);
+      const shared = (worker.files ?? []).filter((file) => theirs.has(file));
+      const known = this.overlaps.get(key) ?? new Set<string>();
+      const fresh = shared.filter((file) => !known.has(file));
+      if (fresh.length === 0 && shared.length === known.size) continue;
+      this.overlaps.set(key, new Set(shared));
+      this.setOverlap(worker, other.info.id, shared, fresh);
+      this.setOverlap(other, info.id, shared, fresh);
+      if (fresh.length === 0) continue;
+      const names = fresh.slice(0, 8).join(", ") + (fresh.length > 8 ? `, and ${fresh.length - 8} more` : "");
+      const files = fresh.length === 1 ? "the same file" : "the same files";
+      this.toConductor({
+        from: "system",
+        text:
+          info.taskId === other.info.taskId
+            ? `Workers ${info.id} and ${other.info.id} on task ${info.taskId} have both changed ${files}: ${names}. Merging both will conflict, or one will undo the other. Deal with it now: merge one with task_merge and tell the other to bring its branch up to date, or tell one of them with worker_send to leave ${fresh.length === 1 ? "that file" : "those files"} to the other.`
+            : `Worker ${info.id} (task ${info.taskId}) and worker ${other.info.id} (task ${other.info.taskId}) have both changed ${files}: ${names}. The two tasks will conflict when both are brought into the main branch. Tell the human, and decide which task owns ${fresh.length === 1 ? "that file" : "those files"}.`,
+      });
+    }
+  }
+
+  private setOverlap(worker: LiveWorker, withId: string, files: string[], fresh: string[]): void {
+    const rest = (worker.info.overlaps ?? []).filter((o) => o.with !== withId);
+    const overlaps = files.length ? [...rest, { with: withId, files }] : rest;
+    worker.info.overlaps = overlaps.length ? overlaps : undefined;
+    this.emit({ type: "worker.overlap", workerId: worker.info.id, overlaps, fresh });
+  }
+
+  /** A worker whose changes are merged, or gone, no longer overlaps with anyone. */
+  private dropOverlaps(worker: LiveWorker): void {
+    worker.files = undefined;
+    for (const [key, files] of this.overlaps) {
+      const ids = key.split(" ");
+      if (!ids.includes(worker.info.id)) continue;
+      this.overlaps.delete(key);
+      const other = this.live.get(ids.find((id) => id !== worker.info.id)!);
+      if (other && files.size > 0) this.setOverlap(other, worker.info.id, [], []);
+    }
+    if (worker.info.overlaps) {
+      worker.info.overlaps = undefined;
+      this.emit({ type: "worker.overlap", workerId: worker.info.id, overlaps: [], fresh: [] });
+    }
   }
 
   /** Puts a message in front of a worker now, cutting short the turn in flight instead of waiting for it. */
@@ -1829,6 +1913,7 @@ export class Gateway {
         worker.repeat = undefined;
         // A review is of the changes as they were; another turn may change them.
         this.setReview(worker, undefined);
+        info.merged = undefined;
         await this.saveWorker(worker);
         this.emit({ type: "worker.turn_started", worker: { ...info } });
 
@@ -1864,6 +1949,7 @@ export class Gateway {
         info.state = "idle";
         await this.saveWorker(worker);
         this.emit({ type: "worker.turn_ended", worker: { ...info } });
+        void this.noteChanges(worker);
       }
     } catch (error) {
       if (info.state !== "stopped" && !this.closing && !info.stopping) await this.failWorker(worker, error);
@@ -2072,6 +2158,7 @@ export class Gateway {
     worker.info.endedAt = now();
     worker.info.waitingOn = undefined;
     worker.info.stuck = undefined;
+    if (worker.info.workspaceRemoved || !worker.info.isolated) this.dropOverlaps(worker);
     // A reviewer that goes away without a verdict leaves the work unreviewed, not forever "being reviewed".
     const reviewed = worker.info.reviewOf ? this.live.get(worker.info.reviewOf) : undefined;
     if (reviewed?.info.review?.status === "running" && reviewed.info.review.by === worker.info.id) this.setReview(reviewed, undefined);
