@@ -87,6 +87,10 @@ export type Inbound =
   | { from: "question"; worker: WorkerInfo; questionId: string; text: string; category: string; options: string[]; recommendation?: string }
   | { from: "system"; text: string };
 
+/** Placed before the first messages of a conversation the human started anew. */
+export const newConversationNote = (workers: number, cards: number): string =>
+  `The human started a new conversation. You have no memory of the earlier one. There are ${workers} open workers and ${cards} open decision cards. Call worker_list, and ledger_read for your notes, before you act.`;
+
 /** Everything that arrived since the conductor's last turn, as one prompt. */
 export function composeTurn(items: Inbound[], first: boolean): string {
   const lines = items.flatMap((item): string[] => {
