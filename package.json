@@ -11,11 +11,13 @@
     "spike": "tsx scripts/spike.ts",
     "typecheck": "tsc --noEmit && tsc --noEmit -p gui",
     "chat": "tsx scripts/chat.ts",
-    "test": "node --import tsx --test test/m1.test.ts test/m2.test.ts test/m3.test.ts",
+    "test": "node --import tsx --test test/m1.test.ts test/m2.test.ts test/m3.test.ts test/m4.test.ts",
     "start": "tsx src/cli.ts",
-    "serve": "tsx scripts/serve.ts",
+    "serve": "tsx src/cli.ts serve",
     "build:gui": "vite build --config gui/vite.config.ts",
-    "dev:gui": "vite --config gui/vite.config.ts"
+    "dev:gui": "vite --config gui/vite.config.ts",
+    "doctor": "tsx src/cli.ts doctor",
+    "init": "tsx src/cli.ts init"
   },
   "dependencies": {
     "@agentclientprotocol/claude-agent-acp": "^0.109.1",
@@ -34,5 +36,8 @@
     "tsx": "^4.23.15",
     "typescript": "^7.0.2",
     "vite": "^8.3.8"
+  },
+  "bin": {
+    "tacet": "bin/tacet.mjs"
   }
 }

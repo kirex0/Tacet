@@ -10,6 +10,10 @@ function onPath(command: string): Promise<boolean> {
   });
 }
 
+/** Claude Code starts and opens a session without a login, so its login is checked on disk instead. */
+export const hasClaudeLogin = (): boolean =>
+  Boolean(process.env.ANTHROPIC_API_KEY) || existsSync(join(homedir(), ".claude", ".credentials.json"));
+
 /**
  * Which profiles can plausibly take work on this machine.
  * This is a cheap check (is the command installed, is there a login on disk), not a guarantee.
@@ -17,9 +21,7 @@ function onPath(command: string): Promise<boolean> {
 export async function detectAvailable(profiles: AgentProfile[]): Promise<string[]> {
   const checks = profiles.map(async (profile) => {
     if (profile.agent === "mock") return false;
-    if (profile.agent === "claude-code") {
-      return Boolean(process.env.ANTHROPIC_API_KEY) || existsSync(join(homedir(), ".claude", ".credentials.json"));
-    }
+    if (profile.agent === "claude-code") return hasClaudeLogin();
     if (profile.command === process.execPath) return true;
     return onPath(profile.command);
   });

@@ -1,0 +1,68 @@
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { createInterface } from "node:readline/promises";
+import { configPath, mergeProfiles, type ProjectConfig } from "../settings.js";
+import { checkAgents } from "./doctor.js";
+
+async function choose(question: string, options: string[]): Promise<string> {
+  const prompt = createInterface({ input: process.stdin, output: process.stdout });
+  try {
+    for (;;) {
+      console.log(`\n${question}`);
+      options.forEach((option, index) => console.log(`  ${index + 1}. ${option}`));
+      const picked = options[Number((await prompt.question("> ")).trim()) - 1];
+      if (picked) return picked;
+      console.log(`Enter a number from 1 to ${options.length}.`);
+    }
+  } finally {
+    prompt.close();
+  }
+}
+
+/** Detects the agents on this machine and writes `.tacet/config.json`. Asks only when there is a real choice. */
+export async function init(projectRoot: string, force: boolean): Promise<number> {
+  const file = configPath(projectRoot);
+  if (existsSync(file) && !force) {
+    console.log(`${file} already exists. Use --force to write a new one.`);
+    return 1;
+  }
+  console.log("Looking for coding agents on this machine (no prompts are sent)...");
+  const checks = await checkAgents(mergeProfiles());
+  const ready = checks.filter((c) => c.status === "ok").map((c) => c.profile);
+  for (const check of checks) console.log(`  ${check.profile.padEnd(12)} ${check.status === "ok" ? "ready" : check.status.replace("-", " ")}`);
+
+  if (ready.length === 0) {
+    console.log("\nNo agent is ready. Install or log in to one, then run this again. `tacet doctor` shows what each one needs.");
+    return 1;
+  }
+
+  let conductor = ready[0]!;
+  let worker = ready[0]!;
+  if (ready.length > 1) {
+    if (process.stdin.isTTY) {
+      conductor = await choose("Several agents are ready. Which one should be the conductor you chat with?", ready);
+      const each = "Ask me each time (and let me make it a rule)";
+      const picked = await choose("Which agent should do the work by default?", [...ready, each]);
+      worker = picked === each ? "ask" : picked;
+    } else {
+      // Nobody to ask: keep the first as conductor and leave the worker choice to a card.
+      worker = "ask";
+    }
+  }
+
+  const config: ProjectConfig = { conductor, worker, trust: "standard" };
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, `${JSON.stringify(config, null, 2)}\n`, "utf8");
+
+  // Local state (database, worktrees) must not be committed; the config and rules may be.
+  const ignore = join(projectRoot, ".gitignore");
+  const ignored = existsSync(ignore) ? readFileSync(ignore, "utf8") : "";
+  if (!/^\.tacet\/local\/?$/m.test(ignored)) {
+    writeFileSync(ignore, `${ignored}${ignored && !ignored.endsWith("\n") ? "\n" : ""}.tacet/local/\n`, "utf8");
+    console.log("\nAdded .tacet/local/ to .gitignore.");
+  }
+  console.log(`\nWrote ${file}`);
+  console.log(`  conductor: ${conductor}\n  workers:   ${worker === "ask" ? "ask on a card each time" : worker}`);
+  console.log("\nStart with: tacet");
+  return 0;
+}

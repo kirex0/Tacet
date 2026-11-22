@@ -1,5 +1,5 @@
 import { client, ndJsonStream, PROTOCOL_VERSION } from "@agentclientprotocol/sdk";
-import type { InitializeRequest, NewSessionRequest, SessionNotification } from "@agentclientprotocol/sdk";
+import type { InitializeRequest, LoadSessionRequest, NewSessionRequest, SessionNotification } from "@agentclientprotocol/sdk";
 import type { WorkerUpdate } from "../core/types.js";
 import type { AgentAdapter, AgentSession, StartSessionOptions } from "./adapter.js";
 
@@ -28,6 +28,15 @@ export function normalizeUpdate(update: SessionNotification["update"]): WorkerUp
         toolKind: update.kind ?? undefined,
         status: update.status ?? undefined,
       };
+    case "usage_update":
+      return {
+        kind: "usage",
+        usage: {
+          contextUsed: update.used,
+          contextSize: update.size,
+          cost: update.cost ? { amount: update.cost.amount, currency: update.cost.currency } : undefined,
+        },
+      };
     case "plan":
       return {
         kind: "plan",
@@ -42,7 +51,7 @@ class ModelError extends Error {}
 
 /** Drives any agent that speaks the Agent Client Protocol over stdio. */
 export class AcpAdapter implements AgentAdapter {
-  async start({ profile, cwd, runner, hooks, mcpServers = [], model }: StartSessionOptions): Promise<AgentSession> {
+  async start({ profile, cwd, runner, hooks, mcpServers = [], model, resumeSessionId }: StartSessionOptions): Promise<AgentSession> {
     const proc = await runner.start({
       command: profile.command,
       args: profile.args ?? [],
@@ -58,7 +67,8 @@ export class AcpAdapter implements AgentAdapter {
 
     const app = client({ name: "tacet" })
       .onNotification("session/update", ({ params }) => {
-        hooks.onUpdate(normalizeUpdate(params.update));
+        // Loading an earlier session replays its whole history; none of that is news.
+        if (!replaying) hooks.onUpdate(normalizeUpdate(params.update));
       })
       .onRequest("session/request_permission", async ({ params }) => {
         const decision = await hooks.onPermission({
@@ -82,10 +92,11 @@ export class AcpAdapter implements AgentAdapter {
     });
     diedEarly.catch(() => {});
 
+    let replaying = false;
     let sessionId: string;
     let availableModels: string[] = [];
     let resume = false;
-    let needsLogin = false;
+    const needsLogin = false;
     try {
       const initRequest: InitializeRequest = {
         protocolVersion: PROTOCOL_VERSION,
@@ -94,7 +105,8 @@ export class AcpAdapter implements AgentAdapter {
       };
       const init = await Promise.race([connection.agent.request("initialize", initRequest), diedEarly]);
       resume = Boolean(init.agentCapabilities?.loadSession);
-      needsLogin = (init.authMethods?.length ?? 0) > 0;
+      // authMethods lists how one could sign in; agents send it when already signed in too.
+      // Whether a login is actually missing only shows when a session or prompt is refused.
 
       const sessionRequest: NewSessionRequest = {
         cwd,
@@ -105,18 +117,39 @@ export class AcpAdapter implements AgentAdapter {
           env: Object.entries(server.env).map(([name, value]) => ({ name, value })),
         })),
       };
-      const session = await Promise.race([connection.agent.request("session/new", sessionRequest), diedEarly]);
-      sessionId = session.sessionId;
+      let session: unknown;
+      if (resumeSessionId) {
+        if (!resume) throw new ModelError(`${profile.agent} cannot resume an earlier session`);
+        replaying = true;
+        const loadRequest: LoadSessionRequest = { ...sessionRequest, sessionId: resumeSessionId };
+        session = (await Promise.race([connection.agent.request("session/load", loadRequest), diedEarly])) ?? {};
+        replaying = false;
+        sessionId = resumeSessionId;
+      } else {
+        const created = await Promise.race([connection.agent.request("session/new", sessionRequest), diedEarly]);
+        session = created;
+        sessionId = created.sessionId;
+      }
 
-      // Model choice is not in stable ACP yet; agents that offer one list it on the session response.
-      const offered = (session as { models?: { availableModels?: Array<{ modelId: string }> } }).models;
-      availableModels = offered?.availableModels?.map((m) => m.modelId) ?? [];
+      // Agents expose model choice in one of two ways: a session config option in the "model"
+      // category, or the older `models` list with its own set_model method.
+      const shape = session as {
+        models?: { availableModels?: Array<{ modelId: string }> };
+        configOptions?: Array<{ id: string; category?: string | null; options?: Array<{ value?: string }> }> | null;
+      };
+      const option = shape.configOptions?.find((o) => o.category === "model" || o.id === "model");
+      availableModels = option
+        ? (option.options ?? []).flatMap((o) => (typeof o.value === "string" ? [o.value] : []))
+        : (shape.models?.availableModels?.map((m) => m.modelId) ?? []);
       if (model) {
         if (!availableModels.includes(model)) {
           const detail = availableModels.length ? `available: ${availableModels.join(", ")}` : "it offers no model choice";
           throw new ModelError(`${profile.agent} cannot run model "${model}" (${detail})`);
         }
-        await Promise.race([connection.agent.request("session/set_model", { sessionId, modelId: model }), diedEarly]);
+        const change = option
+          ? connection.agent.request("session/set_config_option", { sessionId, configId: option.id, value: model })
+          : connection.agent.request("session/set_model", { sessionId, modelId: model });
+        await Promise.race([change, diedEarly]);
       }
     } catch (error) {
       connection.close();

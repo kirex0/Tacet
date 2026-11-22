@@ -1,72 +1,112 @@
 /**
- * Tacet terminal UI.
+ * The `tacet` command.
  *
- *   npm start                                   conductor and workers on Kiro
- *   npm start -- --conductor kiro --worker mock
- *   npm start -- "first message"                send a message on start
+ *   tacet                    terminal UI, with the web GUI available through /ui
+ *   tacet serve              gateway and web GUI, no terminal UI
+ *   tacet init [--force]     detect agents and write .tacet/config.json
+ *   tacet doctor             check that each agent starts and can open a session
+ *   tacet status             what the last run left: workers and open cards
+ *
+ * Flags: --conductor <profile>  --worker <profile|ask>  --trust <ask|standard|trust>
+ *        --cwd <project>  --port <n>  --memory (keep nothing on disk)
  */
 import { spawn } from "node:child_process";
-import { render } from "ink";
-import { createElement } from "react";
-import { AcpAdapter } from "./adapters/acp.js";
-import { defaultProfiles } from "./config.js";
-import { Gateway } from "./gateway.js";
-import type { TrustMode } from "./policy/trust.js";
-import { LocalTokenAuth } from "./providers/auth.js";
-import { LocalProcessRunner } from "./providers/runner.js";
-import { MemoryStorage } from "./providers/storage.js";
-import { App } from "./tui/app.js";
+import { existsSync } from "node:fs";
+import type { Card, WorkerInfo } from "./core/types.js";
+import { SqliteStorage } from "./providers/sqlite.js";
+import { createGateway, databasePath, parseFlags, resolveSettings } from "./settings.js";
 
-const argv = process.argv.slice(2);
-const flag = (name: string): string | undefined => {
-  const at = argv.indexOf(`--${name}`);
-  if (at === -1) return undefined;
-  const [, value] = argv.splice(at, 2);
-  return value;
-};
-const conductorProfile = flag("conductor") ?? "kiro";
-const defaultWorkerProfile = flag("worker") ?? conductorProfile;
-const trustMode = (flag("trust") ?? "standard") as TrustMode;
-const projectRoot = flag("cwd") ?? process.cwd();
-const port = Number(flag("port") ?? process.env.TACET_PORT ?? 4747);
+const { flags, rest } = parseFlags(process.argv.slice(2));
+const COMMANDS = ["serve", "init", "doctor", "status", "help"];
+const command = COMMANDS.includes(rest[0] ?? "") ? rest.shift()! : "tui";
 
 function openUrl(url: string): void {
-  const [command, args] =
+  const [program, args] =
     process.platform === "win32"
       ? ["cmd", ["/c", "start", "", url]]
       : process.platform === "darwin"
         ? ["open", [url]]
         : ["xdg-open", [url]];
-  spawn(command as string, args as string[], { stdio: "ignore", detached: true, windowsHide: true }).on("error", () => {}).unref();
+  spawn(program as string, args as string[], { stdio: "ignore", detached: true, windowsHide: true }).on("error", () => {}).unref();
 }
 
-if (!process.stdin.isTTY) {
-  console.error("tacet: the terminal UI needs an interactive terminal. For scripted use, run: npm run chat -- \"message\"");
-  process.exit(2);
+async function main(): Promise<number> {
+  switch (command) {
+    case "help":
+      console.log("Usage: tacet [serve | init | doctor | status] [--conductor p] [--worker p|ask] [--trust mode] [--cwd dir] [--port n] [--memory]");
+      return 0;
+
+    case "init": {
+      const { init } = await import("./commands/init.js");
+      return init(flags.cwd ?? process.cwd(), rest.includes("--force"));
+    }
+
+    case "doctor": {
+      const { doctor } = await import("./commands/doctor.js");
+      const settings = resolveSettings(flags);
+      return doctor(settings.profiles, [settings.conductor, ...(settings.worker ? [settings.worker] : [])]);
+    }
+
+    case "status": {
+      const file = databasePath(flags.cwd ?? process.cwd());
+      if (!existsSync(file)) {
+        console.log("Tacet has not run in this project yet.");
+        return 0;
+      }
+      const storage = new SqliteStorage(file);
+      const workers = (await storage.list<{ info: WorkerInfo }>("workers")).map((w) => w.info);
+      const cards = (await storage.list<{ card: Card }>("cards")).map((c) => c.card).filter((c) => c.status === "open");
+      await storage.close();
+      const open = workers.filter((w) => w.state !== "stopped" && w.state !== "failed");
+      console.log(`${open.length} open worker(s), ${workers.length - open.length} closed, ${cards.length} open card(s).`);
+      for (const w of open) {
+        console.log(`  ${w.id}  ${w.state.padEnd(8)} ${w.taskId}  (${w.agent}, ${w.turns} turn(s))${w.lastReport ? `  last report: ${w.lastReport.status}` : ""}`);
+      }
+      for (const c of cards) console.log(`  card ${c.id}  ${c.title}`);
+      if (open.length > 0) console.log("\nStart tacet to pick these up again.");
+      return 0;
+    }
+
+    case "serve": {
+      const { gateway, settings } = createGateway(flags);
+      await gateway.listen();
+      console.log(`Tacet gateway listening on ${gateway.url}`);
+      console.log(`conductor: ${settings.conductor}   workers: ${settings.workerLabel}   project: ${settings.projectRoot}`);
+      console.log(`\nOpen this one-time sign-in link in your browser:\n  ${gateway.loginLink()}\n`);
+      await new Promise<void>((resolve) => {
+        process.once("SIGINT", resolve);
+        process.once("SIGTERM", resolve);
+      });
+      await gateway.shutdown();
+      return 0;
+    }
+
+    default: {
+      if (!process.stdin.isTTY) {
+        console.error('tacet: the terminal UI needs an interactive terminal. Use "tacet serve" for the web GUI, or "npm run chat" for scripted use.');
+        return 2;
+      }
+      const [{ render }, { createElement }, { App }] = await Promise.all([import("ink"), import("react"), import("./tui/app.js")]);
+      const { gateway, settings } = createGateway(flags);
+      await gateway.listen();
+      const app = render(
+        createElement(App, {
+          gateway,
+          title: `Tacet · conductor ${settings.conductor} · workers ${settings.workerLabel} · ${settings.projectRoot}`,
+          initialMessages: rest,
+          openUrl,
+        }),
+        { exitOnCtrlC: false },
+      );
+      await app.waitUntilExit();
+      return 0;
+    }
+  }
 }
 
-const gateway = new Gateway({
-  auth: new LocalTokenAuth(),
-  storage: new MemoryStorage(),
-  runner: new LocalProcessRunner(),
-  adapter: new AcpAdapter(),
-  profiles: defaultProfiles,
-  projectRoot,
-  trustMode,
-  conductorProfile,
-  defaultWorkerProfile: defaultWorkerProfile === "ask" ? undefined : defaultWorkerProfile,
-  port,
-});
-await gateway.listen();
-
-const app = render(
-  createElement(App, {
-    gateway,
-    title: `Tacet · conductor ${conductorProfile} · workers ${defaultWorkerProfile} · ${projectRoot}`,
-    initialMessages: argv,
-    openUrl,
-  }),
-  { exitOnCtrlC: false },
-);
-await app.waitUntilExit();
-process.exit(0);
+try {
+  process.exit(await main());
+} catch (error) {
+  console.error(`tacet: ${error instanceof Error ? error.message : String(error)}`);
+  process.exit(1);
+}

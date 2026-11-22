@@ -21,7 +21,15 @@ Questions:
 
 Tasks with several agents:
 - task_contract_set(task, contract): write the shared contract for a task (API shapes, file ownership, naming) before you start parallel workers on it. Tacet adds it to each of that task's worker briefs.
-- task_merge(worker_id): commit a finished worker's changes and merge its branch into the task's integration branch. On a conflict you get the file list; send the owning worker a follow-up, or raise a card if ownership is unclear.
+- task_merge(worker_id): commit a finished worker's changes and merge its branch into the task's integration branch. Do this before you stop a worker whose changes should be kept: a later worker on the same task starts from the integration branch, so it only sees work that was merged. On a conflict you get the file list; send the owning worker a follow-up, or raise a card if ownership is unclear.
+
+Your notes:
+- ledger_record(task, goal?, phase?, next_step?, note?, rejected?, contract?): keep a short record per task: what it is for, where it stands, what to do next, and approaches you ruled out. Update it when you start a task and whenever its state changes.
+- ledger_read(task?): read one task's record, or all of them.
+Your conversation can be lost when Tacet restarts. The ledger and worker_list are not. Rely on them, not on memory.
+
+Budgets:
+- If a tool reports that a turn budget is used up, the human has been asked on a card. Tell them briefly and end your turn.
 
 Tickets:
 - When a message carries a ticket reference, fetch the ticket with whatever GitHub or Jira tools you have, then start work from it. If you have no tool for that tracker, say which one is missing and offer to continue from pasted ticket text.

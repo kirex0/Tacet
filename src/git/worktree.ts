@@ -43,7 +43,13 @@ export async function prepareWorkspace(projectRoot: string, taskId: string, work
   const cwd = join(parent, name);
   try {
     await mkdir(parent, { recursive: true });
-    await git(projectRoot, "worktree", "add", "-b", branch, cwd, "HEAD");
+    // Later workers on a task build on what earlier ones merged, not on the original code.
+    const integration = `tacet/${slug(taskId)}`;
+    const base = await git(projectRoot, "rev-parse", "--verify", "--quiet", `refs/heads/${integration}`).then(
+      () => integration,
+      () => "HEAD",
+    );
+    await git(projectRoot, "worktree", "add", "-b", branch, cwd, base);
     return { cwd, branch, isolated: true };
   } catch (error) {
     const reason = error instanceof Error ? error.message.split("\n")[0] : String(error);
@@ -58,7 +64,13 @@ export async function prepareWorkspace(projectRoot: string, taskId: string, work
 export async function removeIfUntouched(projectRoot: string, cwd: string, branch: string): Promise<boolean> {
   try {
     if (await git(cwd, "status", "--porcelain")) return false;
-    if ((await git(projectRoot, "rev-list", "--count", `HEAD..${branch}`)) !== "0") return false;
+    // Unmerged commits anywhere mean the branch still holds work; `branch -d` refuses those, so check first.
+    const integration = `tacet/${branch.replace(/^tacet\//, "").replace(/-[a-f0-9]{8}$/, "")}`;
+    const base = await git(projectRoot, "rev-parse", "--verify", "--quiet", `refs/heads/${integration}`).then(
+      () => integration,
+      () => "HEAD",
+    );
+    if ((await git(projectRoot, "rev-list", "--count", `${base}..${branch}`)) !== "0") return false;
     await git(projectRoot, "worktree", "remove", cwd);
     await git(projectRoot, "branch", "-D", branch);
     return true;
