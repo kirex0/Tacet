@@ -12,6 +12,7 @@ export interface Settings {
   budget: { maxTurnsPerTask?: number; maxTurnsPerDay?: number };
   checks: Array<{ name: string; command: string }>;
   watch: { repeatLimit: number; silentMinutes: number; maxTurnMinutes: number };
+  review: "optional" | "required" | "off";
   turnsToday: number;
   profiles: Array<{ name: string; agent: string; tags: string[]; available: boolean }>;
   rules: Rule[];
@@ -82,6 +83,21 @@ export function reduce(state: State, action: Action): State {
     case "worker.turn_started":
     case "worker.turn_ended":
       return { ...next, workers: put(event.worker) };
+    case "worker.review": {
+      const worker = state.workers[event.workerId];
+      const status = event.review?.status;
+      const line =
+        status === "running"
+          ? `Worker ${event.review!.by} is reviewing worker ${event.workerId}'s changes`
+          : status === "approved"
+            ? `Review of worker ${event.workerId}'s changes: approved`
+            : status === "changes_requested"
+              ? `Review of worker ${event.workerId}'s changes: changes requested`
+              : status === "unclear"
+                ? `The review of worker ${event.workerId}'s changes gave no clear verdict`
+                : "";
+      return { ...next, workers: worker ? put({ ...worker, review: event.review }) : state.workers, lines: line ? info(line) : state.lines };
+    }
     case "worker.stuck": {
       const worker = state.workers[event.workerId];
       const line = event.stuck?.reason === "repeating" && !worker?.stuck ? `Worker ${event.workerId} was interrupted: ${event.stuck.detail}` : "";

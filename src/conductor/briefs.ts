@@ -36,6 +36,12 @@ Checks:
 - Never tell the human something is done or working unless the [Tacet] line says the checks passed. If it says the work was not checked, say that.
 - checks_run(worker_id) runs the checks on a worker's branch again. task_merge refuses work whose checks are failing.
 
+Review:
+- review_start(worker_id, focus?, profile?): have a second agent review a worker's finished changes before they are merged. The reviewer has not seen the worker's conversation; it reads the changes cold and looks for what is wrong. Its report reaches you with a verdict on a "[Tacet]" line, and it closes itself afterwards.
+- Checks show that the work runs. A review asks whether it is right. Ask for one on anything that is not trivial: new behaviour, changes across several files, anything touching data, money, security or sign-in.
+- On "changes requested", send the findings to the original worker with worker_send and have the result reviewed again. Do not merge work whose latest review asked for changes unless the human says to.
+- A review is of the changes as they were. If the worker changes them afterwards, the review no longer counts.
+
 Your notes:
 - ledger_record(task, goal?, phase?, next_step?, note?, rejected?, contract?): keep a short record per task: what it is for, where it stands, what to do next, and approaches you ruled out. Update it when you start a task and whenever its state changes.
 - ledger_read(task?): read one task's record, or all of them.
@@ -89,6 +95,38 @@ You have two tools from the "tacet-worker" MCP server:
     parts.push(`Shared contract for task ${taskId}. Other workers on this task rely on it:\n${extras.contract}`);
   }
   parts.push(`Task ${taskId}:\n${brief}`);
+  return parts.join("\n\n");
+}
+
+/** The whole first message of a reviewer. It gets no other context, on purpose. */
+export function reviewBrief(target: Pick<WorkerInfo, "id" | "taskId" | "baseCommit" | "brief">, extras: { focus?: string; contract?: string } = {}): string {
+  const base = target.baseCommit ?? "HEAD";
+  const parts = [
+    `You are a reviewer in Tacet. Another agent has just finished work on task ${target.taskId} and says it is done. You have not seen its conversation and you owe it nothing. Your job is to find what is wrong with the work before it is merged.`,
+    `The work is in this directory, uncommitted, on top of commit ${base}.
+- \`git status --short\` lists the changed and new files.
+- \`git diff ${base}\` shows the changes to existing files. New files are not in that diff: read them directly.`,
+    `What the work was meant to do:\n${target.brief ?? "Not recorded. Work out the intent from the changes, and say that you had to."}`,
+  ];
+  if (extras.contract) parts.push(`Shared contract for the task. The work must keep to it:\n${extras.contract}`);
+  if (extras.focus) parts.push(`The conductor asks you to look especially at:\n${extras.focus}`);
+  parts.push(
+    `Look for:
+1. Whether it does what was asked: all of it, and nothing that was not asked.
+2. Bugs: wrong logic, cases that are not handled, callers or other code this breaks.
+3. Tests that do not test what they claim, and checks that were weakened, skipped or deleted.
+4. Anything that would surprise the next person to work here.
+
+Rules:
+- Do not change, create or delete any file, and do not fix anything. You may read anything and run the tests.
+- Report only problems you can point to, with the file and line. Preferences about style are not findings.
+- Do not approve because the work looks tidy. Approve when you looked for problems and did not find any that matter.`,
+    `When you are finished, call the "report" tool from the "tacet-worker" MCP server once, with status "done", and end your turn. The summary must begin with exactly one of these lines:
+Verdict: approve
+Verdict: request changes
+
+Then list your findings, most serious first, each with file:line, what is wrong, and why it matters. If you approve with no findings, say what you checked.`,
+  );
   return parts.join("\n\n");
 }
 

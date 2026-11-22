@@ -97,6 +97,13 @@ export function App({ gateway, title, initialMessages = [], openUrl }: AppProps)
             add({ who: "info", text: `worker ${event.worker.id} failed: ${event.worker.error}` });
           }
           break;
+        case "worker.review": {
+          const status = event.review?.status;
+          if (status === "running") add({ who: "info", text: `worker ${event.review!.by} is reviewing worker ${event.workerId}'s changes` });
+          if (status === "approved") add({ who: "info", text: `review of worker ${event.workerId}'s changes: approved` });
+          if (status === "changes_requested") add({ who: "info", text: `review of worker ${event.workerId}'s changes: changes requested` });
+          break;
+        }
         case "worker.stuck":
           if (event.stuck?.reason === "repeating") add({ who: "info", text: `worker ${event.workerId} may be stuck: ${event.stuck.detail}` });
           break;

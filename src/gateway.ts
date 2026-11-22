@@ -5,7 +5,7 @@ import type { AgentAdapter, AgentAnswer, AgentCommand, AgentQuestion, AgentSessi
 import { detectAvailable } from "./agents/detect.js";
 import { MAX_BLOCKS_PER_TURN, parseBlock, type BlockBody, type BlockRequest } from "./conductor/blocks.js";
 import { runCheck, type Check } from "./checks.js";
-import { composeTurn, followUp, newConversationNote, repeatNudge, STOP_PROMPT, WHERE_PROMPT, workerBrief, workflowBrief, type Inbound } from "./conductor/briefs.js";
+import { composeTurn, followUp, newConversationNote, repeatNudge, reviewBrief, STOP_PROMPT, WHERE_PROMPT, workerBrief, workflowBrief, type Inbound } from "./conductor/briefs.js";
 import { guiDir, nodeScript } from "./config.js";
 import type {
   AgentProfile,
@@ -18,6 +18,7 @@ import type {
   PermissionDecision,
   PermissionRequest,
   Rule,
+  Review,
   Stuck,
   Verification,
   WorkerInfo,
@@ -55,6 +56,12 @@ export interface Watch {
   intervalMs?: number;
 }
 
+export interface ReviewPolicy {
+  mode?: "optional" | "required" | "off";
+  /** Profile that reviews. Default: the same agent as the worker under review. */
+  agent?: string;
+}
+
 export interface GatewayOptions {
   auth: AuthProvider;
   storage: StorageProvider;
@@ -88,6 +95,7 @@ export interface GatewayOptions {
   /** How many times failing checks go back to the worker before the failure is reported. Default 1. */
   maxFixRounds?: number;
   watch?: Watch;
+  review?: ReviewPolicy;
 }
 
 export interface StartWorkerRequest {
@@ -102,6 +110,8 @@ export interface StartWorkerRequest {
   rawBrief?: boolean;
   /** Run one of the agent's own workflows: a slash command, with the brief as its arguments. */
   command?: string;
+  /** This worker reviews the changes of that one. */
+  reviewOf?: string;
 }
 
 type Caller = { role: "conductor" } | { role: "worker"; workerId: string };
@@ -342,6 +352,7 @@ export class Gateway {
       alwaysHuman: [...this.alwaysHuman],
       budget: this.options.budget ?? {},
       checks: (this.options.checks ?? []).map((c) => ({ name: c.name, command: c.command })),
+      review: this.options.review?.mode ?? "optional",
       watch: {
         repeatLimit: this.options.watch?.repeatLimit ?? 6,
         silentMinutes: this.options.watch?.silentMinutes ?? 15,
@@ -835,6 +846,8 @@ export class Gateway {
       phase: request.phase,
       model,
       command,
+      brief: request.reviewOf ? undefined : request.brief.slice(0, 3000),
+      reviewOf: request.reviewOf,
     };
     const extras = { rules: instructions, contract: this.ledger.get(request.taskId)?.contract };
     const brief = request.rawBrief
@@ -1245,6 +1258,13 @@ export class Gateway {
       this.emit({ type: "worker.permission", workerId: worker.info.id, request, decision });
       return decision;
     };
+    // A reviewer reads. Where the agent asks before it writes, the answer is no.
+    if (worker.info.reviewOf && ["edit", "delete", "move"].includes(request.toolKind ?? "")) {
+      const refuse = request.options.find((o) => o.kind.startsWith("reject"));
+      return Promise.resolve(
+        record(refuse ? { outcome: "selected", optionId: refuse.optionId, reason: "a reviewer may not change files" } : { outcome: "cancelled", reason: "a reviewer may not change files" }),
+      );
+    }
     const verdict = evaluatePermission(this.trustMode, request, this.options.blocklist ?? defaultBlocklist);
     if (verdict !== "card") return Promise.resolve(record(verdict));
 
@@ -1470,6 +1490,17 @@ export class Gateway {
         if (task) return this.ledger.get(task) ?? { task, note: "nothing recorded for this task yet" };
         return { tasks: [...this.ledger.values()] };
       }
+      case "review_start": {
+        const outcome = await this.startReview(asString(args.worker_id, "worker_id"), { focus: optionalString(args.focus), profile: optionalString(args.profile) });
+        if ("card" in outcome) {
+          return { pending_card: outcome.card.id, message: "The human is being asked which agent should review. The review starts when they answer." };
+        }
+        return {
+          reviewer_id: outcome.worker.id,
+          agent: outcome.worker.agent,
+          message: "The review has started. Its verdict arrives as a report. End your turn; do not wait or poll.",
+        };
+      }
       case "checks_run": {
         const worker = this.worker(asString(args.worker_id, "worker_id"));
         if (worker.info.state === "running" || worker.info.state === "starting") throw new Error(`worker ${worker.info.id} is still working; run the checks when it is idle`);
@@ -1490,6 +1521,15 @@ export class Gateway {
         if (worker.info.verification?.status === "failed") {
           const names = worker.info.verification.checks.filter((c) => !c.passed).map((c) => c.name).join(", ");
           throw new Error(`worker ${worker.info.id}'s branch fails the project's checks (${names}), so it is not merged. Have it fixed, then run checks_run.`);
+        }
+        const review = worker.info.review;
+        if (review?.status === "running") throw new Error(`worker ${worker.info.id}'s changes are being reviewed by worker ${review.by}; merge when the review is in`);
+        if ((this.options.review?.mode ?? "optional") === "required" && review?.status !== "approved") {
+          throw new Error(
+            review?.status === "changes_requested"
+              ? `the review of worker ${worker.info.id}'s changes asked for changes, and this project does not merge without an approving review. Send the findings to the worker, then call review_start again.`
+              : `this project does not merge without an approving review. Call review_start with worker id ${worker.info.id} first.`,
+          );
         }
         const committed = await commitAll(worker.info.cwd, `${worker.info.taskId}: work by ${worker.info.agent} worker ${worker.info.id}`);
         return { committed_new_changes: committed, ...(await mergeIntoIntegration(this.options.projectRoot, worker.info.taskId, worker.info.branch)) };
@@ -1787,6 +1827,8 @@ export class Gateway {
         worker.handedOff = false;
         worker.lastActivity = worker.turnBegan = Date.now();
         worker.repeat = undefined;
+        // A review is of the changes as they were; another turn may change them.
+        this.setReview(worker, undefined);
         await this.saveWorker(worker);
         this.emit({ type: "worker.turn_started", worker: { ...info } });
 
@@ -1827,6 +1869,12 @@ export class Gateway {
       if (info.state !== "stopped" && !this.closing && !info.stopping) await this.failWorker(worker, error);
     } finally {
       worker.pumping = false;
+      // A reviewer has one job. Once its verdict is in, it closes itself.
+      if (info.reviewOf && info.lastReport && info.lastReport.status !== "progress") {
+        setImmediate(() => {
+          if (isOpen(info) && !this.midWork(worker) && !this.closing) void this.stopWorker(info.id);
+        });
+      }
     }
   }
 
@@ -1838,6 +1886,7 @@ export class Gateway {
       return;
     }
     worker.handedOff = true;
+    if (worker.info.reviewOf) report = this.recordReview(worker, report);
     // "Done" is the worker's claim. It is checked before anyone is told.
     if (report.status === "done" && (this.options.checks?.length ?? 0) > 0 && worker.info.isolated && existsSync(worker.info.cwd)) {
       // Marked before any waiting begins, so the gateway never looks idle while a report is held.
@@ -1846,6 +1895,68 @@ export class Gateway {
       return;
     }
     this.deliverReport(worker, report);
+  }
+
+  // ---- review -------------------------------------------------------------
+
+  /** Starts a second agent, with none of the first one's context, on the first one's finished changes. */
+  async startReview(workerId: string, options: { focus?: string; profile?: string } = {}): Promise<{ worker: WorkerInfo } | { card: Card }> {
+    if ((this.options.review?.mode ?? "optional") === "off") throw new Error("reviews are turned off in this project's config");
+    const target = this.worker(workerId);
+    const { info } = target;
+    if (info.reviewOf) throw new Error(`worker ${info.id} is itself a reviewer; a review is not reviewed`);
+    if (!info.isolated || !existsSync(info.cwd)) throw new Error(`worker ${info.id} has no worktree with changes to review`);
+    if (info.state === "running" || info.state === "starting" || target.queue.length > 0) throw new Error(`worker ${info.id} is still working; review it when it has reported`);
+    if (target.verifying || info.verification?.status === "running") throw new Error(`the checks on worker ${info.id}'s branch are still running; review it when they finish`);
+    if (info.review?.status === "running") throw new Error(`worker ${info.review.by} is already reviewing worker ${info.id}'s changes`);
+    if (info.branch && (await workerChanges(this.options.projectRoot, { ...info, branch: info.branch })).files.length === 0) {
+      throw new Error(`worker ${info.id} changed no files, so there is nothing to review`);
+    }
+
+    // A rule such as "reviews go to codex" decides; otherwise the agent that did the work, which is known to run here.
+    const routed = this.rules.matching({ tags: info.tags ?? [], phase: "review" }, "routing").some((r) => r.agent);
+    const outcome = await this.requestWorker({
+      taskId: info.taskId,
+      brief: reviewBrief(info, { focus: options.focus, contract: this.ledger.get(info.taskId)?.contract }),
+      rawBrief: true,
+      cwd: info.cwd,
+      profile: options.profile ?? this.options.review?.agent ?? (routed ? undefined : info.profile),
+      tags: info.tags,
+      phase: "review",
+      reviewOf: info.id,
+    });
+    if ("worker" in outcome) this.setReview(target, { status: "running", by: outcome.worker.id, agent: outcome.worker.agent, at: now() });
+    return outcome;
+  }
+
+  private setReview(worker: LiveWorker, review: Review | undefined): void {
+    if (!review && !worker.info.review) return;
+    worker.info.review = review;
+    void this.saveWorker(worker);
+    this.emit({ type: "worker.review", workerId: worker.info.id, review });
+  }
+
+  /** Reads the verdict out of a reviewer's report, records it on the reviewed worker, and says what follows from it. */
+  private recordReview(reviewer: LiveWorker, report: WorkerReport): WorkerReport {
+    const target = this.live.get(reviewer.info.reviewOf!);
+    const note = (text: string): WorkerReport => ({ ...report, summary: `${report.summary}\n\n[Tacet] ${text}` });
+    if (!target) return note("The worker under review no longer exists.");
+    const id = target.info.id;
+    if (target.info.review?.by !== reviewer.info.id) {
+      return note(`Worker ${id}'s changes were altered while this review ran, so it is not recorded. Its findings may be out of date.`);
+    }
+    const verdict = /^[\s*#>_-]*verdict[\s*_]*:[\s*_]*(approve|request changes|changes requested)/im.exec(report.summary)?.[1]?.toLowerCase();
+    const status: Review["status"] = report.status !== "done" || !verdict ? "unclear" : verdict === "approve" ? "approved" : "changes_requested";
+    this.setReview(target, { status, by: reviewer.info.id, agent: reviewer.info.agent, at: now(), summary: report.summary.slice(0, 3000) });
+    if (status === "approved") return note(`Review of worker ${id}'s changes: approved. They can be merged with task_merge.`);
+    if (status === "changes_requested") {
+      return note(
+        isOpen(target.info)
+          ? `Review of worker ${id}'s changes: changes requested. Send these findings to worker ${id} with worker_send, then call review_start again. Do not merge them as they are.`
+          : `Review of worker ${id}'s changes: changes requested. Worker ${id} has stopped, so start a new worker on task ${target.info.taskId} to deal with these findings. Do not merge the changes as they are.`,
+      );
+    }
+    return note(`The reviewer gave no clear verdict on worker ${id}'s changes, so they count as not reviewed.`);
   }
 
   private deliverReport(worker: LiveWorker, report: WorkerReport): void {
@@ -1961,6 +2072,9 @@ export class Gateway {
     worker.info.endedAt = now();
     worker.info.waitingOn = undefined;
     worker.info.stuck = undefined;
+    // A reviewer that goes away without a verdict leaves the work unreviewed, not forever "being reviewed".
+    const reviewed = worker.info.reviewOf ? this.live.get(worker.info.reviewOf) : undefined;
+    if (reviewed?.info.review?.status === "running" && reviewed.info.review.by === worker.info.id) this.setReview(reviewed, undefined);
     for (const question of this.questions.values()) {
       if (question.workerId === worker.info.id && question.open) {
         question.open = false;

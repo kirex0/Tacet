@@ -181,6 +181,19 @@ if (role === "conductor") {
     (args) => call("checks_run", args),
   );
   server.registerTool(
+    "review_start",
+    {
+      description:
+        "Start an independent review of a worker's finished changes. A second agent with none of the worker's context reads the changes and reports a verdict (approve or request changes) with findings. Returns at once; the review arrives later as a report.",
+      inputSchema: {
+        worker_id: z.string().describe("The worker whose changes are reviewed. It must be idle or stopped."),
+        focus: z.string().optional().describe("Anything the reviewer should look at especially"),
+        profile: z.string().optional().describe("Agent profile for the reviewer. Default: the project's review agent, else the same agent as the worker."),
+      },
+    },
+    (args) => call("review_start", args),
+  );
+  server.registerTool(
     "task_merge",
     {
       description: "Commit the changes of an idle worker and merge its branch into the integration branch of its task. Reports conflicting files instead of merging when there is a conflict.",

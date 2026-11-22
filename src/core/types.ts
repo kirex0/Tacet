@@ -94,6 +94,12 @@ export interface WorkerInfo {
   verification?: Verification;
   /** How many times failing checks have been sent back to this worker to fix. */
   fixRounds?: number;
+  /** What the conductor asked this worker to do, shortened. A reviewer is told this. */
+  brief?: string;
+  /** The latest independent review of this worker's changes. Cleared when the worker changes them again. */
+  review?: Review;
+  /** Set on a reviewer: the worker whose changes it is reviewing. */
+  reviewOf?: string;
   /** Set while the gateway thinks this worker is no longer getting anywhere. */
   stuck?: Stuck;
   /** What the agent last reported about its own consumption, when it reports any. */
@@ -156,6 +162,16 @@ export interface CardOption {
   label: string;
 }
 
+/** An independent agent's verdict on a worker's finished changes. */
+export interface Review {
+  status: "running" | "approved" | "changes_requested" | "unclear";
+  /** The reviewing worker. */
+  by: string;
+  agent: string;
+  at: string;
+  summary?: string;
+}
+
 /** Why the gateway thinks a running worker is no longer getting anywhere. */
 export interface Stuck {
   reason: "repeating" | "silent" | "long_turn";
@@ -199,6 +215,7 @@ export type GatewayEventBody =
   | { type: "worker.report"; workerId: string; report: WorkerReport }
   | { type: "worker.checks"; workerId: string; verification: Verification }
   | { type: "worker.stuck"; workerId: string; stuck?: Stuck }
+  | { type: "worker.review"; workerId: string; review?: Review }
   | { type: "worker.turn_started"; worker: WorkerInfo }
   | { type: "worker.turn_ended"; worker: WorkerInfo }
   | { type: "worker.ended"; worker: WorkerInfo }
