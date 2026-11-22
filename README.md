@@ -199,7 +199,7 @@ A model Tacet does select is the session's model. Tested on Claude Code: a skill
 
 While Tacet runs, `PUT /v1/models` with `{ "conductorModel": "sonnet" }` changes the conductor's model (`null` goes back to the agent's default) and writes the change to `.tacet/config.json`. `GET /v1/models` shows the current settings and what each agent offers. A new conductor model applies after its current turn and the conversation is kept.
 
-The web GUI's Settings screen has a Models group with a select for the conductor's model, listing what its agent offers. In the terminal UI, use `/model`.
+In the web GUI, the conductor's model is chosen with the select under the message box on the Conversation screen, listing what its agent offers. In the terminal UI, use `/model`.
 
 ### Checks: verifying "done"
 

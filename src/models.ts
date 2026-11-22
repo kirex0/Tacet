@@ -18,6 +18,13 @@ export function resolveModel(available: string[], name: string, aliases: Record<
   const token = available.find((id) => norm(id).split(/[-.\s]+/).includes(query));
   if (token !== undefined) return token;
 
+  // The other way round: agents rename models between sessions, and Claude Code lists a model under a short
+  // name at some times and its full id at others. An id saved earlier ("claude-fable-5-2") must still find
+  // the entry that now stands for it ("fable").
+  const parts = query.split(/[-.\s]+/);
+  const short = available.find((id) => norm(id) !== "default" && parts.includes(norm(id)));
+  if (short !== undefined) return short;
+
   if (available.length === 0) throw new Error(`${agent} offers no choice of model.`);
   throw new Error(`${agent} has no model matching "${name.trim()}". It offers: ${available.join(", ")}.`);
 }

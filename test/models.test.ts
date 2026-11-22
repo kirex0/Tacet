@@ -161,9 +161,9 @@ test("a worker's model: the request, then a routing rule; otherwise Tacet select
 
 test("a routing rule's model goes through the resolver too", async () => {
   await fresh();
-  await gateway.addRule({ text: "sonnet for review-ish work", scope: "phase:analysis", kind: "routing", model: "claude-sonnet" });
-  // "claude-sonnet" is not a whole token of anything, so it does not resolve.
-  await assert.rejects(startWorker({ phase: "analysis" }), /no model matching "claude-sonnet"/);
+  await gateway.addRule({ text: "sonnet for review-ish work", scope: "phase:analysis", kind: "routing", model: "sonet" });
+  // A misspelling matches nothing, and a rule with a bad model fails the start the same way a request does.
+  await assert.rejects(startWorker({ phase: "analysis" }), /no model matching "sonet"/);
 });
 
 test("an unknown model fails the start with what the agent offers, and nothing is created", async () => {
@@ -401,4 +401,12 @@ test("a session that renames its selected model does not make that model's id un
   const second = await startWorker({ model: "claude-fable-5-2" });
   assert.equal(second.model, "claude-fable-5-2", "the full id still resolves straight afterwards");
   assert.deepEqual(await gateway.listModels("alpha"), CLAUDE);
+});
+
+test("a full id saved earlier still resolves when the agent now lists that model under a short name", () => {
+  const later = ["default", "opus", "fable", "sonnet", "haiku", "claude-fable-5-1", "claude-sonnet-5"];
+  assert.equal(resolveModel(later, "claude-fable-5-2"), "fable");
+  assert.equal(resolveModel(later, "claude-sonnet-5"), "claude-sonnet-5", "an exact entry still wins");
+  assert.equal(resolveModel(later, "claude-opus-5"), "opus");
+  assert.throws(() => resolveModel(later, "gpt-5-default"), /no model matching/, '"default" is never matched this way');
 });
