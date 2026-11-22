@@ -188,9 +188,31 @@ export function createScene(scene: ResolvedScene, size: { columns: number; rows:
     return [0, Math.max(0, rows - h)];
   };
 
+  // Actors keep off the rows a waves effect draws on; a band with lo > hi means there is no room for the sprite.
+  const actorBand = (path: string, h: number): [number, number] => {
+    const top = fxs.some((f) => f.def.type === "waves" && f.def.row !== "bottom") ? 1 : 0;
+    const floor = rows - (fxs.some((f) => f.def.type === "waves" && f.def.row === "bottom") ? 1 : 0);
+    if (path === "walk") return floor - h >= top ? [floor - h, floor - h] : [1, 0];
+    if (path === "float") return [top, Math.min(floor - h, Math.max(top, Math.floor(rows / 2) - h))];
+    return [top, floor - h];
+  };
+  const waveRows = new Set<number>();
+  const hasRoom = (art: Art, path: string) => {
+    const [lo, hi] = actorBand(path, art.h);
+    return lo <= hi;
+  };
+  const spanOf = (a: Actor) => Math.max(a.art.w, a.art.left?.w ?? 0);
+  const left = (a: Actor) => Math.round(a.x);
+  // Walkers share one row, so two never stand on the same cells.
+  function collides(a: Actor, x: number): boolean {
+    const ax = Math.round(x);
+    for (const o of actors.values()) if (o !== a && !o.leave && ax < left(o) + spanOf(o) && left(o) < ax + spanOf(a)) return true;
+    return false;
+  }
+
   // Prefers a row band nobody else is on; when every band is taken it overlaps the least crowded.
   function pickRow(actor: Actor, path: string): number {
-    const [lo, hi] = bandOf(path, actor.art.h);
+    const [lo, hi] = actorBand(path, actor.art.h);
     const load = new Map<number, number>();
     for (const other of actors.values()) if (other !== actor) load.set(other.row, (load.get(other.row) ?? 0) + 1);
     let best = Infinity;
@@ -201,6 +223,8 @@ export function createScene(scene: ResolvedScene, size: { columns: number; rows:
   }
 
   function relayout(): void {
+    waveRows.clear();
+    for (const f of fxs) if (f.def.type === "waves" && rows > 0) waveRows.add(f.def.row === "bottom" ? rows - 1 : 0);
     layers.forEach(layoutLayer);
     fxs.forEach(layoutEffect);
     const path = scene.actors?.path ?? "swim";
@@ -223,6 +247,7 @@ export function createScene(scene: ResolvedScene, size: { columns: number; rows:
     const [s0, s1] = SPEEDS[cfg.path];
     const actor: Actor = { id: w.id, taskId: w.taskId, art, rng: r, salt: hashString(w.id), x: 0, row: 0, dir: r() < 0.5 ? 1 : -1, speed: s0 + r() * (s1 - s0), phase: r() * Math.PI * 2, waiting: w.state === "waiting", leave: null };
     actor.x = r() * Math.max(0, columns - art.w);
+    if (cfg.path === "walk") for (let i = 0; i < 20 && collides(actor, actor.x); i++) actor.x = r() * Math.max(0, columns - art.w);
     actor.row = pickRow(actor, cfg.path);
     actors.set(w.id, actor);
   }
@@ -257,7 +282,7 @@ export function createScene(scene: ResolvedScene, size: { columns: number; rows:
     const path = scene.actors?.path ?? "swim";
     const art = facing(a.art, a.dir);
     if (!a.leave) {
-      const [lo, hi] = bandOf(path, art.h);
+      const [lo, hi] = actorBand(path, art.h);
       const bob = path === "swim" ? Math.sin(a.phase) * 0.9 : path === "float" ? Math.sin(a.phase) * 0.5 : 0;
       return { x: a.x, y: clamp(Math.round(a.row + bob), lo, hi) };
     }
@@ -277,10 +302,13 @@ export function createScene(scene: ResolvedScene, size: { columns: number; rows:
     }
     if (a.waiting || scene.actors?.path === "still") return false;
     a.phase += dt / 1000;
+    const before = a.x;
     a.x += a.dir * a.speed * (dt / 1000);
     const max = Math.max(0, columns - a.art.w);
     if (a.x < 0) [a.x, a.dir] = [Math.min(-a.x, max), 1];
     else if (a.x > max) [a.x, a.dir] = [Math.max(2 * max - a.x, 0), -1];
+    // The one behind turns round rather than walk through; a pair that already overlaps may move apart.
+    if (scene.actors?.path === "walk" && collides(a, a.x) && !collides(a, before)) [a.x, a.dir] = [before, a.dir > 0 ? -1 : 1];
     return false;
   }
 
@@ -430,11 +458,14 @@ export function createScene(scene: ResolvedScene, size: { columns: number; rows:
     }
   }
 
+  const shown = (l: LayerState) => l.art.w > 0 && l.art.h > 0 && l.art.h + (l.def.offset ?? 0) <= rows && (l.def.minHeight ?? 0) <= rows;
+  const layerY = (l: LayerState) => (l.def.place === "top" ? (l.def.offset ?? 0) : rows - (l.def.offset ?? 0) - l.art.h);
+
   function drawLayer(grid: Grid, layer: LayerState): void {
     const { def, art } = layer;
     if (art.w === 0 || art.h === 0) return;
-    if (art.h + (def.offset ?? 0) > rows || (def.minHeight ?? 0) > rows) return;
-    const y = def.place === "top" ? (def.offset ?? 0) : rows - (def.offset ?? 0) - art.h;
+    if (!shown(layer)) return;
+    const y = layerY(layer);
     const shift = Math.floor(((def.scroll ?? 0) * now) / 1000);
     if (def.repeat === "tile") {
       const frame = art.frames[frameOf(art, now)];
@@ -451,9 +482,12 @@ export function createScene(scene: ResolvedScene, size: { columns: number; rows:
       return;
     }
     const period = columns + art.w;
+    const fixed = layers.filter((l) => l.def.repeat === "once" && l !== layer && shown(l)).map((l) => ({ x: l.copies[0]?.x ?? 0, w: l.art.w, y: layerY(l), h: l.art.h }));
     for (const copy of layer.copies) {
       // Scrolled copies wrap round the strip, entering from one side as they leave the other.
       const x = shift === 0 ? copy.x : mod(copy.x + art.w + shift, period) - art.w;
+      // A scattered copy never stands on a single-copy layer, whatever the order they are drawn in.
+      if (def.repeat === "scatter" && fixed.some((f) => x < f.x + f.w && f.x < x + art.w && y < f.y + f.h && f.y < y + art.h)) continue;
       blit(grid, art, now + copy.phase * art.interval, x, y);
     }
   }
@@ -466,31 +500,43 @@ export function createScene(scene: ResolvedScene, size: { columns: number; rows:
     for (let x = fx.region.c0; x < fx.region.c1; x++) put(grid, x, y, pattern[mod(x - shift, pattern.length)]!, fx.def.color);
   }
 
-  function drawActor(grid: Grid, a: Actor): void {
-    const art = facing(a.art, a.dir);
-    const { x, y } = pose(a);
-    if (a.leave?.kind === "fade") {
-      const p = a.leave.t / a.leave.dur;
-      blit(grid, art, now, x, y, (gx, gy) => cellNoise(gx, gy, a.salt) >= p);
-    } else {
-      blit(grid, art, now, x, y);
+  interface Placed { a: Actor; art: Art; x: number; y: number }
+  const placedActors = (): Placed[] => {
+    const out: Placed[] = [];
+    const path = scene.actors?.path ?? "swim";
+    for (const a of actors.values()) {
+      const art = facing(a.art, a.dir);
+      if (!hasRoom(art, path)) continue;
+      const at = pose(a);
+      out.push({ a, art, x: Math.round(at.x), y: Math.round(at.y) });
     }
+    return out;
+  };
+
+  function drawActor(grid: Grid, p: Placed): void {
+    const { a } = p;
+    const fade = a.leave?.kind === "fade" ? a.leave.t / a.leave.dur : 0;
+    // A sprite never covers a wave row, even while it leaves through one.
+    blit(grid, p.art, now, p.x, p.y, (gx, gy) => !waveRows.has(gy) && (fade === 0 || cellNoise(gx, gy, a.salt) >= fade));
   }
 
-  function drawLabel(grid: Grid, a: Actor): void {
+  // A label is left out for a frame when any of its cells would land on another sprite or another label.
+  function drawLabel(grid: Grid, p: Placed, all: Placed[], taken: Array<[number, number, number]>): void {
+    const { a, art } = p;
     if (a.leave || !scene.actors?.label) return;
-    const art = facing(a.art, a.dir);
     const text = [...a.taskId];
-    const { x, y } = pose(a);
-    const px = Math.round(x);
-    const row = Math.round(y) + Math.floor(art.h / 2);
-    const trailing = px - LABEL_GAP - text.length;
-    const leading = px + art.w + LABEL_GAP;
-    // The label trails the actor; it moves to the other side when that side has no room, and is dropped rather than cut.
-    const fitsBehind = trailing >= 0 && trailing + text.length <= columns;
-    const fitsAhead = leading >= 0 && leading + text.length <= columns;
-    const at = a.dir > 0 ? (fitsBehind ? trailing : fitsAhead ? leading : -1) : fitsAhead ? leading : fitsBehind ? trailing : -1;
-    if (at < 0) return;
+    const row = p.y + Math.floor(art.h / 2);
+    const trailing = p.x - LABEL_GAP - text.length;
+    const leading = p.x + art.w + LABEL_GAP;
+    const free = (at: number) =>
+      at >= 0 && at + text.length <= columns && !waveRows.has(row) &&
+      !all.some((o) => o !== p && at < o.x + o.art.w && o.x < at + text.length && row >= o.y && row < o.y + o.art.h) &&
+      !taken.some(([r, x0, x1]) => r === row && at < x1 && x0 < at + text.length);
+    // The label trails the actor and moves to the other side when that side is not free.
+    const order = a.dir > 0 ? [trailing, leading] : [leading, trailing];
+    const at = order.find(free);
+    if (at === undefined) return;
+    taken.push([row, at, at + text.length]);
     const color = art.colors[Math.floor(art.h / 2)]?.find((c) => c !== undefined);
     text.forEach((ch, i) => put(grid, at + i, row, ch, color));
   }
@@ -502,9 +548,11 @@ export function createScene(scene: ResolvedScene, size: { columns: number; rows:
     for (const fx of fxs) if (fx.def.type !== "waves") drawParticles(grid, fx);
     for (const layer of layers) drawLayer(grid, layer);
     for (const fx of fxs) if (fx.def.type === "waves") drawWaves(grid, fx);
-    for (const v of visitors) if (v.cur) blit(grid, facing(v.art, v.cur.vx), now, v.cur.x, v.cur.y);
-    for (const a of actors.values()) drawActor(grid, a);
-    for (const a of actors.values()) drawLabel(grid, a);
+    for (const v of visitors) if (v.cur) blit(grid, facing(v.art, v.cur.vx), now, v.cur.x, v.cur.y, (_, gy) => !waveRows.has(gy));
+    const placed = placedActors();
+    for (const p of placed) drawActor(grid, p);
+    const taken: Array<[number, number, number]> = [];
+    for (const p of placed) drawLabel(grid, p, placed, taken);
     for (const group of celebrations) for (const m of group) if (m.delay <= 0) blit(grid, facing(m.art, m.vx), now, m.x, m.y);
     return grid;
   }
