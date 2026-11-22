@@ -39,5 +39,6 @@
   },
   "bin": {
     "tacet": "bin/tacet.mjs"
-  }
+  },
+  "license": "MIT"
 }
