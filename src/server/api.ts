@@ -118,6 +118,19 @@ async function route(gateway: Gateway, req: IncomingMessage, res: ServerResponse
     case "POST /shutdown":
       return ok({ stopping: gateway.requestShutdown() });
 
+    case "GET /themes":
+      return ok(gateway.listThemes());
+    case "GET /appearance":
+      return ok(gateway.getAppearance());
+    case "PUT /appearance": {
+      const body = await readJson(req);
+      try {
+        return ok(gateway.setAppearance(body as never));
+      } catch (error) {
+        throw new HttpError(400, error instanceof Error ? error.message : String(error));
+      }
+    }
+
     case "GET /events": {
       const after = Number(req.headers["last-event-id"] ?? url.searchParams.get("after") ?? 0) || 0;
       res.writeHead(200, {
@@ -130,9 +143,14 @@ async function route(gateway: Gateway, req: IncomingMessage, res: ServerResponse
       const unsubscribe = await gateway.subscribe((event) => {
         res.write(`id: ${event.seq}\ndata: ${JSON.stringify(event)}\n\n`);
       }, after);
+      // A named event with no id: appearance is a setting, so it is not replayed after a reconnect.
+      const sendAppearance = (state: unknown) => res.write(`event: appearance\ndata: ${JSON.stringify(state)}\n\n`);
+      sendAppearance(gateway.getAppearance());
+      const unwatch = gateway.onAppearance((state) => sendAppearance(state));
       const heartbeat = setInterval(() => res.write(": ping\n\n"), 25_000);
       req.on("close", () => {
         clearInterval(heartbeat);
+        unwatch();
         unsubscribe();
       });
       return;

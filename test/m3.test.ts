@@ -174,7 +174,8 @@ test("the event stream replays from any sequence number, so a late client sees t
     void reader.cancel();
     return text
       .split("\n\n")
-      .flatMap((block) => (block.includes("data: ") ? [JSON.parse(block.slice(block.indexOf("data: ") + 6)) as GatewayEvent] : []));
+      // Named events (appearance) are not history; an EventSource's default handler never sees them either.
+      .flatMap((block) => (block.includes("data: ") && !block.startsWith("event: ") ? [JSON.parse(block.slice(block.indexOf("data: ") + 6)) as GatewayEvent] : []));
   };
   const all = await read(0);
   assert.ok(all.length > 5);

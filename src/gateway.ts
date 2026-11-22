@@ -1,6 +1,7 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { AgentAdapter, AgentAnswer, AgentCommand, AgentQuestion, AgentSession, McpServerSpec, StartSessionOptions } from "./adapters/adapter.js";
 import { detectAvailable } from "./agents/detect.js";
@@ -51,6 +52,8 @@ import { createApi } from "./server/api.js";
 import { startToolServer, type ToolServer } from "./server/http.js";
 import { describeTickets, detectTickets } from "./tickets.js";
 import { workflowOf } from "./core/commands.js";
+import type { Appearance, AppearanceState } from "./theme/appearance.js";
+import { ThemeStore, type ThemeEntry } from "./theme/store.js";
 
 /** Older runs of a schedule are deleted when a new one is made. */
 const MAX_RUNS_PER_SCHEDULE = 30;
@@ -107,6 +110,8 @@ export interface ReviewPolicy {
 }
 
 export interface GatewayOptions {
+  /** Themes and the human's appearance choices. Left out: the built-in themes only, kept in memory. */
+  themes?: ThemeStore;
   auth: AuthProvider;
   storage: StorageProvider;
   runner: RunnerProvider;
@@ -435,7 +440,17 @@ export class Gateway {
     notices: [] as string[],
   };
 
+  private readonly themes: ThemeStore;
+  /** Appearance is a setting, not history: it is pushed to listeners but never stored or replayed. */
+  private readonly appearanceListeners = new Set<(state: AppearanceState, note?: string) => void>();
+  private readonly unwatchThemes: () => void;
+
   constructor(private readonly options: GatewayOptions) {
+    // The default must not touch the real ~/.tacet, so it looks in a folder that is never created.
+    this.themes = options.themes ?? new ThemeStore({ watch: false, userDir: join(tmpdir(), "tacet-no-user-themes") });
+    this.unwatchThemes = this.themes.onChange((state, note) => {
+      for (const listener of [...this.appearanceListeners]) listener(state, note);
+    });
     this.trustMode = options.trustMode ?? "standard";
     this.models = { conductor: options.conductorModel };
     this.alwaysHuman = new Set(options.alwaysHuman ?? DEFAULT_ALWAYS_HUMAN);
@@ -561,7 +576,43 @@ export class Gateway {
       turnsToday: this.turnsToday(),
       profiles: this.options.profiles.map((p) => ({ name: p.name, agent: p.agent, tags: p.tags ?? [], available: this.available.includes(p.name) })),
       rules: this.rules.list(),
+      appearance: this.themes.state(),
     };
+  }
+
+  // ---- themes and appearance ----------------------------------------------
+
+  listThemes(): ThemeEntry[] {
+    return this.themes.list();
+  }
+
+  getAppearance(): AppearanceState {
+    return this.themes.state();
+  }
+
+  /** Throws, naming the field, on a value parseAppearance would have quietly replaced with a default. */
+  setAppearance(change: Partial<Appearance>): AppearanceState {
+    const fail = (field: string, rule: string): never => {
+      throw new Error(`"${field}" ${rule}`);
+    };
+    const oneOf = (field: string, value: unknown, allowed: string[]) => {
+      if (typeof value !== "string" || !allowed.includes(value)) fail(field, `must be one of: ${allowed.join(", ")}`);
+    };
+    const known = new Set(["theme", "mode", "motion", "scene", "idleMinutes", "paintBackground", "accent"]);
+    for (const key of Object.keys(change)) if (!known.has(key)) fail(key, "is not an appearance setting");
+    if (change.theme !== undefined && !this.themes.list().some((t) => t.id === change.theme && t.file)) fail("theme", `must be the id of a theme that loaded (${this.themes.list().filter((t) => t.file).map((t) => t.id).join(", ")})`);
+    if (change.mode !== undefined) oneOf("mode", change.mode, ["auto", "dark", "light"]);
+    if (change.motion !== undefined) oneOf("motion", change.motion, ["off", "calm", "full"]);
+    if (change.scene !== undefined) oneOf("scene", change.scene, ["off", "small", "tall"]);
+    if (change.idleMinutes !== undefined && !(typeof change.idleMinutes === "number" && Number.isInteger(change.idleMinutes) && change.idleMinutes >= 0)) fail("idleMinutes", "must be a whole number, 0 or more");
+    if (change.paintBackground !== undefined && typeof change.paintBackground !== "boolean") fail("paintBackground", "must be true or false");
+    if (change.accent !== undefined && change.accent !== null && !(typeof change.accent === "string" && /^#[0-9a-fA-F]{6}$/.test(change.accent))) fail("accent", 'must be null or a colour like "#7aa2f7"');
+    return this.themes.setAppearance(change);
+  }
+
+  onAppearance(listener: (state: AppearanceState, note?: string) => void): () => void {
+    this.appearanceListeners.add(listener);
+    return () => void this.appearanceListeners.delete(listener);
   }
 
   /** Stops the conductor's current turn. Queued messages are kept. */
@@ -1350,6 +1401,9 @@ export class Gateway {
     await this.conductor.session?.close().catch(() => {});
     this.conductor.session = undefined;
     await this.mcp.close();
+    this.unwatchThemes();
+    this.appearanceListeners.clear();
+    this.themes.close();
     await this.toolServer?.close();
     this.toolServer = undefined;
     await Promise.allSettled([...this.reading]);
