@@ -183,6 +183,7 @@ function WorkerList({ workers, selected, onSelect }: { workers: WorkerInfo[]; se
 function Conversation({ state, workers, onOpenWorker }: { state: State; workers: WorkerInfo[]; onOpenWorker: (workerId: string) => void }) {
   const [text, setText] = useState("");
   const [confirming, setConfirming] = useState(false);
+  const [showEarlier, setShowEarlier] = useState(false);
   const { error, run } = useAction();
   const end = useRef<HTMLDivElement>(null);
   const field = useRef<HTMLTextAreaElement>(null);
@@ -224,14 +225,18 @@ function Conversation({ state, workers, onOpenWorker }: { state: State; workers:
     element.style.height = "";
     element.style.height = `${Math.min(element.scrollHeight, 180)}px`;
   };
-  const empty = state.lines.length === 0 && !state.streaming.trim() && state.cards.length === 0;
   const thinking = state.conductor === "thinking" || state.conductor === "starting";
-  // Everything before the latest divider is from a conversation the conductor no longer remembers.
+  // Everything up to the latest divider is from a conversation the conductor no longer remembers.
+  // It is hidden, so a new conversation looks new, and one click brings it back.
   const divider = state.lines.findLastIndex((line) => line.who === "divider");
+  const earlierCount = state.lines.slice(0, divider + 1).filter((line) => line.who === "you" || line.who === "conductor").length;
+  const hidden = showEarlier ? 0 : divider + 1;
+  const empty = state.lines.length - hidden === 0 && !state.streaming.trim() && state.cards.length === 0;
   const current = state.lines.slice(divider + 1).some((line) => line.who === "you" || line.who === "conductor");
   const canClear = current || thinking || Boolean(state.streaming.trim());
   const clear = () => {
     setConfirming(false);
+    setShowEarlier(false);
     run(api("POST", "/chat/clear"));
   };
 
@@ -258,6 +263,11 @@ function Conversation({ state, workers, onOpenWorker }: { state: State; workers:
       </div>
       <div className="scroll">
         <div className="column">
+          {earlierCount > 0 && (
+            <button type="button" className="earlier-toggle" aria-expanded={showEarlier} onClick={() => setShowEarlier((shown) => !shown)}>
+              {showEarlier ? "Hide earlier conversation" : `Show earlier conversation · ${earlierCount} message${earlierCount === 1 ? "" : "s"}`}
+            </button>
+          )}
           {empty ? (
             <div className="welcome">
               <Tile tone="accent">
@@ -283,7 +293,7 @@ function Conversation({ state, workers, onOpenWorker }: { state: State; workers:
           ) : (
             <ol className="thread">
               {state.lines.map((line, index) =>
-                line.who === "block" ? (
+                index < hidden ? null : line.who === "block" ? (
                   <Block key={line.seq} block={line.block} workers={workers} onOpen={onOpenWorker} />
                 ) : line.who === "divider" ? (
                   <li key={line.seq} className="divider">

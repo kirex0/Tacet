@@ -72,7 +72,8 @@ export function App({ gateway, title, initialMessages = [], openUrl }: AppProps)
           break;
         case "chat.cleared":
           setStreaming("");
-          add({ who: "info", text: "── new conversation · the conductor does not remember anything above ──" });
+          // A new conversation starts on an empty pane. The earlier one is still in the web GUI.
+          setEntries([{ who: "info", text: "new conversation · the earlier one is kept in the web GUI (/ui)" }]);
           break;
         case "conductor.state":
           setConductor(event.state);
