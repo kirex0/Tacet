@@ -35,6 +35,7 @@ import { defaultBlocklist, evaluatePermission, type TrustMode } from "./policy/t
 import type { AuthProvider, Principal } from "./providers/auth.js";
 import type { RunnerProvider } from "./providers/runner.js";
 import type { StorageProvider } from "./providers/storage.js";
+import { sendNotice, type NotifyOptions } from "./notify.js";
 import { parseScope, RuleStore } from "./rules/store.js";
 import { describeSchedule, isDue, parseSchedule, ScheduleStore, type Schedule } from "./schedules.js";
 import { createApi } from "./server/api.js";
@@ -110,6 +111,8 @@ export interface GatewayOptions {
   stopSummaryTimeoutMs?: number;
   blocklist?: RegExp[];
   rulesFile?: string;
+  /** Tells the human, somewhere they will see it, that a card has been waiting. Nothing is sent without it. */
+  notify?: NotifyOptions;
   schedulesFile?: string;
   /** How often schedules are checked. Default 30 seconds. */
   scheduleTickMs?: number;
@@ -423,6 +426,7 @@ export class Gateway {
       review: this.options.review?.mode ?? "optional",
       pullRequests: this.listPullRequests(),
       schedules: this.listSchedules(),
+      notify: this.options.notify && (this.options.notify.url ?? process.env.TACET_NOTIFY_URL) ? { afterSeconds: this.options.notify.afterSeconds ?? 60, includeBody: Boolean(this.options.notify.includeBody) } : null,
       watch: {
         repeatLimit: this.options.watch?.repeatLimit ?? 6,
         silentMinutes: this.options.watch?.silentMinutes ?? 15,
@@ -675,6 +679,7 @@ export class Gateway {
     this.cardActions.set(card.id, action);
     void this.options.storage.put("cards", card.id, { card, action });
     this.emit({ type: "card.raised", card: { ...card } });
+    this.notifyLater(card);
     return card;
   }
 
@@ -684,6 +689,22 @@ export class Gateway {
     await this.options.storage.put("cards", card.id, { card });
     this.emit({ type: "card.resolved", card: { ...card } });
     if (action) await this.applyCard(card, action, answer);
+  }
+
+  /** If the card is still waiting after a while, the human is probably not looking: tell them where they are. */
+  private notifyLater(card: Card): void {
+    const notify = this.options.notify;
+    if (!notify || !(notify.url ?? process.env.TACET_NOTIFY_URL)) return;
+    setTimeout(
+      () => {
+        if (this.closing || this.cards.get(card.id)?.status !== "open") return;
+        const project = this.options.projectRoot.split(/[\\/]/).filter(Boolean).pop() ?? "project";
+        void sendNotice(notify, { title: card.title, body: notify.includeBody ? card.body.slice(0, 600) : undefined, kind: card.kind, project }).then((result) => {
+          if (!this.closing) this.emit({ type: "notify.sent", cardId: card.id, ...result });
+        });
+      },
+      (notify.afterSeconds ?? 60) * 1000,
+    ).unref();
   }
 
   /** Closes cards nobody can act on any more, e.g. when their worker has gone. */

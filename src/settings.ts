@@ -4,6 +4,7 @@ import { AcpAdapter } from "./adapters/acp.js";
 import { detectChecks, type Check } from "./checks.js";
 import { defaultProfiles } from "./config.js";
 import type { AgentProfile } from "./core/types.js";
+import type { NotifyOptions } from "./notify.js";
 import { Gateway, type Budget, type PullRequestOptions, type ReviewPolicy, type Watch } from "./gateway.js";
 import type { TrustMode } from "./policy/trust.js";
 import { LocalTokenAuth } from "./providers/auth.js";
@@ -48,6 +49,11 @@ export interface ProjectConfig {
    * pollSeconds: how often an open pull request is read (default 60).
    */
   pullRequests?: PullRequestOptions;
+  /**
+   * Post a message to a webhook when a card has gone unanswered: Slack, Discord, ntfy or plain JSON.
+   * The address can be given in the TACET_NOTIFY_URL environment variable instead of here.
+   */
+  notify?: NotifyOptions;
   /** Extra agent profiles, or replacements for built-in ones of the same name. */
   profiles?: AgentProfile[];
 }
@@ -152,6 +158,8 @@ export function createGateway(flags: Flags): { gateway: Gateway; settings: Resol
     watch: config.watch,
     review: config.review,
     pr: config.pullRequests,
+    // An address in the environment is enough to turn notifications on.
+    notify: config.notify ?? (process.env.TACET_NOTIFY_URL ? {} : undefined),
   });
   return { gateway, settings, token: auth.token };
 }

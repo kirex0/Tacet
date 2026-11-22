@@ -14,6 +14,7 @@ export interface Settings {
   watch: { repeatLimit: number; silentMinutes: number; maxTurnMinutes: number };
   review: "optional" | "required" | "off";
   schedules: Array<{ name: string; prompt: string; when: string; lastRun?: string }>;
+  notify: { afterSeconds: number; includeBody: boolean } | null;
   turnsToday: number;
   profiles: Array<{ name: string; agent: string; tags: string[]; available: boolean }>;
   rules: Rule[];
@@ -84,6 +85,8 @@ export function reduce(state: State, action: Action): State {
     case "worker.turn_started":
     case "worker.turn_ended":
       return { ...next, workers: put(event.worker) };
+    case "notify.sent":
+      return event.sent ? next : { ...next, lines: info(`A notification could not be sent: ${event.error}`) };
     case "schedule.ran":
       return { ...next, lines: info(`Schedule "${event.name}" is due; the conductor has been sent it`) };
     case "schedule.changed":
