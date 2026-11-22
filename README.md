@@ -180,6 +180,22 @@ Checks are listed in `.tacet/config.json`. If you list none, Tacet uses the `typ
 
 Check runs are done one at a time across workers, since test suites often share ports and caches.
 
+### Independent review
+
+Checks show that work runs. A review asks whether it is right. The conductor can have a second agent review a worker's finished changes before they are merged.
+
+- The reviewer starts with none of the first worker's conversation. It is told what the work was meant to do, reads the changes cold, and looks for what is wrong.
+- Its report begins with a verdict, `approve` or `request changes`, followed by findings with file and line.
+- On `request changes` the conductor sends the findings back to the original worker and has the result reviewed again.
+- A review is of the changes as they were. If the worker changes them afterwards, the review no longer counts.
+- A reviewer does not change files, and it closes itself once its verdict is in.
+
+```json
+{ "review": { "mode": "required", "agent": "codex" } }
+```
+
+`mode` is `optional` (the default: the conductor decides when work needs a review), `required` (nothing is merged without an approving review) or `off`. `agent` names the profile that reviews; without it the reviewer is the same agent as the worker. A routing rule for `phase:review` also works, for example "reviews go to Codex".
+
 ### Stuck workers
 
 Tacet watches every running worker, so one that is going nowhere does not burn turns unnoticed.

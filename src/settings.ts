@@ -4,7 +4,7 @@ import { AcpAdapter } from "./adapters/acp.js";
 import { detectChecks, type Check } from "./checks.js";
 import { defaultProfiles } from "./config.js";
 import type { AgentProfile } from "./core/types.js";
-import { Gateway, type Budget, type Watch } from "./gateway.js";
+import { Gateway, type Budget, type ReviewPolicy, type Watch } from "./gateway.js";
 import type { TrustMode } from "./policy/trust.js";
 import { LocalTokenAuth } from "./providers/auth.js";
 import { LocalProcessRunner } from "./providers/runner.js";
@@ -36,6 +36,12 @@ export interface ProjectConfig {
    * A limit of 0 turns that test off.
    */
   watch?: Watch;
+  /**
+   * Independent review of finished work. mode "optional" (default): the conductor asks for one when it judges
+   * the work needs it. "required": nothing is merged without an approving review. "off": no reviews.
+   * agent: the profile that reviews. Default: the same agent as the worker under review.
+   */
+  review?: ReviewPolicy;
   /** Extra agent profiles, or replacements for built-in ones of the same name. */
   profiles?: AgentProfile[];
 }
@@ -134,6 +140,7 @@ export function createGateway(flags: Flags): { gateway: Gateway; settings: Resol
     checkTimeoutMs: config.checkTimeoutSeconds ? config.checkTimeoutSeconds * 1000 : undefined,
     maxFixRounds: config.maxFixRounds,
     watch: config.watch,
+    review: config.review,
   });
   return { gateway, settings };
 }

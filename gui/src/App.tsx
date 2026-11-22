@@ -2,6 +2,8 @@ import { useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEven
 import type { Rule, WorkerInfo } from "../../src/core/types.ts";
 import { Block } from "./blocks.tsx";
 import { clock, DecisionCard, Icon, PHASE_LABEL, PHASE_TONE, phaseOf, Prose, RestMark, StatusDot, Tile, useAction, type IconName, type Phase } from "./parts.tsx";
+
+const REVIEW_LABEL = { running: "in progress", approved: "approved", changes_requested: "changes requested", unclear: "no clear verdict" } as const;
 import { api, useGateway, type Settings, type State } from "./store.ts";
 import { ACCENTS, applyAccent, applyTheme, storedAccent, storedTheme, type Theme } from "./theme.ts";
 
@@ -490,6 +492,28 @@ function Inspector({ worker, tools, onClose }: { worker: WorkerInfo; tools: Stat
           </section>
         )}
 
+        {worker.reviewOf && (
+          <section>
+            <h3 className="label">Reviewer</h3>
+            <div className="card">
+              <Prose text={`This worker is reviewing the changes of worker ${worker.reviewOf}. It does not change files.`} />
+            </div>
+          </section>
+        )}
+
+        {worker.review && (
+          <section>
+            <h3 className="label">
+              Review · {REVIEW_LABEL[worker.review.status]} · by {worker.review.agent} worker {worker.review.by}
+            </h3>
+            {worker.review.summary && (
+              <div className="card">
+                <Prose text={worker.review.summary} />
+              </div>
+            )}
+          </section>
+        )}
+
         {worker.verification && worker.verification.status !== "none" && (
           <section>
             <h3 className="label">Checks · run by Tacet on this branch</h3>
@@ -748,6 +772,14 @@ function SettingsView({ settings, theme, onTheme }: { settings: Settings; theme:
     ["Trust", settings.trustMode],
     ["Always ask me about", settings.alwaysHuman.map((c) => c.replace(/_/g, " ")).join(", ")],
     ["Worker limit", `${settings.maxWorkers} at once`],
+    [
+      "Review before merge",
+      settings.review === "required"
+        ? "Required: nothing is merged without an approving review"
+        : settings.review === "off"
+          ? "Off"
+          : "When the conductor judges the work needs it",
+    ],
     [
       "Stuck workers",
       [
