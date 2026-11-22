@@ -333,3 +333,64 @@ test("runs joins neighbours of one colour", () => {
   const cells: Cell[] = [{ ch: "a", color: "red" }, { ch: "b", color: "red" }, { ch: "c", color: "blue" }, { ch: " " }];
   assert.deepEqual(runs(cells), [{ text: "ab", color: "red" }, { text: "c", color: "blue" }, { text: " " }]);
 });
+
+test("a scattered layer never lands on a single-copy layer", () => {
+  const overlap = (scene: ResolvedScene, scatterIndex: number, onceIndex: number, columns: number, rows: number, seed: number, at: string) => {
+    const { layers } = scene;
+    const once = layers[onceIndex]!.sprite;
+    const fire = { w: Math.max(...once.frames[0]!.map((l) => [...l].length)), h: once.frames[0]!.length };
+    const x0 = layers[onceIndex]!.align === "right" ? columns - fire.w - 2 : layers[onceIndex]!.align === "center" ? Math.floor((columns - fire.w) / 2) : 2;
+    const colour = layers[scatterIndex]!.sprite.colors[0]!.find((c) => c !== undefined);
+    const s = createScene(scene, { columns, rows }, seed);
+    run(s, at === "later" ? 1000 : 0);
+    const grid = s.draw();
+    for (let y = rows - fire.h; y < rows; y++) for (let x = x0; x < x0 + fire.w; x++) assert.notEqual(grid[y]![x]!.color, colour, `${columns}x${rows} seed ${seed}: scatter at ${x},${y}`);
+  };
+  const camp = sceneOf("campfire");
+  // Pines are green (success); nothing else in the fire's box uses that colour.
+  const pine = camp.layers[0]!.sprite.colors[0]![3];
+  assert.ok(pine);
+  for (const columns of [60, 78, 100, 140]) for (let seed = 1; seed <= 10; seed++) overlap(camp, 0, 1, columns, 8, seed, "now");
+  const sea = sceneOf("aquarium");
+  for (let seed = 1; seed <= 10; seed++) overlap(sea, 0, 1, 80, 8, seed, "later");
+});
+
+test("walkers never overlap and every label avoids other sprites and labels", () => {
+  const city = sceneOf("rainy-city");
+  const s = createScene(city, { columns: 80, rows: 4 }, 3);
+  const workers = [1, 2, 3, 4].map((i) => w(`w${i}`, "running", `T-${i}`));
+  each(s, 30_000, workers, (g) => {
+    const text = lines(g)[3]!;
+    const boxes: Array<[number, number]> = [];
+    for (const art of new Set(arts(city))) for (let at = text.indexOf(art); at >= 0; at = text.indexOf(art, at + 1)) boxes.push([at, at + art.length]);
+    boxes.sort((a, b) => a[0] - b[0]);
+    for (let i = 1; i < boxes.length; i++) assert.ok(boxes[i - 1]![1] <= boxes[i]![0], `overlap in ${text}`);
+  });
+
+  // The same scene without labels, and with only the actors left, shows which cells are sprites and which are labels.
+  for (const id of IDS.filter((i) => sceneOf(i).actors)) {
+    const base = sceneOf(id);
+    const actorsOnly = (label: boolean): ResolvedScene => ({ ...base, layers: [], visitors: [], effects: base.effects.filter((e) => e.type === "waves"), actors: { ...base.actors!, label } });
+    const six = Array.from({ length: 6 }, (_, i) => w(`k${i}`, "running", `T-${i}`));
+    const [withLabels, without] = [true, false].map((label) => createScene(actorsOnly(label), { columns: 40, rows: 6 }, 5));
+    for (let t = STEP; t <= 20_000; t += STEP) {
+      withLabels!.tick(STEP, six);
+      without!.tick(STEP, six);
+      const [a, b] = [withLabels!.draw(), without!.draw()];
+      let changed = 0;
+      a.forEach((row, y) => row.forEach((c, x) => c.ch !== b[y]![x]!.ch && (b[y]![x]!.ch === " " ? changed++ : assert.fail(`${id}: a label covers a sprite at ${x},${y}`))));
+      const whole = six.filter((k) => gridText(a).includes(k.taskId)).length;
+      assert.equal(changed, whole * 3, `${id}: labels overlap or are cut`);
+    }
+  }
+});
+
+test("actors and labels keep off the rows waves draw on", () => {
+  const scene = sceneOf("aquarium");
+  const pattern = new Set("~^~~^~~~^~~");
+  for (const rows of [8, 4]) {
+    const s = createScene(scene, { columns: 80, rows }, 3);
+    const five = Array.from({ length: 5 }, (_, i) => w(`s${i}`, "running", `T-${i}`));
+    each(s, 30_000, five, (g) => assert.ok([...lines(g)[0]!].every((ch) => pattern.has(ch)), `row 0 at ${rows} rows: ${lines(g)[0]}`));
+  }
+});
