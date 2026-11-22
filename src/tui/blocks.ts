@@ -40,8 +40,11 @@ function tableWidths(rows: string[][], room: number): number[] {
   return widths;
 }
 
-/** A block as plain lines for the chat pane, none longer than `width`. Worker rows come from current worker state. */
-export function blockLines(block: ChatBlock, workers: Iterable<WorkerInfo>, width: number): string[] {
+export type PlanGlyphs = Record<"planDone" | "planDoing" | "planTodo", string>;
+const PLAIN_PLAN: PlanGlyphs = { planDone: "[x]", planDoing: "[~]", planTodo: "[ ]" };
+
+/** A block as plain lines for the chat pane, none longer than `width`. Worker rows come from current worker state. Plan items use the theme's glyphs when given. */
+export function blockLines(block: ChatBlock, workers: Iterable<WorkerInfo>, width: number, glyphs: PlanGlyphs = PLAIN_PLAN): string[] {
   switch (block.type) {
     case "workers": {
       const rows = [...workers].filter((worker) => worker.taskId === block.task);
@@ -63,7 +66,7 @@ export function blockLines(block: ChatBlock, workers: Iterable<WorkerInfo>, widt
     case "plan":
       return [
         ...wrap(block.title, width),
-        ...block.items.flatMap((item) => hang(`  ${item.status === "done" ? "[x]" : item.status === "doing" ? "[~]" : "[ ]"} `, item.text, width)),
+        ...block.items.flatMap((item) => hang(`  ${item.status === "done" ? glyphs.planDone : item.status === "doing" ? glyphs.planDoing : glyphs.planTodo} `, item.text, width)),
       ];
     case "link": {
       const about = [block.source, block.state].filter(Boolean).join(" · ");

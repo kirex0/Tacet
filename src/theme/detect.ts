@@ -49,7 +49,8 @@ function fromColorFgBg(value: string | undefined): "dark" | "light" | undefined 
 export function queryBackground(input: NodeJS.ReadStream, output: NodeJS.WriteStream, env: NodeJS.ProcessEnv, timeoutMs = 200): Promise<"dark" | "light" | undefined> {
   if (!input.isTTY || !output.isTTY || typeof input.setRawMode !== "function") return Promise.resolve(undefined);
   return new Promise((resolve) => {
-    const wasPaused = input.isPaused();
+    // A fresh stdin is neither flowing nor paused (readableFlowing is null), so only an explicit true counts.
+    const wasFlowing = input.readableFlowing === true;
     const wasRaw = Boolean(input.isRaw);
     let buffer = "";
     let timer: NodeJS.Timeout | undefined;
@@ -58,11 +59,13 @@ export function queryBackground(input: NodeJS.ReadStream, output: NodeJS.WriteSt
       input.removeListener("data", onData);
       input.setRawMode(wasRaw);
       // Reading stdin started flowing it; the terminal UI starts its own reader next.
-      if (wasPaused) input.pause();
+      if (!wasFlowing) input.pause();
       resolve(answer);
     };
     const onData = (chunk: Buffer | string): void => {
       buffer += chunk.toString();
+      // A reply can arrive in pieces; it is read only once its terminator is in.
+      if (!/\x07|\x1b\\/.test(buffer)) return;
       const answer = parseReply(buffer);
       if (answer) finish(answer);
     };

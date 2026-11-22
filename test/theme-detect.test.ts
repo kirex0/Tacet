@@ -103,3 +103,21 @@ test("a late reply is recognised", () => {
   assert.equal(isTerminalReply("rgb is a colour"), false);
   assert.equal(isTerminalReply("hello"), false);
 });
+
+test("a fresh stdin that was never resumed is not left flowing", async () => {
+  const { input, output } = fakeTty();
+  assert.equal(input.readableFlowing, null);
+  await queryBackground(input as unknown as NodeJS.ReadStream, output, {}, 20);
+  assert.notEqual(input.readableFlowing, true);
+});
+
+test("a reply split across chunks waits for its terminator", async () => {
+  const { input, output } = fakeTty();
+  let settled = false;
+  const answer = queryBackground(input as unknown as NodeJS.ReadStream, output, {}, 500).then((a) => ((settled = true), a));
+  input.write("\x1b]11;rgb:ffff/ffff/f");
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(settled, false);
+  input.write("fff\x07");
+  assert.equal(await answer, "light");
+});
