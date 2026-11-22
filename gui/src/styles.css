@@ -700,6 +700,21 @@ nav {
 .msg.earlier .bubble {
   color: var(--text-2);
 }
+.earlier-toggle {
+  display: block;
+  margin: 0 auto 22px;
+  background: transparent;
+  color: var(--text-3);
+  border: 1px dashed var(--border-strong);
+  border-radius: 999px;
+  font-size: 13px;
+  font-weight: 450;
+  padding: 6px 14px;
+}
+.earlier-toggle:hover:not(:disabled) {
+  background: var(--hover);
+  color: var(--text);
+}
 .divider {
   margin: 8px 0;
   text-align: center;
