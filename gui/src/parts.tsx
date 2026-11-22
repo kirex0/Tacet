@@ -180,6 +180,8 @@ const KIND: Record<Card["kind"], { label: string; icon: IconName }> = {
   stuck: { label: "A worker may be stuck", icon: "bell" },
   pull_request: { label: "Publish", icon: "shield" },
   schedule: { label: "Schedule", icon: "bell" },
+  mcp_server: { label: "MCP server", icon: "shield" },
+  mcp_call: { label: "Tool call", icon: "shield" },
 };
 
 /** Something only the human can decide. The one element allowed to stand out. */

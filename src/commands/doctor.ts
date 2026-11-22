@@ -5,6 +5,7 @@ import { AcpAdapter } from "../adapters/acp.js";
 import { hasClaudeLogin } from "../agents/detect.js";
 import type { AgentProfile } from "../core/types.js";
 import { LocalProcessRunner } from "../providers/runner.js";
+import { checkMcpServers, type McpCommandOptions } from "./mcp.js";
 
 export interface AgentCheck {
   profile: string;
@@ -86,7 +87,7 @@ const LABEL: Record<AgentCheck["status"], string> = {
 };
 
 /** Prints the report and returns the process exit code: 0 when the agents this project uses are ready. */
-export async function doctor(profiles: AgentProfile[], needed: string[]): Promise<number> {
+export async function doctor(profiles: AgentProfile[], needed: string[], mcp?: Pick<McpCommandOptions, "projectRoot" | "project" | "userFile" | "approvalsFile">): Promise<number> {
   console.log("Checking agents (no prompts are sent)...\n");
   const checks = await checkAgents(profiles);
   const width = Math.max(...checks.map((c) => c.profile.length), 7);
@@ -94,6 +95,14 @@ export async function doctor(profiles: AgentProfile[], needed: string[]): Promis
     const extras = check.status === "ok" ? `  resume: ${check.canResume ? "yes" : "no"}, models: ${check.models || "no choice offered"}` : "";
     console.log(`${check.profile.padEnd(width)}  ${LABEL[check.status].padEnd(13)}  ${check.detail}${extras}`);
   }
+  // A broken MCP server fails the run too: an agent that is given it would find it missing.
+  const mcpChecks = mcp ? await checkMcpServers(mcp) : [];
+  if (mcpChecks.length > 0) {
+    console.log("\nChecking MCP servers...\n");
+    const nameWidth = Math.max(...mcpChecks.map((c) => c.name.length));
+    for (const check of mcpChecks) console.log(`${check.name.padEnd(nameWidth)}  ${check.ok ? "OK   " : "error"}  ${check.detail}`);
+  }
+  const mcpBroken = mcpChecks.filter((c) => !c.ok).length;
   const missing = [...new Set(needed)].filter((name) => checks.find((c) => c.profile === name)?.status !== "ok");
   const ready = checks.filter((c) => c.status === "ok").map((c) => c.profile);
   console.log(`\n${ready.length} of ${checks.length} agents are ready${ready.length ? `: ${ready.join(", ")}` : ""}.`);
@@ -102,5 +111,9 @@ export async function doctor(profiles: AgentProfile[], needed: string[]): Promis
     return 1;
   }
   console.log("The agents this project uses are ready.");
+  if (mcpBroken > 0) {
+    console.log(`${mcpBroken} MCP server${mcpBroken === 1 ? " is" : "s are"} not working.`);
+    return 1;
+  }
   return 0;
 }

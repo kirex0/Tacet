@@ -7,7 +7,9 @@ import { detectAvailable } from "./agents/detect.js";
 import { MAX_BLOCKS_PER_TURN, parseBlock, type BlockBody, type BlockRequest } from "./conductor/blocks.js";
 import { runCheck, type Check } from "./checks.js";
 import { composeTurn, followUp, newConversationNote, repeatNudge, reviewBrief, STOP_PROMPT, WHERE_PROMPT, workerBrief, workflowBrief, type Inbound } from "./conductor/briefs.js";
+import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { guiDir, nodeScript } from "./config.js";
+import { McpHub, type McpTool, type McpTuning } from "./mcp/upstream.js";
 import type {
   AgentProfile,
   Card,
@@ -16,6 +18,7 @@ import type {
   ConductorState,
   GatewayEvent,
   GatewayEventBody,
+  McpServerInfo,
   ModelSettings,
   PermissionDecision,
   PermissionRequest,
@@ -34,7 +37,8 @@ import { taskChanges, workerChanges } from "./git/changes.js";
 import { commitAll, mergeIntoIntegration } from "./git/merge.js";
 import { prepareWorkspace, removeIfUntouched, slug } from "./git/worktree.js";
 import { GhPullRequests, type PullRequestComment, type PullRequestProvider, type PullRequestStatus } from "./providers/pullrequests.js";
-import { defaultBlocklist, evaluatePermission, type TrustMode } from "./policy/trust.js";
+import { defaultBlocklist, evaluatePermission, forwardedToolTitle, type TrustMode } from "./policy/trust.js";
+import { decide as decideMcpRule, isReadOnly as isReadOnlyMcpTool } from "./mcp/rules.js";
 import type { AuthProvider, Principal } from "./providers/auth.js";
 import type { RunnerProvider } from "./providers/runner.js";
 import type { StorageProvider } from "./providers/storage.js";
@@ -148,6 +152,16 @@ export interface GatewayOptions {
   /** Where pull requests are opened. Default: GitHub through the gh command. */
   pullRequests?: PullRequestProvider;
   pr?: PullRequestOptions;
+  /** The `mcp` object of the project's config, as written. Checked entry by entry; a bad one is listed as unavailable. */
+  mcp?: unknown;
+  /** The human's own MCP servers. Read only when given; `createGateway` passes ~/.tacet/mcp.json. */
+  userMcpFile?: string;
+  /** Which project servers the human allowed. Used only when given; `createGateway` passes ~/.tacet/approved-mcp.json. */
+  mcpApprovalsFile?: string;
+  /** How long `/internal/tools` waits for a server that is still starting. Default 20 seconds. */
+  mcpReadyWaitMs?: number;
+  /** Restart delays, queue limit and start timeout of MCP servers. For tests. */
+  mcpTuning?: Partial<McpTuning>;
 }
 
 export interface StartWorkerRequest {
@@ -168,7 +182,24 @@ export interface StartWorkerRequest {
   model?: string;
   /** Set when the conductor starts this during a scheduled run's turn. */
   scheduleRun?: string;
+  /** MCP servers the conductor asks for, by name. `attach` rules add to them. */
+  mcp?: string[];
 }
+
+/** The servers a worker gets, and what the brief says about them. */
+interface McpResolution {
+  names: string[];
+  servers: Array<{ name: string; description: string }>;
+  /** Servers that would have been attached but cannot be used now, with why. */
+  left: Array<{ name: string; reason: string }>;
+}
+
+/** What may be done with one MCP tool call. The permission rules extend this. */
+export type McpDecision =
+  | { decision: "allow" }
+  | { decision: "deny"; reason: string }
+  /** A card was raised, or is already open; the agent is told to end its turn and the result comes later. */
+  | { decision: "pending"; message: string };
 
 type Caller = { role: "conductor" } | { role: "worker"; workerId: string };
 type CardAnswer = { optionId?: string; text?: string };
@@ -184,10 +215,14 @@ type CardAction =
   /** A workflow worker ended its turn without reporting: the human's reply is its next turn. */
   | { type: "workflow_input"; workerId: string }
   | { type: "schedule_add"; schedule: Omit<Schedule, "createdAt"> }
+  /** The human decides whether a server declared in the project may run. */
+  | { type: "mcp_server"; server: string }
   /** The conductor wants to publish a task's branch as a pull request. */
   | { type: "pr_open"; task: string; title: string; body: string; base?: string }
   /** A worker looks stuck: keep waiting, interrupt it, or stop it. */
   | { type: "stuck"; workerId: string }
+  /** A worker's MCP tool call waits for the human. Holds the full arguments so the call can be made after a restart. */
+  | { type: "mcp_call"; workerId: string; server: string; tool: string; args: Record<string, unknown> }
   /** Answered through a live callback; cannot outlive the agent process that is waiting. */
   | { type: "permission" };
 
@@ -232,6 +267,8 @@ interface LiveWorker {
   filesAt?: number;
   /** How many lessons it has proposed, so one worker cannot fill the human's screen with cards. */
   lessons?: number;
+  /** Lines for the front of its next message: what the gateway has to tell it that it cannot tell in any other way. */
+  notices?: string[];
   /** The reading of its changed files in flight, and whether another was asked for meanwhile. */
   noting?: Promise<void>;
   noteAgain?: boolean;
@@ -282,6 +319,12 @@ const optionalString = (value: unknown): string | undefined =>
   typeof value === "string" && value.trim() ? value.trim() : undefined;
 const stringList = (value: unknown): string[] =>
   Array.isArray(value) ? value.filter((v): v is string => typeof v === "string" && v.trim() !== "").map((v) => v.trim()) : [];
+/** `mcp` as the conductor passes it: a list of server names, or absent. */
+function mcpNames(value: unknown): string[] {
+  if (value === undefined || value === null) return [];
+  if (!Array.isArray(value) || !value.every((v) => typeof v === "string" && v.trim() !== "")) throw new Error('"mcp" must be a list of MCP server names, such as ["figma"]');
+  return value.map((v: string) => v.trim());
+}
 const isOpen = (info: WorkerInfo) => info.state !== "failed" && info.state !== "stopped";
 
 /** What a worker is told when the gateway's checks contradict its "done". */
@@ -352,6 +395,7 @@ export class Gateway {
   private readonly budgetExtra = { day: 0, task: new Map<string, number>() };
   private dayUsage = { date: today(), turns: 0 };
   private readonly rules: RuleStore;
+  private readonly mcp: McpHub;
   private readonly trustMode: TrustMode;
   private readonly alwaysHuman: Set<string>;
   private available: string[] = [];
@@ -381,6 +425,10 @@ export class Gateway {
     clearing: false,
     /** The human cleared the conversation and the new conductor has not been told yet. */
     fresh: false,
+    /** The MCP servers its session was opened with. */
+    mcp: [] as string[],
+    /** Lines for its next turn, as for a worker. */
+    notices: [] as string[],
   };
 
   constructor(private readonly options: GatewayOptions) {
@@ -389,6 +437,14 @@ export class Gateway {
     this.alwaysHuman = new Set(options.alwaysHuman ?? DEFAULT_ALWAYS_HUMAN);
     this.rules = new RuleStore(options.rulesFile ?? join(options.projectRoot, ".tacet", "rules.json"));
     this.schedules = new ScheduleStore(options.schedulesFile ?? join(options.projectRoot, ".tacet", "schedules.json"));
+    this.mcp = new McpHub({
+      projectRoot: options.projectRoot,
+      project: options.mcp,
+      userFile: options.userMcpFile,
+      approvalsFile: options.mcpApprovalsFile,
+      tuning: options.mcpTuning,
+      onStatus: (server, status, reason) => this.emit({ type: "mcp.status", server, status, ...(reason !== undefined ? { reason } : {}) }),
+    });
     if (options.conductorProfile) {
       this.profile(options.conductorProfile);
       this.conductor.state = "idle";
@@ -408,10 +464,21 @@ export class Gateway {
         if (!caller) throw new Error("unknown token");
         return this.handleTool(caller, tool, args);
       },
-      { port: this.options.port, routes: createApi(this, guiDir) },
+      {
+        port: this.options.port,
+        routes: createApi(this, guiDir),
+        tools: (token, server) => {
+          const caller = this.tokens.get(token);
+          if (!caller) throw new Error("unknown token");
+          return this.mcpToolList(caller, server);
+        },
+      },
     );
     await this.loadRuns();
+    // Read before workers are reopened: a resumed worker's servers are judged by what is declared now.
+    this.mcp.load();
     await this.recover();
+    this.startMcp();
     for (const pr of await this.options.storage.list<WatchedPr>("prs")) this.prs.set(pr.task, pr);
     this.watchPrs();
     await this.schedules.load();
@@ -479,6 +546,8 @@ export class Gateway {
       models: this.modelSettings(),
       pullRequests: this.listPullRequests(),
       schedules: this.listSchedules(),
+      mcp: this.listMcpServers(),
+      mcpProblems: this.mcp.fileProblems,
       notify: this.options.notify && (this.options.notify.url ?? process.env.TACET_NOTIFY_URL) ? { afterSeconds: this.options.notify.afterSeconds ?? 60, includeBody: Boolean(this.options.notify.includeBody) } : null,
       watch: {
         repeatLimit: this.options.watch?.repeatLimit ?? 6,
@@ -831,6 +900,13 @@ export class Gateway {
         this.emit({ type: "schedule.changed", schedules: this.listSchedules() });
         this.toConductor({ from: "system", run: card.scheduleRun, text: `The human accepted the schedule "${action.schedule.name}" (${describeSchedule(action.schedule)}).` });
         return;
+      case "mcp_server":
+        if (answer?.optionId === "allow") this.mcp.approve(action.server);
+        return;
+      case "mcp_call":
+        this.releaseMcpCard(card, action);
+        await this.answerMcpCard(card, action, answer);
+        return;
       case "pr_open":
         if (answer?.optionId === "open" || answer?.optionId === "draft") {
           await this.openPr(action, answer.optionId === "draft", card.scheduleRun);
@@ -990,6 +1066,8 @@ export class Gateway {
     const instructions = this.rules.matching(target, "instruction").map((r) => r.text);
     // The newest are kept when there are many: a brief is not the place for a whole wiki.
     const lessons = this.rules.matching(target, "lesson").map((r) => r.text).slice(-20);
+    // Like the model: a name that cannot be given fails here, before a worktree or a session exists.
+    const mcp = this.resolveMcp(tags, request.mcp ?? []);
 
     const id = randomUUID().slice(0, 8);
     const workspace = request.cwd
@@ -1011,12 +1089,13 @@ export class Gateway {
       tags,
       phase: request.phase,
       model,
+      ...(mcp.names.length > 0 ? { mcp: mcp.names } : {}),
       scheduleRun: request.scheduleRun,
       command,
       brief: request.reviewOf ? undefined : request.brief.slice(0, 3000),
       reviewOf: request.reviewOf,
     };
-    const extras = { rules: instructions, contract: this.ledger.get(request.taskId)?.contract, lessons };
+    const extras = { rules: instructions, contract: this.ledger.get(request.taskId)?.contract, lessons, mcp: mcp.servers, mcpLeft: mcp.left };
     const brief = request.rawBrief
       ? request.brief
       : command
@@ -1232,6 +1311,7 @@ export class Gateway {
     await this.saveConductor();
     await this.conductor.session?.close().catch(() => {});
     this.conductor.session = undefined;
+    await this.mcp.close();
     await this.toolServer?.close();
     this.toolServer = undefined;
     await Promise.allSettled([...this.reading]);
@@ -1625,6 +1705,8 @@ export class Gateway {
         record(refuse ? { outcome: "selected", optionId: refuse.optionId, reason: "a reviewer may not change files" } : { outcome: "cancelled", reason: "a reviewer may not change files" }),
       );
     }
+    const forwarded = this.forwardedAllow(worker.info.mcp ?? [], request);
+    if (forwarded) return Promise.resolve(record(forwarded));
     const verdict = evaluatePermission(this.trustMode, request, this.options.blocklist ?? defaultBlocklist);
     if (verdict !== "card") return Promise.resolve(record(verdict));
 
@@ -1651,6 +1733,19 @@ export class Gateway {
         ),
       );
     });
+  }
+
+  /**
+   * A request whose whole title is a forwarded tool of one of these servers is allowed here: the real
+   * decision is made when the call is forwarded. The blocklist is looked at first, so it still wins.
+   */
+  private forwardedAllow(servers: string[], request: PermissionRequest): PermissionDecision | undefined {
+    const title = request.title ?? "";
+    if ((this.options.blocklist ?? defaultBlocklist).some((pattern) => pattern.test(title))) return undefined;
+    const match = forwardedToolTitle(title, servers.map((name) => ({ name, tools: (this.mcp.tools(name) ?? []).map((t) => t.name) })));
+    const once = request.options.find((o) => o.kind === "allow_once");
+    if (!match || !once) return undefined;
+    return { outcome: "selected", optionId: once.optionId, reason: "the gateway decides forwarded MCP calls" };
   }
 
   // ---- ledger -------------------------------------------------------------
@@ -1685,6 +1780,7 @@ export class Gateway {
       const worker = this.worker(caller.workerId);
       if (tool === "ask") return this.askQuestion(worker, args);
       if (tool === "lesson") return this.proposeLesson(worker, args);
+      if (tool === "mcp.call") return this.mcpCall(caller, args);
       if (tool !== "report") throw new Error(`workers cannot call "${tool}"`);
       if (worker.info.stopping) {
         // This is its stop summary. It is delivered once, with what git shows it left behind.
@@ -1706,14 +1802,32 @@ export class Gateway {
           phase: optionalString(args.phase)?.toLowerCase(),
           command: optionalString(args.command),
           model: optionalString(args.model),
+          mcp: mcpNames(args.mcp),
           scheduleRun: this.currentRun(),
         });
         if ("card" in outcome) {
           return { pending_card: outcome.card.id, message: "The human is being asked which agent to use. The worker starts when they answer." };
         }
         const { worker } = outcome;
-        return { worker_id: worker.id, state: worker.state, agent: worker.agent, model: worker.model ?? null, branch: worker.branch ?? null, workflow: worker.command ?? null };
+        return { worker_id: worker.id, state: worker.state, agent: worker.agent, model: worker.model ?? null, branch: worker.branch ?? null, workflow: worker.command ?? null, mcp: worker.mcp ?? [] };
       }
+      case "mcp_list":
+        // Never the tool schemas: this is for choosing, and the worker carries the tools.
+        return {
+          servers: this.mcp.list().map((s) => ({
+            name: s.name,
+            description: s.description,
+            runs: s.runs,
+            status: s.status,
+            reason: s.reason ?? null,
+            attach: s.attach ?? null,
+            roles: s.roles,
+            tool_count: s.toolCount,
+          })),
+          note: "Pass the names a worker needs as worker_start's mcp. Servers marked attach are given to matching workers without being asked for.",
+        };
+      case "mcp.call":
+        return this.mcpCall(caller, args);
       case "model_list": {
         const profile = optionalString(args.profile) ?? this.options.defaultWorkerProfile ?? this.available[0] ?? this.options.conductorProfile;
         if (!profile) throw new Error('no agent profile to list models for; pass "profile"');
@@ -1766,10 +1880,15 @@ export class Gateway {
             task: w.taskId,
             agent: w.agent,
             model: w.model ?? null,
-            state: w.waitingOn ? `${w.state}, waiting for an answer to ${w.waitingOn}` : w.state,
+            state: !w.waitingOn
+              ? w.state
+              : this.cardActions.get(w.waitingOn)?.type === "mcp_call"
+                ? `${w.state}, waiting for the human to approve a tool call (card ${w.waitingOn})`
+                : `${w.state}, waiting for an answer to ${w.waitingOn}`,
             turns: w.turns,
             cost: w.usage?.cost ? `${w.usage.cost.amount} ${w.usage.cost.currency}` : null,
             branch: w.branch ?? null,
+            mcp: w.mcp ?? [],
             error: w.error ?? null,
             latest_report: w.lastReport ? `${w.lastReport.status}: ${w.lastReport.summary}` : null,
           })),
@@ -1977,7 +2096,7 @@ export class Gateway {
         return { url: pr.url, number: pr.number, state: status.state, checks: status.checks, comments: status.comments.map((c) => ({ author: c.author, where: c.path ? `${c.path}${c.line ? `:${c.line}` : ""}` : null, verdict: c.verdict ?? null, body: c.body.slice(0, 1200) })) };
       }
       case "review_start": {
-        const outcome = await this.startReview(asString(args.worker_id, "worker_id"), { focus: optionalString(args.focus), profile: optionalString(args.profile), model: optionalString(args.model), scheduleRun: this.currentRun() });
+        const outcome = await this.startReview(asString(args.worker_id, "worker_id"), { focus: optionalString(args.focus), profile: optionalString(args.profile), model: optionalString(args.model), mcp: mcpNames(args.mcp), scheduleRun: this.currentRun() });
         if ("card" in outcome) {
           return { pending_card: outcome.card.id, message: "The human is being asked which agent should review. The review starts when they answer." };
         }
@@ -1985,6 +2104,7 @@ export class Gateway {
           reviewer_id: outcome.worker.id,
           agent: outcome.worker.agent,
           model: outcome.worker.model ?? null,
+          mcp: outcome.worker.mcp ?? [],
           message: "The review has started. Its verdict arrives as a report. End your turn; do not wait or poll.",
         };
       }
@@ -2121,14 +2241,19 @@ export class Gateway {
     });
   }
 
+  /** What a session is given: Tacet's own server, and one forwarding entry per MCP server in the caller's set. */
   private mcpServer(caller: Caller): McpServerSpec[] {
     if (!this.toolServer) return [];
+    const url = this.toolServer.url;
+    const token = this.issueToken(caller);
     return [
       {
         name: caller.role === "conductor" ? "tacet-conductor" : "tacet-worker",
         ...nodeScript("src/mcp/server.ts"),
-        env: { TACET_URL: this.toolServer.url, TACET_TOKEN: this.issueToken(caller), TACET_ROLE: caller.role },
+        env: { TACET_URL: url, TACET_TOKEN: token, TACET_ROLE: caller.role },
       },
+      // Named exactly as the server, so the agent shows its tools as it would natively.
+      ...this.sessionMcp(caller).map((name) => ({ name, ...nodeScript("src/mcp/forward.ts"), env: { TACET_URL: url, TACET_TOKEN: token, TACET_MCP_SERVER: name } })),
     ];
   }
 
@@ -2410,7 +2535,7 @@ export class Gateway {
       while (worker.queue.length > 0 && (info.state === "starting" || info.state === "idle")) {
         // A first turn always runs: the start was already checked against the budget.
         if (info.turns > 0 && this.budgetBlock(info.taskId)) break;
-        const message = worker.queue.shift()!;
+        const message = this.withNotices(worker, worker.queue.shift()!);
         worker.current = message;
         info.state = "running";
         info.turns += 1;
@@ -2493,6 +2618,323 @@ export class Gateway {
       return;
     }
     this.deliverReport(worker, report);
+  }
+
+  // ---- MCP servers --------------------------------------------------------
+
+  /** Asks about project servers not yet approved (they were read before workers were reopened) and starts the rest in the background. */
+  private startMcp(): void {
+    for (const pending of this.mcp.pendingApprovals()) {
+      // A card from before a restart is still open and still counts.
+      const open = [...this.cards.values()].some((c) => c.status === "open" && this.cardActions.get(c.id)?.type === "mcp_server" && (this.cardActions.get(c.id) as { server: string }).server === pending.name);
+      if (open) continue;
+      this.raiseCard(
+        { kind: "mcp_server", title: pending.title, body: pending.body, options: [{ id: "allow", label: "Allow" }, { id: "later", label: "Not now" }], allowText: false },
+        { type: "mcp_server", server: pending.name },
+      );
+    }
+    this.mcp.start();
+  }
+
+  /** Every declared server and how it stands. Carries no tool schemas and never an expanded value. */
+  listMcpServers(): McpServerInfo[] {
+    return this.mcp.list();
+  }
+
+  /** The cached tools of a ready server. Undefined when it is not ready. */
+  mcpTools(server: string): McpTool[] | undefined {
+    return this.mcp.tools(server);
+  }
+
+  /** True once the server is ready; false after `ms` or at once for one that cannot become ready. */
+  waitMcpReady(server: string, ms: number): Promise<boolean> {
+    return this.mcp.waitReady(server, ms);
+  }
+
+  /** Calls a tool on a server. Throws when the server is down, busy or slow; the tool's own failure is in the result. */
+  callMcpTool(server: string, tool: string, args: Record<string, unknown>): Promise<CallToolResult> {
+    return this.mcp.call(server, tool, args);
+  }
+
+  /** Why a server cannot be used now, in words for the conductor; undefined when it can (ready or still starting). */
+  private mcpWhy(info: McpServerInfo): string | undefined {
+    if (info.status === "ready" || info.status === "starting") return undefined;
+    if (info.status === "unavailable") return `unavailable: ${info.reason ?? "no reason was given"}`;
+    if (info.status === "needs_approval") return "waiting for the human to approve it";
+    return "disabled in its entry";
+  }
+
+  /**
+   * Which servers a worker gets: what the conductor named, plus what `attach` gives it, limited to servers
+   * for workers. A named server that cannot be used fails; one that only `attach` would have given is left
+   * out and reported, so the worker's brief can say so.
+   */
+  private resolveMcp(tags: string[], named: string[]): McpResolution {
+    const infos = this.mcp.list();
+    const byName = new Map(infos.map((info) => [info.name, info]));
+    const chosen = new Set<string>();
+    for (const name of named) {
+      const info = byName.get(name);
+      if (!info) throw new Error(`"mcp": there is no MCP server named "${name}" (known: ${infos.map((i) => i.name).join(", ") || "none are declared"})`);
+      if (!info.roles.includes("worker")) throw new Error(`"mcp": ${name} is not for workers (its roles: ${info.roles.join(", ")})`);
+      const why = this.mcpWhy(info);
+      if (why) throw new Error(`"mcp": ${name} cannot be used now: ${why}`);
+      chosen.add(name);
+    }
+    const left: McpResolution["left"] = [];
+    const lower = tags.map((t) => t.toLowerCase());
+    for (const info of infos) {
+      if (chosen.has(info.name) || !info.roles.includes("worker")) continue;
+      const attach = info.attach;
+      const attached = attach === "always" || (attach !== undefined && attach.tags.some((t) => lower.includes(t.toLowerCase())));
+      if (!attached) continue;
+      const why = this.mcpWhy(info);
+      if (why) left.push({ name: info.name, reason: why });
+      else chosen.add(info.name);
+    }
+    const names = [...chosen].sort();
+    return { names, servers: names.map((name) => ({ name, description: byName.get(name)!.description })), left };
+  }
+
+  /** The servers a caller was given. A worker's are fixed when it starts; the conductor's when its session opened. */
+  private callerMcp(caller: Caller): string[] {
+    return caller.role === "worker" ? (this.worker(caller.workerId).info.mcp ?? []) : this.conductor.mcp;
+  }
+
+  /** Says something to a caller in its next message. The same line is not queued twice. */
+  private notify(caller: Caller, line: string): void {
+    const queue = caller.role === "worker" ? (this.worker(caller.workerId).notices ??= []) : this.conductor.notices;
+    if (!queue.includes(line)) queue.push(line);
+  }
+
+  /** The front of a worker's next message: what was queued for it, then the message. */
+  private withNotices(worker: LiveWorker, message: string): string {
+    const lines = worker.notices?.splice(0) ?? [];
+    return lines.length > 0 ? `${lines.map((l) => `[Tacet] ${l}`).join("\n")}\n\n${message}` : message;
+  }
+
+  /**
+   * The servers a session is opened with. A worker's set was fixed when it started, but a resume
+   * judges it again: a server that was removed, disabled or has failed since is left out, the worker is
+   * told in its next message, and an event says so. The stored set is kept so a later resume can restore it.
+   */
+  private sessionMcp(caller: Caller): string[] {
+    const infos = new Map(this.mcp.list().map((info) => [info.name, info]));
+    if (caller.role === "conductor") {
+      const names = [...infos.values()].filter((i) => i.roles.includes("conductor") && !this.mcpWhy(i)).map((i) => i.name).sort();
+      this.conductor.mcp = names;
+      return names;
+    }
+    const worker = this.worker(caller.workerId);
+    const offered: string[] = [];
+    for (const name of worker.info.mcp ?? []) {
+      const info = infos.get(name);
+      const why = info ? this.mcpWhy(info) : "it is no longer declared";
+      if (!why) {
+        offered.push(name);
+        continue;
+      }
+      this.notify(caller, `${name} is not available in this session (${why}).`);
+      this.emit({ type: "mcp.status", server: name, status: info?.status ?? "unavailable", reason: `left out of worker ${worker.info.id}'s session: ${why}` });
+    }
+    return offered;
+  }
+
+  /**
+   * The tools of one server that this caller may see: all of them, except that a reviewer sees only the
+   * read-only ones. `mcp.call` and `/internal/tools` both go through here.
+   */
+  mcpToolsFor(caller: Caller, server: string): McpTool[] {
+    const tools = this.mcp.tools(server) ?? [];
+    if (caller.role !== "worker" || !this.worker(caller.workerId).info.reviewOf) return tools;
+    const rules = this.mcp.config(server)?.tools;
+    return tools.filter((t) => isReadOnlyMcpTool(rules, t));
+  }
+
+  /**
+   * What may be done with this call. A worker's call that needs the human raises a card and returns
+   * "pending"; the conductor never waits on one, so it is refused.
+   */
+  async decideMcpCall(caller: Caller, server: string, tool: string, args: Record<string, unknown>): Promise<McpDecision> {
+    const rules = this.mcp.config(server)?.tools;
+    const known = this.mcp.tools(server)?.find((t) => t.name === tool);
+    const verdict = decideMcpRule(rules, known ?? { name: tool }, this.trustMode);
+    if (verdict === "deny") return { decision: "deny", reason: `${server} › ${tool} is not allowed by this project's rules for ${server}` };
+    if (verdict === "allow") return { decision: "allow" };
+    if (caller.role === "conductor") {
+      return { decision: "deny", reason: `${server} › ${tool} needs the human's approval; start a worker for it or ask the human with card_raise` };
+    }
+    const worker = this.worker(caller.workerId);
+    if (worker.info.mcpGrants?.some((g) => g.server === server && g.tool === tool)) return { decision: "allow" };
+    const wait = "End your turn; the result arrives as your next message.";
+    const same = [...this.cards.values()].find((c) => {
+      const action = c.status === "open" ? this.cardActions.get(c.id) : undefined;
+      return action?.type === "mcp_call" && action.workerId === worker.info.id && action.server === server && action.tool === tool && JSON.stringify(action.args) === JSON.stringify(args);
+    });
+    if (same) {
+      this.holdForMcpCard(worker, same.id);
+      return { decision: "pending", message: `Approval for this exact ${server} › ${tool} call is already pending; the human has not answered yet. ${wait}` };
+    }
+    const json = JSON.stringify(args);
+    const description = (known?.description ?? "").replace(/\s+/g, " ").trim();
+    const card = this.raiseCard(
+      {
+        kind: "mcp_call",
+        title: `Worker ${worker.info.id} wants to call ${server} › ${tool}`,
+        body: `${description || "(no description)"}\n${json.length > 500 ? `${json.slice(0, 499)}…` : json}`,
+        options: [
+          { id: "once", label: "Allow once" },
+          { id: "tool", label: "Allow this tool for this worker" },
+          { id: "no", label: "Refuse" },
+        ],
+        allowText: false,
+        workerId: worker.info.id,
+        taskId: worker.info.taskId,
+      },
+      { type: "mcp_call", workerId: worker.info.id, server, tool, args },
+    );
+    this.holdForMcpCard(worker, card.id);
+    return { decision: "pending", message: `Waiting for the human to approve ${server} › ${tool}. ${wait}` };
+  }
+
+  /**
+   * A worker that ends its turn on an open tool-call card is waiting, as one that asked a question is:
+   * its last words are not a report, and a workflow's silence is not a question for the human.
+   */
+  private holdForMcpCard(worker: LiveWorker, cardId: string): void {
+    worker.handedOff = true;
+    worker.info.waitingOn = cardId;
+    void this.saveWorker(worker);
+  }
+
+  /** A tool-call card has closed. The worker stays waiting while another of its cards is open, and is released with the last. */
+  private releaseMcpCard(card: Card, action: Extract<CardAction, { type: "mcp_call" }>): void {
+    const worker = this.live.get(action.workerId);
+    if (!worker || worker.info.waitingOn !== card.id) return;
+    const next = [...this.cards.values()].find((c) => c.id !== card.id && c.status === "open" && this.cardActions.get(c.id)?.type === "mcp_call" && (this.cardActions.get(c.id) as typeof action).workerId === action.workerId);
+    worker.info.waitingOn = next?.id;
+    void this.saveWorker(worker);
+  }
+
+  /** What an approved call returned, as text for the worker's next message. Non-text items are described, not shown. */
+  private describeMcpResult(result: CallToolResult): string {
+    const lines = (result.content ?? []).map((item) => {
+      if (item.type === "text") return String(item.text ?? "");
+      if (item.type === "image" || item.type === "audio") return `(${item.type === "image" ? "an image" : "an audio clip"}, ${item.mimeType}, not shown)`;
+      return `(${item.type === "resource" ? "an embedded resource" : "a linked resource"}, not shown)`;
+    });
+    const text = lines.join("\n");
+    return result.isError ? `It failed: ${text}` : text;
+  }
+
+  /** Makes a call the human approved and gives the worker the outcome as its next message. Runs apart from the answer, which must not wait on the server. */
+  private async runApprovedMcpCall(workerId: string, server: string, tool: string, args: Record<string, unknown>): Promise<void> {
+    const started = Date.now();
+    let body: string;
+    let isError = false;
+    try {
+      const result = await this.callMcpTool(server, tool, args);
+      isError = result.isError === true;
+      body = this.describeMcpResult(result);
+    } catch (error) {
+      isError = true;
+      body = `It failed: ${error instanceof Error ? error.message : String(error)}`;
+    }
+    if (this.closing) return;
+    this.emit({ type: "mcp.call", caller: workerId, server, tool, decision: "allowed", ms: Date.now() - started, isError });
+    const worker = this.live.get(workerId);
+    if (!worker || !isOpen(worker.info) || worker.info.stopping) return;
+    this.enqueue(worker, `[Tacet] The human approved ${server} › ${tool}. Its result:\n${body}`);
+  }
+
+  /** The human answered a worker's tool-call card. An expired card (the worker is gone) calls nothing. */
+  private async answerMcpCard(card: Card, action: Extract<CardAction, { type: "mcp_call" }>, answer: CardAnswer | undefined): Promise<void> {
+    const worker = this.live.get(action.workerId);
+    if (!answer || !worker || !isOpen(worker.info) || worker.info.stopping) return;
+    const { server, tool } = action;
+    if (answer.optionId === "no") {
+      this.emit({ type: "mcp.call", caller: worker.info.id, server, tool, decision: "denied", ms: 0, isError: true });
+      this.enqueue(worker, `[Tacet] The human refused ${server} › ${tool}. Do not retry it; carry on without it or report that you are blocked.`);
+      return;
+    }
+    if (answer.optionId === "tool") {
+      const grants = (worker.info.mcpGrants ??= []);
+      if (!grants.some((g) => g.server === server && g.tool === tool)) grants.push({ server, tool });
+      await this.saveWorker(worker);
+      // Other calls of this tool already waiting are covered by the grant: they are made now.
+      for (const other of [...this.cards.values()]) {
+        const otherAction = other.status === "open" && other.id !== card.id ? this.cardActions.get(other.id) : undefined;
+        if (otherAction?.type !== "mcp_call" || otherAction.workerId !== worker.info.id || otherAction.server !== server || otherAction.tool !== tool) continue;
+        other.status = "answered";
+        other.answer = { optionId: "tool" };
+        await this.closeCard(other, other.answer);
+      }
+    }
+    void this.runApprovedMcpCall(worker.info.id, server, tool, action.args);
+  }
+
+  /** Answers `GET /internal/tools`: waits for a server that is still starting, and says so if it never gets ready. */
+  private async mcpToolList(caller: Caller, server: string): Promise<unknown[]> {
+    if (!this.callerMcp(caller).includes(server)) throw new Error(`${server} was not given to this session`);
+    const ready = await this.mcp.waitReady(server, this.options.mcpReadyWaitMs ?? 20_000);
+    if (!ready) {
+      const info = this.mcp.list().find((i) => i.name === server);
+      const who = caller.role === "worker" ? `worker ${caller.workerId}` : "the conductor";
+      this.emit({ type: "mcp.status", server, status: info?.status ?? "unavailable", reason: `not ready in time; left out of ${who}'s session` });
+      this.notify(caller, `${server} was not ready and is not available in this session`);
+      return [];
+    }
+    return this.mcpToolsFor(caller, server).map((t) => ({ name: t.name, description: t.description, inputSchema: t.inputSchema, annotations: t.annotations ?? {} }));
+  }
+
+  /** `mcp.call`: the caller's server set and the tool's existence are checked, then the call is decided, then made. */
+  private async mcpCall(caller: Caller, args: Record<string, unknown>): Promise<CallToolResult> {
+    const who = caller.role === "worker" ? caller.workerId : "conductor";
+    const started = Date.now();
+    let server = "";
+    let name = "";
+    const record = (decision: "allowed" | "carded" | "denied", isError: boolean) =>
+      this.emit({ type: "mcp.call", caller: who, server, tool: name, decision, ms: Date.now() - started, isError });
+    try {
+      server = asString(args.server, "server");
+      name = asString(args.name, "name");
+      if (args.arguments !== undefined && (typeof args.arguments !== "object" || args.arguments === null || Array.isArray(args.arguments))) {
+        throw new Error('"arguments" must be an object');
+      }
+      const callArgs = (args.arguments ?? {}) as Record<string, unknown>;
+      if (!this.callerMcp(caller).includes(server)) throw new Error(`${server} was not given to this session`);
+      const tools = this.mcpToolsFor(caller, server);
+      if (!tools.some((t) => t.name === name)) {
+        const info = this.mcp.list().find((i) => i.name === server);
+        if (info && info.status !== "ready") throw new Error(`${server} is not available: ${info.reason ?? info.status}`);
+        // A reviewer is not shown the tools that can change things; say why one it names is refused.
+        if (this.mcp.tools(server)?.some((t) => t.name === name)) {
+          record("denied", true);
+          throw new Error(`${server} › ${name} can change things, and a reviewer may not`);
+        }
+        throw new Error(`${server} has no tool named "${name}" (it offers: ${tools.map((t) => t.name).join(", ") || "none"})`);
+      }
+      const decision = await this.decideMcpCall(caller, server, name, callArgs);
+      if (decision.decision === "deny") {
+        record("denied", true);
+        throw new Error(decision.reason);
+      }
+      if (decision.decision === "pending") {
+        record("carded", false);
+        return { content: [{ type: "text", text: decision.message }] };
+      }
+      let result: CallToolResult;
+      try {
+        result = await this.callMcpTool(server, name, callArgs);
+      } catch (error) {
+        record("allowed", true);
+        throw error;
+      }
+      record("allowed", result.isError === true);
+      return result;
+    } catch (error) {
+      return { isError: true, content: [{ type: "text", text: error instanceof Error ? error.message : String(error) }] };
+    }
   }
 
   // ---- schedules ----------------------------------------------------------
@@ -2894,7 +3336,7 @@ export class Gateway {
   // ---- review -------------------------------------------------------------
 
   /** Starts a second agent, with none of the first one's context, on the first one's finished changes. */
-  async startReview(workerId: string, options: { focus?: string; profile?: string; model?: string; scheduleRun?: string } = {}): Promise<{ worker: WorkerInfo } | { card: Card }> {
+  async startReview(workerId: string, options: { focus?: string; profile?: string; model?: string; mcp?: string[]; scheduleRun?: string } = {}): Promise<{ worker: WorkerInfo } | { card: Card }> {
     if ((this.options.review?.mode ?? "optional") === "off") throw new Error("reviews are turned off in this project's config");
     const target = this.worker(workerId);
     const { info } = target;
@@ -2909,9 +3351,12 @@ export class Gateway {
 
     // A rule such as "reviews go to codex" decides; otherwise the agent that did the work, which is known to run here.
     const routed = this.rules.matching({ tags: info.tags ?? [], phase: "review" }, "routing").some((r) => r.agent);
+    // Resolved here too, ahead of the brief, so a bad name starts nothing and the brief says what the reviewer is given.
+    const mcp = this.resolveMcp(info.tags ?? [], options.mcp ?? []);
     const outcome = await this.requestWorker({
       taskId: info.taskId,
-      brief: reviewBrief(info, { focus: options.focus, contract: this.ledger.get(info.taskId)?.contract }),
+      brief: reviewBrief(info, { focus: options.focus, contract: this.ledger.get(info.taskId)?.contract, mcp: mcp.servers, mcpLeft: mcp.left }),
+      mcp: options.mcp,
       rawBrief: true,
       cwd: info.cwd,
       profile: options.profile ?? this.options.review?.agent ?? (routed ? undefined : info.profile),
@@ -3136,6 +3581,8 @@ export class Gateway {
           onQuestion: (question) => this.askForAgent(undefined, question),
           // The conductor must be able to call its own tools, so "ask" is treated as "standard" for it.
           onPermission: async (request) => {
+            const forwarded = this.forwardedAllow(this.conductor.mcp, request);
+            if (forwarded) return forwarded;
             const mode = this.trustMode === "ask" ? "standard" : this.trustMode;
             const verdict = evaluatePermission(mode, request, this.options.blocklist ?? defaultBlocklist);
             return verdict === "card" ? { outcome: "cancelled", reason: "not available to the conductor" } : verdict;
@@ -3194,6 +3641,7 @@ export class Gateway {
           items.unshift({ from: "system", text: newConversationNote(workers, cards) });
           conductor.fresh = false;
         }
+        for (const text of conductor.notices.splice(0)) items.push({ from: "system", text });
         const prompt = composeTurn(items, conductor.first);
         conductor.first = false;
         conductor.text = "";

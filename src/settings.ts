@@ -5,6 +5,7 @@ import { detectChecks, type Check } from "./checks.js";
 import { defaultProfiles } from "./config.js";
 import type { AgentProfile } from "./core/types.js";
 import type { NotifyOptions } from "./notify.js";
+import { defaultApprovalsFile, defaultUserMcpFile, type McpServerConfig } from "./mcp/registry.js";
 import { Gateway, type Budget, type PullRequestOptions, type ReviewPolicy, type Watch } from "./gateway.js";
 import type { TrustMode } from "./policy/trust.js";
 import { LocalTokenAuth } from "./providers/auth.js";
@@ -61,6 +62,11 @@ export interface ProjectConfig {
   notify?: NotifyOptions;
   /** Extra agent profiles, or replacements for built-in ones of the same name. */
   profiles?: AgentProfile[];
+  /**
+   * MCP servers Tacet runs for its agents, by name. Each needs a description and either a command or a url.
+   * Servers declared here need the human's approval before they start; see the README.
+   */
+  mcp?: Record<string, McpServerConfig>;
 }
 
 export const configPath = (projectRoot: string) => join(projectRoot, ".tacet", "config.json");
@@ -170,6 +176,9 @@ export function createGateway(flags: Flags): { gateway: Gateway; settings: Resol
     watch: config.watch,
     review: config.review,
     pr: config.pullRequests,
+    mcp: config.mcp,
+    userMcpFile: defaultUserMcpFile(),
+    mcpApprovalsFile: defaultApprovalsFile(),
     // An address in the environment is enough to turn notifications on.
     notify: config.notify ?? (process.env.TACET_NOTIFY_URL ? {} : undefined),
   });

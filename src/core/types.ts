@@ -84,6 +84,10 @@ export interface WorkerInfo {
   tags: string[];
   phase?: string;
   model?: string;
+  /** The MCP servers this worker was given, sorted. Fixed when it starts; a resume re-resolves them. Omitted when none. */
+  mcp?: string[];
+  /** Tools the human allowed this worker to call without a card each time ("Allow this tool for this worker"). */
+  mcpGrants?: Array<{ server: string; tool: string }>;
   /** The schedule run whose turn started this worker. Its reports and questions belong to that run. */
   scheduleRun?: string;
   /** Set while the worker is waiting for an answer to a question it asked. */
@@ -245,7 +249,7 @@ export interface Stuck {
 /** A question or approval put to the human. Cards never block the chat. */
 export interface Card {
   id: string;
-  kind: "question" | "rule" | "permission" | "agent_choice" | "conductor" | "budget" | "workflow" | "stuck" | "pull_request" | "schedule";
+  kind: "question" | "rule" | "permission" | "agent_choice" | "conductor" | "budget" | "workflow" | "stuck" | "pull_request" | "schedule" | "mcp_server" | "mcp_call";
   title: string;
   body: string;
   options: CardOption[];
@@ -270,6 +274,26 @@ export type ChatBlock = { id: string } & (
   | { type: "table"; title?: string; columns: string[]; rows: string[][] }
 );
 
+/**
+ * ready: connected, tools known. starting: being connected. unavailable: not usable, for the reason given.
+ * needs_approval: declared in the project and not yet allowed by the human. disabled: switched off in its entry.
+ */
+export type McpStatus = "ready" | "starting" | "unavailable" | "needs_approval" | "disabled";
+
+/** One MCP server as the conductor, the GUI and the CLI see it. Never carries expanded environment values. */
+export interface McpServerInfo {
+  name: string;
+  description: string;
+  runs: "gateway" | "agent";
+  /** Which file declared it. The project wins over the user file. */
+  source: "project" | "user";
+  status: McpStatus;
+  reason?: string;
+  attach?: "always" | { tags: string[] };
+  roles: Array<"conductor" | "worker">;
+  toolCount: number;
+}
+
 export type ConductorState = "off" | "starting" | "idle" | "thinking" | "failed";
 
 export type GatewayEventBody =
@@ -286,6 +310,9 @@ export type GatewayEventBody =
   | { type: "schedule.ran"; name: string; run: string }
   | { type: "schedule.run"; run: ScheduleRun }
   | { type: "models.changed"; models: ModelSettings }
+  | { type: "mcp.status"; server: string; status: McpStatus; reason?: string }
+  /** One MCP tool call that reached a decision. Never carries arguments or results. */
+  | { type: "mcp.call"; caller: string; server: string; tool: string; decision: "allowed" | "carded" | "denied"; ms: number; isError: boolean }
   | { type: "notify.sent"; cardId: string; sent: boolean; error?: string }
   | { type: "worker.overlap"; workerId: string; overlaps: Array<{ with: string; files: string[] }>; fresh: string[] }
   | { type: "worker.turn_started"; worker: WorkerInfo }
