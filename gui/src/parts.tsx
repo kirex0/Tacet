@@ -64,6 +64,7 @@ const ICONS = {
     </>
   ),
   moon: <path d="M19.5 14.2A7.8 7.8 0 1 1 9.8 4.5a6.3 6.3 0 0 0 9.7 9.7z" />,
+  chevron: <path d="M6 9l6 6 6-6" />,
   send: <path d="M12 19V5.5M6.5 11L12 5.5l5.5 5.5" />,
   close: <path d="M6.5 6.5l11 11M17.5 6.5l-11 11" />,
   check: <path d="M5.5 12.5l4.25 4.25L18.5 8" />,

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from "react";
 import type { ModelSettings, Rule, WorkerInfo } from "../../src/core/types.ts";
 import { Block } from "./blocks.tsx";
+import { ModelPicker } from "./modelpick.tsx";
 import { clock, DecisionCard, Icon, PHASE_LABEL, PHASE_TONE, phaseOf, Prose, RestMark, StatusDot, Tile, useAction, type IconName, type Phase } from "./parts.tsx";
 
 const REVIEW_LABEL = { running: "in progress", approved: "approved", changes_requested: "changes requested", unclear: "no clear verdict" } as const;
@@ -133,7 +134,7 @@ export function App() {
       </aside>
 
       <main className="stage">
-        {view === "conversation" && <Conversation state={state} workers={workers} onOpenWorker={setSelected} />}
+        {view === "conversation" && <Conversation state={state} models={state.models ?? settings.models} workers={workers} onOpenWorker={setSelected} />}
         {view === "board" && (
           <Board
             workers={workers}
@@ -156,7 +157,7 @@ export function App() {
             }}
           />
         )}
-        {view === "settings" && <SettingsView settings={settings} models={state.models ?? settings.models} theme={theme} onTheme={chooseTheme} />}
+        {view === "settings" && <SettingsView settings={settings} theme={theme} onTheme={chooseTheme} />}
       </main>
 
       {inspecting && <Inspector worker={inspecting} tools={state.tools[inspecting.id] ?? []} onClose={() => setSelected(null)} />}
@@ -208,7 +209,7 @@ function WorkerList({ workers, selected, onSelect }: { workers: WorkerInfo[]; se
   );
 }
 
-function Conversation({ state, workers, onOpenWorker }: { state: State; workers: WorkerInfo[]; onOpenWorker: (workerId: string) => void }) {
+function Conversation({ state, models, workers, onOpenWorker }: { state: State; models: ModelSettings; workers: WorkerInfo[]; onOpenWorker: (workerId: string) => void }) {
   const [text, setText] = useState("");
   const [confirming, setConfirming] = useState(false);
   const [showEarlier, setShowEarlier] = useState(false);
@@ -422,6 +423,7 @@ function Conversation({ state, workers, onOpenWorker }: { state: State; workers:
         </form>
         <div className="composer-hint">
           {error ? <span className="error">{error}</span> : <span>Enter to send · Shift+Enter for a new line{first ? " · number keys answer the decision above" : ""}</span>}
+          <ModelPicker models={models} busy={state.conductor === "thinking" || state.conductor === "starting"} />
         </div>
       </div>
     </div>
@@ -803,7 +805,7 @@ function Rules({ rules, settings }: { rules: Rule[]; settings: Settings }) {
   );
 }
 
-function SettingsView({ settings, models, theme, onTheme }: { settings: Settings; models: ModelSettings; theme: Theme; onTheme: (theme: Theme) => void }) {
+function SettingsView({ settings, theme, onTheme }: { settings: Settings; theme: Theme; onTheme: (theme: Theme) => void }) {
   const [permission, setPermission] = useState(typeof Notification === "undefined" ? "unsupported" : Notification.permission);
   const [accent, setAccent] = useState(storedAccent);
   const chooseAccent = (colour: string) => {
@@ -858,7 +860,7 @@ function SettingsView({ settings, models, theme, onTheme }: { settings: Settings
         </p>
       </header>
 
-      <ModelsGroup models={models} />
+      <ModelsGroup />
 
       <h2 className="label">This browser</h2>
       <div className="rows">
@@ -967,74 +969,13 @@ const FactRow = ({ name, value }: { name: string; value: string }) => (
   </>
 );
 
-/** The models Tacet runs. What the agents offer is fetched here; what is chosen comes from the event stream. */
-function ModelsGroup({ models }: { models: ModelSettings }) {
-  // null while loading: the first request can take a few seconds because it starts the agent briefly.
-  const [catalogue, setCatalogue] = useState<Record<string, string[]> | null>(null);
-  const [failed, setFailed] = useState(false);
-  useEffect(() => {
-    let current = true;
-    api<{ catalogue: Record<string, string[]> }>("GET", "/models")
-      .then((read) => current && setCatalogue(read.catalogue))
-      .catch(() => current && setFailed(true));
-    return () => {
-      current = false;
-    };
-  }, []);
-
+function ModelsGroup() {
   return (
     <>
       <h2 className="label">Models</h2>
-      <div className="rows">
-        <ModelRow title="Conductor" profile={models.conductor.profile} model={models.conductor.model} field="conductorModel" catalogue={catalogue} failed={failed} />
-      </div>
       <p className="quiet">
-        Workers have no model setting here. Each one runs on whatever your agent and your workflows are already set up to use, unless you name a model for a piece of work ("write the doc with fable, then review it with sonnet") or a routing rule on the Rules screen names one.
+        The conductor's model is chosen under the message box on the Conversation screen. Workers have no model setting here. Each one runs on whatever your agent and your workflows are already set up to use, unless you name a model for a piece of work ("write the doc with fable, then review it with sonnet") or a routing rule on the Rules screen names one.
       </p>
     </>
-  );
-}
-
-function ModelRow({ title, profile, model, field, catalogue, failed }: { title: string; profile: string | null; model: string | null; field: "conductorModel"; catalogue: Record<string, string[]> | null; failed: boolean }) {
-  const [pending, setPending] = useState<string | null>(null);
-  const { error, busy, run } = useAction();
-  const offered = profile && catalogue ? (catalogue[profile] ?? []) : [];
-  // A model set in the config file may be spelled differently from the agent's list: keep it selectable.
-  const options = model && !offered.includes(model) ? [model, ...offered] : offered;
-  const choose = (value: string) => {
-    setPending(value);
-    run(api("PUT", "/models", { [field]: value || null }).finally(() => setPending(null)));
-  };
-  const loading = Boolean(profile) && !catalogue && !failed;
-
-  return (
-    <div className="card row model-row">
-      <Tile tone="accent">
-        <Icon name="agent" size={22} />
-      </Tile>
-      <div className="row-main">
-        <strong>{title}</strong>
-        <p>{profile ?? "Asks you which agent, each time"}</p>
-      </div>
-      {profile && (
-        <div className="model-pick">
-          {loading ? (
-            <span className="quiet">Asking the agent what it offers…</span>
-          ) : options.length === 0 ? (
-            <span className="quiet">{failed ? "Could not read the models this agent offers." : "This agent offers no choice of model."}</span>
-          ) : (
-            <select value={pending ?? model ?? ""} disabled={busy} aria-label={`${title} model`} onChange={(event) => choose(event.target.value)}>
-              <option value="">Agent's default</option>
-              {options.map((name) => (
-                <option key={name} value={name}>
-                  {name}
-                </option>
-              ))}
-            </select>
-          )}
-        </div>
-      )}
-      {error && <p className="error model-error">{error}</p>}
-    </div>
   );
 }
