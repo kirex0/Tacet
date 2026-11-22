@@ -15,8 +15,12 @@ export interface Settings {
   rules: Rule[];
 }
 
-/** One entry in the conversation: a message, a note, or a structured block from the conductor. */
-export type Line = { seq: number; at: string } & ({ who: "you" | "conductor" | "info"; text: string } | { who: "block"; block: ChatBlock });
+/** One entry in the conversation: a message, a note, a structured block from the conductor, or where a new conversation began. */
+export type Line = { seq: number; at: string } & (
+  | { who: "you" | "conductor" | "info"; text: string }
+  | { who: "block"; block: ChatBlock }
+  | { who: "divider" }
+);
 
 export interface State {
   lines: Line[];
@@ -65,6 +69,8 @@ export function reduce(state: State, action: Action): State {
       return { ...next, streaming: state.streaming + event.text };
     case "chat.block":
       return { ...next, lines: [...state.lines, { seq: event.seq, at: event.at, who: "block" as const, block: event.block }].slice(-1000) };
+    case "chat.cleared":
+      return { ...next, streaming: "", conductorTool: "", lines: [...state.lines, { seq: event.seq, at: event.at, who: "divider" as const }].slice(-1000) };
     case "conductor.state":
       return { ...next, conductor: event.state, conductorTool: event.state === "thinking" ? state.conductorTool : "" };
     case "conductor.tool":
