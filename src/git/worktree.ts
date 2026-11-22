@@ -1,0 +1,52 @@
+import { execFile } from "node:child_process";
+import { mkdir } from "node:fs/promises";
+import { join } from "node:path";
+import { promisify } from "node:util";
+
+const run = promisify(execFile);
+
+export interface Workspace {
+  cwd: string;
+  branch?: string;
+  /** True when the worker has its own worktree and branch. */
+  isolated: boolean;
+  /** Why isolation was not possible, when it was not. */
+  note?: string;
+}
+
+async function git(root: string, ...args: string[]): Promise<string> {
+  const { stdout } = await run("git", ["-C", root, ...args], { windowsHide: true });
+  return stdout.trim();
+}
+
+const slug = (text: string) => text.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40) || "task";
+
+/**
+ * Gives a worker its own git worktree and branch so parallel workers cannot overwrite each other.
+ * Falls back to the main checkout, and says why, when the project is not a git repo or has no commit yet.
+ */
+export async function prepareWorkspace(projectRoot: string, taskId: string, workerId: string): Promise<Workspace> {
+  try {
+    await git(projectRoot, "rev-parse", "--is-inside-work-tree");
+  } catch {
+    return { cwd: projectRoot, isolated: false, note: "not a git repository" };
+  }
+  try {
+    await git(projectRoot, "rev-parse", "--verify", "HEAD");
+  } catch {
+    return { cwd: projectRoot, isolated: false, note: "the repository has no commits yet" };
+  }
+
+  const name = `${slug(taskId)}-${workerId}`;
+  const branch = `tacet/${name}`;
+  const parent = join(projectRoot, ".tacet", "local", "worktrees");
+  const cwd = join(parent, name);
+  try {
+    await mkdir(parent, { recursive: true });
+    await git(projectRoot, "worktree", "add", "-b", branch, cwd, "HEAD");
+    return { cwd, branch, isolated: true };
+  } catch (error) {
+    const reason = error instanceof Error ? error.message.split("\n")[0] : String(error);
+    return { cwd: projectRoot, isolated: false, note: `git worktree add failed: ${reason}` };
+  }
+}
