@@ -1621,3 +1621,130 @@ a.block-link:hover {
 nav {
   scrollbar-width: none;
 }
+
+/* ---- models and schedules ----------------------------------------------- */
+
+.model-row {
+  grid-template-columns: auto minmax(0, 1fr) minmax(0, 260px);
+}
+.model-pick {
+  min-width: 0;
+}
+.model-error {
+  grid-column: 1 / -1;
+}
+
+.sched {
+  padding: 4px 0 0;
+  overflow: hidden;
+}
+.sched[data-paused="true"] .row-main strong {
+  color: var(--text-2);
+}
+.sched-last {
+  white-space: nowrap;
+}
+.sched-last .dot {
+  display: inline-block;
+  vertical-align: baseline;
+  margin: 0 2px 0 0;
+}
+.sched-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 0 18px 16px;
+}
+.sched-actions button {
+  padding: 7px 12px;
+  font-size: 13.5px;
+}
+.sched-toggle {
+  margin-left: auto;
+}
+.sched-error {
+  padding: 0 18px 14px;
+}
+.sched-runs {
+  border-top: 1px solid var(--border);
+  padding: 16px 18px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  overflow-wrap: anywhere;
+}
+.runs {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.run {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 16px;
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  background: var(--bg);
+  min-width: 0;
+}
+.run[data-status="needs_you"] {
+  border-color: var(--amber);
+}
+.run[data-status="needs_you"] .run-head strong {
+  color: var(--amber);
+}
+.run-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+}
+.run-head .quiet {
+  min-width: 0;
+}
+.run-workers li {
+  display: block;
+}
+.run-worker-body {
+  min-width: 0;
+}
+.run-worker {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 12px;
+  width: 100%;
+  padding: 0;
+  text-align: left;
+  font-weight: 400;
+  font-size: inherit;
+  background: transparent;
+  color: var(--text);
+  border: 0;
+  border-radius: 8px;
+}
+button.run-worker:hover:not(:disabled) {
+  background: var(--hover);
+}
+.run-worker-name {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  min-width: 0;
+}
+.run-summary {
+  margin-top: 2px;
+}
+
+@media (max-width: 820px) {
+  .model-row {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+  .model-pick {
+    grid-column: 1 / -1;
+  }
+}

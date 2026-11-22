@@ -55,9 +55,18 @@ if (role === "conductor") {
           .string()
           .optional()
           .describe('A workflow command of the agent to run, such as "/review". The brief becomes its arguments. See workflow_list.'),
+        model: z.string().optional().describe('The model to run, as the human said it, such as "fable" or "sonnet". Tacet works out the exact id. Omit unless the human named one.'),
       },
     },
     (args) => call("worker_start", args),
+  );
+  server.registerTool(
+    "model_list",
+    {
+      description: "List the models an agent profile offers, with the conductor's model and the model aliases. Use it when the human asks what is available.",
+      inputSchema: { profile: z.string().optional().describe("Agent profile; omit for the default worker agent") },
+    },
+    (args) => call("model_list", args),
   );
   server.registerTool(
     "workflow_list",
@@ -195,11 +204,33 @@ if (role === "conductor") {
     },
     (args) => call("schedule_set", args),
   );
-  server.registerTool("schedule_list", { description: "List the schedules, with when each last ran.", inputSchema: {} }, (args) => call("schedule_list", args));
+  server.registerTool("schedule_list", { description: "List the schedules: when each runs, whether it is paused, when it is next due and how its last run went.", inputSchema: {} }, (args) => call("schedule_list", args));
   server.registerTool(
     "schedule_remove",
     { description: "Remove a schedule by name. Takes effect at once.", inputSchema: { name: z.string() } },
     (args) => call("schedule_remove", args),
+  );
+  server.registerTool(
+    "schedule_pause",
+    { description: "Stop a schedule from firing on its timer. Takes effect at once and needs no card. It can still be run by hand.", inputSchema: { name: z.string() } },
+    (args) => call("schedule_pause", args),
+  );
+  server.registerTool(
+    "schedule_resume",
+    { description: "Let a paused schedule fire again. Runs it missed while paused are not made up. Takes effect at once.", inputSchema: { name: z.string() } },
+    (args) => call("schedule_resume", args),
+  );
+  server.registerTool(
+    "schedule_runs",
+    {
+      description:
+        "Recent runs of the schedules, newest first: when each ran, how it ended, what you said then and what the workers it started reported. Use it to answer what a schedule did or found.",
+      inputSchema: {
+        name: z.string().optional().describe("Only this schedule. Left out: all of them."),
+        limit: z.number().int().optional().describe("How many runs. Default 5, at most 20."),
+      },
+    },
+    (args) => call("schedule_runs", args),
   );
   server.registerTool(
     "pr_open",
@@ -240,6 +271,7 @@ if (role === "conductor") {
         worker_id: z.string().describe("The worker whose changes are reviewed. It must be idle or stopped."),
         focus: z.string().optional().describe("Anything the reviewer should look at especially"),
         profile: z.string().optional().describe("Agent profile for the reviewer. Default: the project's review agent, else the same agent as the worker."),
+        model: z.string().optional().describe('The model the reviewer runs, as the human said it, such as "sonnet". Omit unless the human named one.'),
       },
     },
     (args) => call("review_start", args),

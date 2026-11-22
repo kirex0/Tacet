@@ -18,6 +18,10 @@ export interface ProjectConfig {
   /** Agent profile for workers, or "ask" to be asked on a card when several are set up. */
   worker?: string;
   trust?: TrustMode;
+  /** Model the conductor runs on: an id the agent offers, or a loose name such as "sonnet". Default: the agent's own. */
+  conductorModel?: string;
+  /** Names for models, such as { "fast": "haiku" }. Used anywhere a model is named. */
+  modelAliases?: Record<string, string>;
   port?: number;
   maxWorkers?: number;
   alwaysHuman?: string[];
@@ -41,6 +45,7 @@ export interface ProjectConfig {
    * Independent review of finished work. mode "optional" (default): the conductor asks for one when it judges
    * the work needs it. "required": nothing is merged without an approving review. "off": no reviews.
    * agent: the profile that reviews. Default: the same agent as the worker under review.
+   * model: the model reviewers run on. Default: the worker default.
    */
   review?: ReviewPolicy;
   /**
@@ -83,6 +88,7 @@ export interface Flags {
   conductor?: string;
   worker?: string;
   trust?: string;
+  conductorModel?: string;
   cwd?: string;
   port?: string;
   /** Keep nothing on disk. For tests and throwaway runs. */
@@ -90,6 +96,8 @@ export interface Flags {
   /** Set on the process `tacet start` leaves running. */
   detached?: boolean;
 }
+
+const camel = (name: string) => name.replace(/-([a-z])/g, (_, c: string) => c.toUpperCase());
 
 /** Pulls `--name value` pairs and bare `--memory` out of argv, leaving the positional arguments. */
 export function parseFlags(argv: string[]): { flags: Flags; rest: string[] } {
@@ -99,7 +107,7 @@ export function parseFlags(argv: string[]): { flags: Flags; rest: string[] } {
     const arg = argv[i]!;
     if (arg === "--memory") flags.memory = true;
     else if (arg === "--detached") flags.detached = true;
-    else if (/^--(conductor|worker|trust|cwd|port)$/.test(arg) && argv[i + 1] !== undefined) flags[arg.slice(2)] = argv[++i]!;
+    else if (/^--(conductor|worker|trust|cwd|port|conductor-model)$/.test(arg) && argv[i + 1] !== undefined) flags[camel(arg.slice(2))] = argv[++i]!;
     else rest.push(arg);
   }
   return { flags: flags as Flags, rest };
@@ -148,6 +156,10 @@ export function createGateway(flags: Flags): { gateway: Gateway; settings: Resol
     trustMode: settings.trust,
     conductorProfile: settings.conductor,
     defaultWorkerProfile: settings.worker,
+    conductorModel: flags.conductorModel ?? config.conductorModel,
+    modelAliases: config.modelAliases,
+    // Not set for --memory: a throwaway run must not write the project's config.
+    configFile: flags.memory ? undefined : configPath(settings.projectRoot),
     port: Number(flags.port ?? process.env.TACET_PORT ?? config.port ?? 4747),
     maxWorkers: config.maxWorkers,
     alwaysHuman: config.alwaysHuman,

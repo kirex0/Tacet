@@ -11,6 +11,7 @@
  *   tacet status             what the last run left: workers and open cards
  *
  * Flags: --conductor <profile>  --worker <profile|ask>  --trust <ask|standard|trust>
+ *        --conductor-model <name>
  *        --cwd <project>  --port <n>  --memory (keep nothing on disk)
  */
 import { spawn } from "node:child_process";
@@ -71,6 +72,7 @@ Usage: tacet [command] [flags]
   tacet doctor     check that each agent starts
 
 Flags: --conductor <profile>  --worker <profile|ask>  --trust <ask|standard|trust>
+       --conductor-model <name>
        --cwd <project>  --port <n>  --memory`);
       return 0;
 
@@ -79,7 +81,7 @@ Flags: --conductor <profile>  --worker <profile|ask>  --trust <ask|standard|trus
       return 0;
 
     case "start": {
-      const passThrough = (["conductor", "worker", "trust", "port"] as const).flatMap((name) => (flags[name] ? [`--${name}`, flags[name]!] : []));
+      const passThrough = (["conductor", "worker", "trust", "port", "conductorModel"] as const).map((name) => [name, name.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)] as const).flatMap(([name, flag]) => (flags[name] ? [`--${flag}`, flags[name]!] : []));
       return startBackground(projectRoot, passThrough);
     }
 

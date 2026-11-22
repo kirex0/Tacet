@@ -75,6 +75,8 @@ export interface AgentSession {
   readonly availableModels: string[];
   /** Slash commands the agent offers. Agents announce these after the session opens, so the list fills in over time. */
   readonly commands?: AgentCommand[];
+  /** Switches the session to one of `availableModels`. Absent when the agent cannot change model mid-session. */
+  setModel?(model: string): Promise<void>;
   /** Runs one turn and resolves with the agent's stop reason. */
   prompt(text: string): Promise<{ stopReason: string }>;
   /** Asks the agent to stop the current turn. */

@@ -97,6 +97,7 @@ Flags, which override the config file:
 | `--conductor <profile>` | Agent the conductor runs on |
 | `--worker <profile\|ask>` | Default agent for workers; `ask` puts the choice on a card |
 | `--trust <ask\|standard\|trust>` | How permission prompts are answered |
+| `--conductor-model <name>` | Model the conductor runs on; not written to the config file |
 | `--cwd <dir>` | Project to work on (default: current folder) |
 | `--port <n>` | Port for the API and GUI (default 4747) |
 | `--memory` | Keep nothing on disk |
@@ -109,6 +110,11 @@ In the terminal UI:
 | `/a <text>` | Answers the card in your own words |
 | `/ui` | Opens the web GUI, signed in |
 | `/clear` | Starts a new conversation with the conductor. Workers, cards, rules and the ledger are kept. |
+| `/model` | Shows the conductor's model |
+| `/model conductor <name>` | Changes the conductor's model. `default` goes back to the agent's own default. |
+| `/schedules` | Lists schedules: when they run, when each is next due, how its last run went |
+| `/schedules <name>` | The last 5 runs of one schedule, with the start of what the conductor said |
+| `/schedules run <name>`, `pause <name>`, `resume <name>` | Runs it now, or pauses or resumes its timer |
 | Ctrl+C | Quits. Workers are suspended, not lost. |
 
 ## How it works
@@ -155,6 +161,8 @@ Profiles are built in for these agents. Add your own in the config file.
   "conductor": "kiro",
   "worker": "kiro",
   "trust": "standard",
+  "conductorModel": "sonnet",
+  "modelAliases": { "fast": "haiku", "best": "claude-fable-5-2" },
   "maxWorkers": 8,
   "budget": { "maxTurnsPerDay": 200, "maxTurnsPerTask": 30 },
   "profiles": [
@@ -168,6 +176,28 @@ Profiles are built in for these agents. Add your own in the config file.
 | `.tacet/config.json` | Settings and custom agent profiles | Yes, to share with a team |
 | `.tacet/rules.json` | Standing rules | Yes |
 | `.tacet/local/` | SQLite database and worker worktrees | No. `tacet init` adds it to `.gitignore`. |
+
+`conductorModel` chooses the conductor's model, `review.model` (see Independent review) the one reviewers use, and `modelAliases` gives your own names to models. All are optional; without them each agent uses its own default. There is no default model for workers, on purpose (see below).
+
+### Models
+
+Each agent has its own names for its models. Claude Code, for example, offers `default`, `opus`, `claude-fable-5-2`, `sonnet`, `haiku` and many more. You do not need the exact id: name a model loosely and Tacet picks the one the agent offers. An exact id wins; otherwise the first model, in the agent's own order, that has your word as a whole part of its id (`fable` gives `claude-fable-5-2`; `son` matches nothing). A name in `modelAliases` is looked up first. If nothing matches, the request fails and Tacet lists what the agent offers.
+
+Say it in chat: "write the doc with fable, then review it with sonnet". The conductor starts one worker on one model, then a review on the other. Ask "which models are available?" to see what the agent offers. A worker's model is fixed when it starts.
+
+**Your agent's own configuration is the base, and Tacet only goes over it where you said so.** A worker runs on whatever your agent and your workflows are already set up to use, exactly as when you use the agent directly. Tacet selects a model for a worker in three cases only, first that applies wins:
+
+1. You named one for that piece of work in chat.
+2. A routing rule you confirmed names one for work of that kind ("implementation work uses fable").
+3. It is a reviewer and `review.model` is set.
+
+There is no blanket model for all workers. If you want one, set it in the agent itself, or write a routing rule with scope `all`, which is then visible on the Rules screen. The conductor uses `conductorModel`.
+
+A model Tacet does select is the session's model. Tested on Claude Code: a skill or subagent that pins its own model keeps it whatever the session runs on, and only parts that inherit the session's model follow it. Kiro's ACP mode offered no choice of model when tested, so Tacet cannot select one there.
+
+While Tacet runs, `PUT /v1/models` with `{ "conductorModel": "sonnet" }` changes the conductor's model (`null` goes back to the agent's default) and writes the change to `.tacet/config.json`. `GET /v1/models` shows the current settings and what each agent offers. A new conductor model applies after its current turn and the conversation is kept.
+
+The web GUI's Settings screen has a Models group with a select for the conductor's model, listing what its agent offers. In the terminal UI, use `/model`.
 
 ### Checks: verifying "done"
 
@@ -226,10 +256,10 @@ Checks show that work runs. A review asks whether it is right. The conductor can
 - A reviewer does not change files, and it closes itself once its verdict is in.
 
 ```json
-{ "review": { "mode": "required", "agent": "codex" } }
+{ "review": { "mode": "required", "agent": "codex", "model": "sonnet" } }
 ```
 
-`mode` is `optional` (the default: the conductor decides when work needs a review), `required` (nothing is merged without an approving review) or `off`. `agent` names the profile that reviews; without it the reviewer is the same agent as the worker. A routing rule for `phase:review` also works, for example "reviews go to Codex".
+`mode` is `optional` (the default: the conductor decides when work needs a review), `required` (nothing is merged without an approving review) or `off`. `agent` names the profile that reviews; without it the reviewer is the same agent as the worker. `model` is the model reviewers run on; without it they run on the agent's own default. A routing rule for `phase:review` also works, for example "reviews go to Codex".
 
 ### Stuck workers
 
@@ -281,7 +311,23 @@ Ask the conductor to do something regularly and it sets up a schedule: "every we
 
 A schedule is a prompt sent to the conductor on a timer, either every so often (`30m`, `2h`, `1d`; five minutes at least) or at a time of day, optionally on certain days. When it comes due the conductor does the work as if you had just asked. Anything that publishes, spends or deletes still comes to you on a card.
 
-Schedules run only while Tacet is running, so they go with `tacet start`. A time of day that passes while Tacet is stopped runs once when it next starts that day. Schedules are stored in `.tacet/schedules.json` and shown under Settings.
+Every time a schedule fires, Tacet keeps a record of the run: what the conductor was sent, what it said, which workers it started and what they reported, and whether the run is still going, waiting on one of your cards, done or failed. Workers started for a scheduled prompt, and the conductor's replies to their reports, are counted as part of the same run. The last 30 runs of each schedule are kept, and removing a schedule removes its runs. You can ask the conductor what a schedule did ("what did the morning check find?") and it answers from the record.
+
+You can run a schedule now, whether or not it is due, pause it, and resume it. A paused schedule does not fire on its timer; resuming it does not make up the runs it missed. The same controls, and the run history, are available over the HTTP API:
+
+| Route | What it does |
+| --- | --- |
+| `GET /v1/schedules` | Every schedule, with when it runs, when it is next due, whether it is paused and how its last run went |
+| `GET /v1/schedules/<name>/runs` | A schedule's runs, newest first |
+| `POST /v1/schedules/<name>/run` | Run it now |
+| `POST /v1/schedules/<name>/pause`, `.../resume` | Pause or resume it |
+| `DELETE /v1/schedules/<name>` | Remove it and its runs |
+
+Names are URL-encoded. There is no route to create a schedule: the conductor proposes one in chat and you confirm it on a card.
+
+The web GUI's Schedules screen shows each schedule with its next run and last result, buttons to run, pause and remove it, and its run history; a worker in a run opens like any other. The navigation count is the runs that finished since you last opened the screen. In the terminal UI, use `/schedules`.
+
+Schedules run only while Tacet is running, so they go with `tacet start`. A time of day that passes while Tacet is stopped runs once when it next starts that day. Schedules are stored in `.tacet/schedules.json`; their run records are kept with Tacet's other state.
 
 ### Lessons
 
