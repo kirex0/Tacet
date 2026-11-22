@@ -94,6 +94,7 @@ In the terminal UI:
 | a number, on an empty line | Picks that option on the card shown |
 | `/a <text>` | Answers the card in your own words |
 | `/ui` | Opens the web GUI, signed in |
+| `/clear` | Starts a new conversation with the conductor. Workers, cards, rules and the ledger are kept. |
 | Ctrl+C | Quits. Workers are suspended, not lost. |
 
 ## How it works

@@ -158,6 +158,8 @@ export type GatewayEventBody =
   | { type: "chat.message"; from: "human" | "conductor"; text: string }
   | { type: "chat.delta"; text: string }
   | { type: "chat.block"; block: ChatBlock }
+  /** The human started a new conversation. The conductor remembers nothing before this point. */
+  | { type: "chat.cleared" }
   | { type: "conductor.tool"; title: string; status?: string }
   | { type: "conductor.state"; state: ConductorState; error?: string }
   | { type: "card.raised"; card: Card }
