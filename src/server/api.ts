@@ -172,6 +172,10 @@ async function route(gateway: Gateway, req: IncomingMessage, res: ServerResponse
       return ok({ stopping: gateway.readWorker(id).worker.stopping === true });
     }
 
+    case "GET /commands":
+      // The first call can take a few seconds while the agent is asked; after that it is cached.
+      return ok(await gateway.workflowCommands());
+
     case "GET /models": {
       const profile = url.searchParams.get("profile");
       if (profile) return ok({ profile, models: await gateway.listModels(profile) });

@@ -19,7 +19,7 @@ function loadCatalogue(): Promise<Catalogue> {
 }
 
 /** null while loading, "failed" when the agent could not be asked. */
-function useCatalogue(wanted: boolean): Catalogue | "failed" | null {
+export function useCatalogue(wanted: boolean): Catalogue | "failed" | null {
   const [catalogue, setCatalogue] = useState<Catalogue | "failed" | null>(null);
   useEffect(() => {
     if (!wanted) return;

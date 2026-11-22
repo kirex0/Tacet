@@ -49,12 +49,14 @@ import { describeSchedule, isDue, nextDue, parseSchedule, ScheduleStore, type Sc
 import { createApi } from "./server/api.js";
 import { startToolServer, type ToolServer } from "./server/http.js";
 import { describeTickets, detectTickets } from "./tickets.js";
+import { workflowOf } from "./core/commands.js";
 
 /** Older runs of a schedule are deleted when a new one is made. */
 const MAX_RUNS_PER_SCHEDULE = 30;
 
 /** How long a model list is trusted before it is read again. */
 const MODEL_LIST_TTL_MS = 10 * 60_000;
+const WORKFLOW_TTL_MS = 5 * 60_000;
 
 export interface Budget {
   /** Most turns all workers on one task may take in total. */
@@ -361,6 +363,7 @@ export class Gateway {
   private readonly ledger = new Map<string, LedgerEntry>();
   private readonly loginCodes = new Map<string, number>();
   private readonly workflows = new Map<string, { at: number; commands: AgentCommand[] }>();
+  private readonly workflowProbes = new Map<string, Promise<AgentCommand[]>>();
   /** Each agent's model list as last seen, and when. Also kept in storage so a restart has it at once. */
   private readonly catalogue = new Map<string, { at: number; models: string[] }>();
   private configChain: Promise<unknown> = Promise.resolve();
@@ -718,7 +721,41 @@ export class Gateway {
   chat(text: string): void {
     if (!this.options.conductorProfile) throw new Error("this gateway was started without a conductor");
     this.emit({ type: "chat.message", from: "human", text });
-    this.toConductor({ from: "human", text, notes: describeTickets(detectTickets(text)) });
+    this.toConductor({ from: "human", text, notes: [...describeTickets(detectTickets(text)), ...this.workflowNote(text)] });
+  }
+
+  /**
+   * When a message starts with one of the human's own workflows, tells the conductor the human typed it themselves.
+   * Only the cached list is used, so chat never waits on an agent; when there is none yet, it is fetched for next time.
+   */
+  private workflowNote(text: string): string[] {
+    if (!text.startsWith("/")) return [];
+    const profile = this.workflowProfile();
+    if (!profile) return [];
+    const known = this.workflows.get(profile);
+    if (!known || Date.now() - known.at >= WORKFLOW_TTL_MS) void this.listWorkflows(profile).catch(() => {});
+    if (!known) return [];
+    const found = workflowOf(text, known.commands);
+    if (!found) return [];
+    return [
+      `this message starts with /${found.name}, one of the human's own ${this.profile(profile).agent} workflows. Start a worker with command "/${found.name}" and the rest of the message as its brief, unless they clearly mean something else.`,
+    ];
+  }
+
+  /** The agent whose workflows the human sees: the default worker's, else the first usable one, else the conductor's. */
+  private workflowProfile(): string | undefined {
+    return this.options.defaultWorkerProfile ?? this.available[0] ?? this.options.conductorProfile;
+  }
+
+  /** What the UIs offer after a "/": the human's workflows for the default agent. An agent that cannot be probed gives an empty list. */
+  async workflowCommands(): Promise<{ workflows: Array<{ name: string; description?: string }>; agent: string | null }> {
+    const profile = this.workflowProfile();
+    if (!profile) return { workflows: [], agent: null };
+    const commands = await this.listWorkflows(profile).catch(() => [] as AgentCommand[]);
+    return {
+      workflows: commands.map((c) => ({ name: c.name.replace(/^\/+/, ""), ...(c.description ? { description: c.description } : {}) })),
+      agent: this.profile(profile).agent,
+    };
   }
 
   /**
@@ -1500,7 +1537,18 @@ export class Gateway {
   /** The slash commands an agent offers, found by opening a session and sending nothing. Cached for five minutes. */
   async listWorkflows(profileName: string): Promise<AgentCommand[]> {
     const cached = this.workflows.get(profileName);
-    if (cached && Date.now() - cached.at < 5 * 60_000) return cached.commands;
+    if (cached && Date.now() - cached.at < WORKFLOW_TTL_MS) return cached.commands;
+    // One probe at a time per agent: chat, the API and the conductor can all ask at once.
+    const running = this.workflowProbes.get(profileName);
+    if (running) return running;
+    const probe = this.probeWorkflows(profileName);
+    this.workflowProbes.set(profileName, probe);
+    const forget = () => void this.workflowProbes.delete(profileName);
+    probe.then(forget, forget);
+    return probe;
+  }
+
+  private async probeWorkflows(profileName: string): Promise<AgentCommand[]> {
     const session = await this.options.adapter.start({
       profile: this.profile(profileName),
       cwd: this.options.projectRoot,

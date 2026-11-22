@@ -1,7 +1,9 @@
 import { Box, Text, useApp, useInput } from "ink";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { Card, ChatBlock, ConductorState, GatewayEvent, ModelSettings, ScheduleInfo, ScheduleRun, WorkerInfo } from "../core/types.js";
+import { complete, parseCommand } from "../core/commands.js";
 import { blockLines, wrap } from "./blocks.js";
+import { accepted, enterAccepts, fresh, helpText, move, Popup, popupLines, type Pick } from "./complete.js";
 
 /** The part of the gateway the TUI needs. An HTTP client can stand in for it later. */
 export interface TuiGateway {
@@ -16,6 +18,8 @@ export interface TuiGateway {
   listScheduleRuns(name?: string, limit?: number): ScheduleRun[];
   runScheduleNow(name: string): Promise<ScheduleRun>;
   setSchedulePaused(name: string, paused: boolean): Promise<ScheduleInfo>;
+  workflowCommands(): Promise<{ workflows: Array<{ name: string; description?: string }>; agent: string | null }>;
+  stopWorker(workerId: string, options?: { now?: boolean }): Promise<void>;
   loginLink(): string;
   shutdown(): Promise<void>;
 }
@@ -68,6 +72,12 @@ export function App({ gateway, title, initialMessages = [], openUrl }: AppProps)
   const [cards, setCards] = useState<Card[]>([]);
   const [conductor, setConductor] = useState<ConductorState>("idle");
   const [input, setInput] = useState("");
+  const [flows, setFlows] = useState<{ workflows: Array<{ name: string; description?: string }>; agent: string | null }>({ workflows: [], agent: null });
+  const [models, setModels] = useState<string[]>([]);
+  const [pick, setPick] = useState<Pick>(fresh(""));
+  /** The text Esc closed the list for; it stays closed until the text changes. */
+  const [dismissed, setDismissed] = useState<string | null>(null);
+  const askedModels = useRef(false);
 
   const add = (entry: Entry) => setEntries((all) => [...all, entry].slice(-500));
 
@@ -76,6 +86,11 @@ export function App({ gateway, title, initialMessages = [], openUrl }: AppProps)
     stdout.on("resize", onResize);
     return () => void stdout.off("resize", onResize);
   }, [stdout]);
+
+  // Your workflows are fetched once, in the background; Tacet's own commands are listed without them until they arrive.
+  useEffect(() => {
+    gateway.workflowCommands().then(setFlows).catch(() => {});
+  }, [gateway]);
 
   useEffect(() => {
     const putWorker = (worker: WorkerInfo) => setWorkers((all) => new Map(all).set(worker.id, worker));
@@ -182,81 +197,149 @@ export function App({ gateway, title, initialMessages = [], openUrl }: AppProps)
     gateway.answerCard(card.id, reply).catch((error: Error) => add({ who: "info", text: `could not answer: ${error.message}` }));
   };
 
+  const stop = (args: string) => {
+    const [id, option] = args.split(/\s+/);
+    if (!id) return add({ who: "info", text: "usage: /stop <worker> [now]" });
+    const worker = [...workers.values()].find((w) => w.id.toLowerCase() === id.toLowerCase());
+    if (!worker) return add({ who: "info", text: `no worker "${id}"` });
+    const now = option === "now";
+    gateway
+      .stopWorker(worker.id, { now })
+      .then(() => add({ who: "info", text: `worker ${worker.id} stopped` }))
+      .catch((error: Error) => add({ who: "info", text: `could not stop worker ${worker.id}: ${error.message}` }));
+    if (!now && worker.state === "running") add({ who: "info", text: `stopping worker ${worker.id}; it writes a summary first (/stop ${worker.id} now skips it)` });
+  };
+
+  /** Runs what was typed: a Tacet command, or else a message to the conductor (workflows too; the gateway adds the note). */
+  const submit = (message: string) => {
+    const parsed = parseCommand(message, "tui");
+    const tell = (text: string) => add({ who: "info", text });
+    const name = parsed?.command.name;
+    const args = parsed?.args ?? "";
+    if (name === "clear" && !args) {
+      // No confirmation, even mid-turn: Ctrl+C is just as final here.
+      gateway
+        .clearConversation()
+        .then(({ cleared }) => !cleared && tell("nothing to clear"))
+        .catch((error: Error) => tell(`could not clear: ${error.message}`));
+    } else if (name === "ui" && !args) {
+      const link = gateway.loginLink();
+      openUrl?.(link);
+      tell(`opening the web GUI. If no browser opens, use this one-time link: ${link}`);
+    } else if (name === "help") {
+      tell(helpText());
+    } else if (name === "stop") {
+      stop(args);
+    } else if (name === "model") {
+      const [who, ...words] = args.split(/\s+/).filter(Boolean);
+      const model = words.join(" ");
+      const key = who === "conductor" ? "conductorModel" : undefined;
+      if (!who) {
+        gateway
+          .snapshot()
+          .then(({ models: settings }) => {
+            tell(`${modelLine("conductor", settings.conductor)}\nworkers run on whatever your agent and workflows are set up to use, unless you name a model for a piece of work or a routing rule does\nchange the conductor's with /model conductor <name>; "default" clears`);
+          })
+          .catch((error: Error) => tell(`could not read the models: ${error.message}`));
+      } else if (!key || !model) tell("usage: /model, /model conductor <name>; use \"default\" to clear. Workers have no default model: name one for a piece of work in chat.");
+      else {
+        gateway
+          .setModels({ [key]: model.toLowerCase() === "default" ? null : model })
+          .then(({ conductor: slot }) => {
+            tell(`the conductor now uses ${slot.model ?? "the agent's default model"}`);
+          })
+          .catch((error: Error) => tell(`could not change the model: ${error.message}`));
+      }
+    } else if (name === "schedules") {
+      const [first, ...rest] = args.split(/\s+/).filter(Boolean);
+      const action = ["run", "pause", "resume"].includes(first ?? "") ? first : undefined;
+      const target = (action ? rest : first ? [first, ...rest] : []).join(" ");
+      const fail = (error: Error) => tell(`${error.message}`);
+      if (action && !target) tell(`usage: /schedules ${action} <name>`);
+      else if (action === "run") {
+        gateway.runScheduleNow(target).then((run) => tell(`schedule "${run.schedule}" is running now; see it with /schedules ${run.schedule}`)).catch(fail);
+      } else if (action) {
+        gateway.setSchedulePaused(target, action === "pause").then((info) => tell(`schedule "${info.name}" ${info.paused ? "paused" : "resumed"}`)).catch(fail);
+      } else if (!target) {
+        const all = gateway.listSchedules();
+        tell(
+          all.length
+            ? all.map((s) => `${s.name}: ${s.when} · ${s.paused ? "paused" : s.nextDue ? `next ${untilDue(s.nextDue)}` : "not scheduled"} · last run ${s.lastRunStatus ? RUN_STATUS[s.lastRunStatus] : "none yet"}`).join("\n")
+            : "no schedules. Ask the conductor to do something regularly, for example: every weekday at 9, check the open pull requests.",
+        );
+      } else {
+        const found = gateway.listSchedules().find((s) => s.name.toLowerCase() === target.toLowerCase());
+        if (!found) tell(`no schedule named "${target}"`);
+        else {
+          const runs = gateway.listScheduleRuns(found.name, 5);
+          tell(
+            runs.length
+              ? [`${found.name}: last ${runs.length} run${runs.length === 1 ? "" : "s"}`, ...runs.map((r) => `${new Date(r.startedAt).toLocaleString()} · ${RUN_STATUS[r.status]}${r.error ? ` · ${r.error}` : ""}${r.replies.at(-1) ? `\n  ${r.replies.at(-1)!.slice(0, 300)}` : ""}`)].join("\n")
+              : `${found.name} has not run yet. /schedules run ${found.name} starts it now.`,
+          );
+        }
+      }
+    } else if (name === "a") {
+      if (!args) tell("usage: /a <text>");
+      else if (!card) tell("there is no open card to answer");
+      else answer({ text: args });
+    } else gateway.chat(message);
+  };
+
+  // What can be completed. Schedules are read from the gateway on each render; they are few and always current.
+  const completion = useMemo(
+    () =>
+      complete(input, {
+        surface: "tui",
+        workflows: flows.workflows,
+        workflowAgent: flows.agent ?? undefined,
+        models,
+        schedules: gateway.listSchedules().map((s) => ({ name: s.name, paused: s.paused })),
+        workers: [...workers.values()].filter((w) => w.state !== "stopped" && w.state !== "failed").map((w) => ({ id: w.id, taskId: w.taskId, state: w.state })),
+        hasTextCard: Boolean(card?.allowText),
+      }),
+    [input, flows, models, workers, card, gateway, entries],
+  );
+  // Esc closes the list for this text only: any change to the text opens it again, even back to the same words.
+  useEffect(() => {
+    setDismissed(null);
+  }, [input]);
+  const shown = dismissed === input ? undefined : completion;
+  const items = shown?.items ?? [];
+  const active = pick.forInput === input ? pick : fresh(input);
+  const open = items.length > 0;
+  const highlighted = items[Math.min(active.hi, items.length - 1)];
+
+  useEffect(() => {
+    // The conductor's model catalogue is asked for the first time /model is typed; a failure leaves the list without values.
+    if (!/^\/models?\s/i.test(input) || askedModels.current) return;
+    askedModels.current = true;
+    gateway
+      .snapshot()
+      .then(({ models: settings }) => (settings.conductor.profile ? gateway.listModels(settings.conductor.profile) : []))
+      .then(setModels)
+      .catch(() => {});
+  }, [input, gateway]);
+
   useInput((typed, key) => {
     if (key.ctrl && typed === "c") {
       void gateway.shutdown().finally(() => exit());
       return;
     }
-    if (key.return) {
+    if (open && key.tab) {
+      if (highlighted) setInput(accepted(input, shown!, highlighted));
+    } else if (open && (key.upArrow || key.downArrow)) {
+      setPick(move(active, items.length, key.upArrow ? -1 : 1));
+    } else if (open && key.escape) {
+      setDismissed(input);
+    } else if (key.return) {
+      if (open && highlighted && enterAccepts(input, shown!, highlighted)) {
+        setInput(accepted(input, shown!, highlighted));
+        return;
+      }
       const message = input.trim();
       setInput("");
-      if (!message) return;
-      const reply = /^\/(?:a|answer)\s+(.+)$/s.exec(message);
-      if (message === "/clear") {
-        // No confirmation, even mid-turn: Ctrl+C is just as final here.
-        gateway
-          .clearConversation()
-          .then(({ cleared }) => !cleared && add({ who: "info", text: "nothing to clear" }))
-          .catch((error: Error) => add({ who: "info", text: `could not clear: ${error.message}` }));
-      } else if (message === "/ui") {
-        const link = gateway.loginLink();
-        openUrl?.(link);
-        add({ who: "info", text: `opening the web GUI. If no browser opens, use this one-time link: ${link}` });
-      } else if (/^\/models?(\s|$)/.test(message)) {
-        const [, who, ...words] = message.split(/\s+/);
-        const name = words.join(" ");
-        const key = who === "conductor" ? "conductorModel" : undefined;
-        if (!who) {
-          gateway
-            .snapshot()
-            .then(({ models }) => {
-              add({ who: "info", text: `${modelLine("conductor", models.conductor)}\nworkers run on whatever your agent and workflows are set up to use, unless you name a model for a piece of work or a routing rule does\nchange the conductor's with /model conductor <name>; "default" clears` });
-            })
-            .catch((error: Error) => add({ who: "info", text: `could not read the models: ${error.message}` }));
-        } else if (!key || !name) add({ who: "info", text: "usage: /model, /model conductor <name>; use \"default\" to clear. Workers have no default model: name one for a piece of work in chat." });
-        else {
-          gateway
-            .setModels({ [key]: name.toLowerCase() === "default" ? null : name })
-            .then(({ conductor }) => {
-              add({ who: "info", text: `the conductor now uses ${conductor.model ?? "the agent's default model"}` });
-            })
-            .catch((error: Error) => add({ who: "info", text: `could not change the model: ${error.message}` }));
-        }
-      } else if (/^\/schedules?(\s|$)/.test(message)) {
-        const [, first, ...rest] = message.split(/\s+/);
-        const action = ["run", "pause", "resume"].includes(first ?? "") ? first : undefined;
-        const name = (action ? rest : first ? [first, ...rest] : []).join(" ");
-        const tell = (text: string) => add({ who: "info", text });
-        const fail = (error: Error) => tell(`${error.message}`);
-        if (action && !name) tell(`usage: /schedules ${action} <name>`);
-        else if (action === "run") {
-          gateway.runScheduleNow(name).then((run) => tell(`schedule "${run.schedule}" is running now; see it with /schedules ${run.schedule}`)).catch(fail);
-        } else if (action) {
-          gateway.setSchedulePaused(name, action === "pause").then((info) => tell(`schedule "${info.name}" ${info.paused ? "paused" : "resumed"}`)).catch(fail);
-        } else if (!name) {
-          const all = gateway.listSchedules();
-          tell(
-            all.length
-              ? all.map((s) => `${s.name}: ${s.when} · ${s.paused ? "paused" : s.nextDue ? `next ${untilDue(s.nextDue)}` : "not scheduled"} · last run ${s.lastRunStatus ? RUN_STATUS[s.lastRunStatus] : "none yet"}`).join("\n")
-              : "no schedules. Ask the conductor to do something regularly, for example: every weekday at 9, check the open pull requests.",
-          );
-        } else {
-          const all = gateway.listSchedules();
-          const found = all.find((s) => s.name.toLowerCase() === name.toLowerCase());
-          if (!found) tell(`no schedule named "${name}"`);
-          else {
-            const runs = gateway.listScheduleRuns(found.name, 5);
-            tell(
-              runs.length
-                ? [`${found.name}: last ${runs.length} run${runs.length === 1 ? "" : "s"}`, ...runs.map((r) => `${new Date(r.startedAt).toLocaleString()} · ${RUN_STATUS[r.status]}${r.error ? ` · ${r.error}` : ""}${r.replies.at(-1) ? `\n  ${r.replies.at(-1)!.slice(0, 300)}` : ""}`)].join("\n")
-                : `${found.name} has not run yet. /schedules run ${found.name} starts it now.`,
-            );
-          }
-        }
-      } else if (reply) {
-        if (!card) add({ who: "info", text: "there is no open card to answer" });
-        else answer({ text: reply[1] });
-      } else gateway.chat(message);
+      if (message) submit(message);
     } else if (key.backspace || key.delete) {
       setInput((text) => text.slice(0, -1));
     } else if (card && input === "" && /^[1-9]$/.test(typed) && card.options[Number(typed) - 1]) {
@@ -278,7 +361,9 @@ export function App({ gateway, title, initialMessages = [], openUrl }: AppProps)
     return lines;
   }, [card, cards.length, chatWidth]);
 
-  const chatHeight = Math.max(4, size.rows - 6 - (card ? cardLines.length + 2 : 0));
+  // The list of commands takes its rows from the chat area, so nothing below it moves while it is open.
+  const popup = popupLines(input, shown, active, flows.agent ?? undefined, flows.workflows, size.columns - 2);
+  const chatHeight = Math.max(4, size.rows - 6 - (card ? cardLines.length + 2 : 0) - popup.length);
   const lines = useMemo(() => {
     const all: Array<{ who: Entry["who"]; text: string }> = [];
     const push = (entry: Entry) => {
@@ -297,10 +382,10 @@ export function App({ gateway, title, initialMessages = [], openUrl }: AppProps)
 
   const list = [...workers.values()];
   const running = list.filter((w) => w.state === "running" || w.state === "starting").length;
-  const status = `conductor ${conductor} · ${running} running · ${cards.length} card${cards.length === 1 ? "" : "s"} · /ui opens the browser`;
-  // /clear is named only when the line has room for it; the README lists it either way.
-  const withClear = `${status} · /clear starts over · /model · /schedules · Ctrl+C quits`;
-  const hint = withClear.length + input.length + 6 <= size.columns ? withClear : `${status} · Ctrl+C quits`;
+  const status = `conductor ${conductor} · ${running} running · ${cards.length} card${cards.length === 1 ? "" : "s"}`;
+  // The longest line that fits beside what is typed. The README lists everything either way.
+  const hints = [`${status} · / lists commands, Tab completes · Ctrl+C quits`, `${status} · / lists commands · Ctrl+C quits`, `/ lists commands · Ctrl+C quits`, "/ for commands"];
+  const hint = hints.find((line) => line.length + input.length + 6 <= size.columns) ?? "";
 
   return (
     <Box flexDirection="column" width={size.columns} height={size.rows - 1}>
@@ -335,6 +420,7 @@ export function App({ gateway, title, initialMessages = [], openUrl }: AppProps)
           ))}
         </Box>
       ) : null}
+      <Popup lines={popup} />
       <Box paddingX={1} justifyContent="space-between">
         <Text>
           <Text color="cyan">{"> "}</Text>

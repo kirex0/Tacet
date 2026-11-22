@@ -108,7 +108,10 @@ In the terminal UI:
 
 | Input | Effect |
 | --- | --- |
+| `/` | Lists the commands, then your own workflows. Keep typing to narrow the list; Up and Down move, Tab completes, Esc closes. After a command it lists the values that fit, such as model names, schedule names and open workers. |
 | a number, on an empty line | Picks that option on the card shown |
+| `/help` | One line for each command |
+| `/stop <worker> [now]` | Stops a worker after it writes a summary; `now` skips the summary |
 | `/a <text>` | Answers the card in your own words |
 | `/ui` | Opens the web GUI, signed in |
 | `/clear` | Starts a new conversation with the conductor. Workers, cards, rules and the ledger are kept. |
@@ -118,6 +121,8 @@ In the terminal UI:
 | `/schedules <name>` | The last 5 runs of one schedule, with the start of what the conductor said |
 | `/schedules run <name>`, `pause <name>`, `resume <name>` | Runs it now, or pauses or resumes its timer |
 | Ctrl+C | Quits. Workers are suspended, not lost. |
+
+The web GUI's message box does the same. Type `/` to list Tacet's commands (`/help`, `/clear`, `/model`, `/schedules`, `/stop`, `/a`, and `/board`, `/rules` and `/settings` to switch screen) and, under their own heading, your agent's workflows. The list narrows as you type, and after a command it offers the values that fit. Up and Down move, Tab completes, Enter completes when you have typed part of a name and sends otherwise, and Esc closes it.
 
 ## How it works
 
@@ -282,6 +287,8 @@ Set a limit to 0 to turn that test off.
 ### Running your own workflows
 
 Tell the conductor which workflow to use, for example "run /review on the payments change". It starts a worker on that command, with your request as its arguments. Ask "which workflows are available?" to see what your agent offers.
+
+You can also start a message with one of your workflows, for example `/review the payments change`. Tacet hands the message to the conductor with a note that you typed that command yourself, so it starts a worker on it. This only applies to commands your agent actually offers; any other message starting with `/` is sent as plain text. `GET /v1/commands` returns `{ "workflows": [{ "name", "description" }], "agent": "claude-code" }` for the default worker agent (names without the slash; an agent that cannot be asked gives an empty list). The first call can take a few seconds; after that the answer is cached for five minutes.
 
 - A question the workflow asks through the agent's own prompt (Claude Code's question prompt, for example) becomes a card. The worker waits for your answer.
 - A workflow that stops without finishing is shown as waiting. Its last message is on a card: type a reply to continue, or mark it as finished.
