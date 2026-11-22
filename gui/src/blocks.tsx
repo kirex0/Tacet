@@ -1,0 +1,170 @@
+import type { ReactNode } from "react";
+import type { ChatBlock, WorkerInfo } from "../../src/core/types.ts";
+import { Icon, PHASE_LABEL, phaseOf, StatusDot, Tile } from "./parts.tsx";
+
+type BlockOf<T extends ChatBlock["type"]> = Extract<ChatBlock, { type: T }>;
+
+const PLAN_LABEL = { done: "Done", doing: "In progress", todo: "To do" } as const;
+
+function Shell({ label, children }: { label: ReactNode; children: ReactNode }) {
+  return (
+    <li className="block">
+      <section className="card block-card">
+        {label && <div className="label">{label}</div>}
+        {children}
+      </section>
+    </li>
+  );
+}
+
+/** Rows come from the worker state the GUI already holds, so the block follows the workers as they change. */
+function Workers({ block, workers, onOpen }: { block: BlockOf<"workers">; workers: WorkerInfo[]; onOpen: (workerId: string) => void }) {
+  const rows = workers.filter((worker) => worker.taskId === block.task);
+  return (
+    <Shell label={block.title}>
+      {rows.length === 0 ? (
+        <p className="quiet">No workers on this task</p>
+      ) : (
+        <ul className="block-rows">
+          {rows.map((worker) => {
+            const phase = phaseOf(worker);
+            return (
+              <li key={worker.id} className="block-worker" data-phase={phase}>
+                <StatusDot phase={phase} />
+                <span className="block-main">{worker.agent}</span>
+                <span className="worker-phase">{PHASE_LABEL[phase]}</span>
+                <button className="ghost" onClick={() => onOpen(worker.id)} aria-label={`Open ${worker.agent} worker on ${worker.taskId}`}>
+                  Open
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </Shell>
+  );
+}
+
+function Changes({ block }: { block: BlockOf<"changes"> }) {
+  return (
+    <Shell
+      label={
+        <>
+          {block.title} · <span className="mono">{block.branch}</span>
+        </>
+      }
+    >
+      {block.files.length === 0 ? (
+        <p className="quiet">No files changed</p>
+      ) : (
+        <ul className="block-rows">
+          {block.files.map((file) => (
+            <li key={file.path} className="block-file">
+              <span className="mono block-main">{file.path}</span>
+              {file.added === null || file.removed === null ? (
+                <span className="block-count">binary</span>
+              ) : (
+                <span className="block-count">
+                  <span className="added">+{file.added}</span> <span className="removed">−{file.removed}</span>
+                </span>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+      {block.truncated && <p className="quiet">and more files not shown</p>}
+    </Shell>
+  );
+}
+
+function Plan({ block }: { block: BlockOf<"plan"> }) {
+  return (
+    <Shell label={block.title}>
+      <ul className="block-rows">
+        {block.items.map((item, index) => (
+          <li key={index} className="block-step" data-status={item.status}>
+            <span className="plan-mark" role="img" aria-label={PLAN_LABEL[item.status] ?? ""}>
+              {item.status === "done" && <Icon name="check" size={12} />}
+            </span>
+            <span className="block-main">{item.text}</span>
+          </li>
+        ))}
+      </ul>
+    </Shell>
+  );
+}
+
+function Link({ block }: { block: BlockOf<"link"> }) {
+  const about = [block.source, block.state].filter(Boolean).join(" · ");
+  const body = (
+    <>
+      <Tile tone="accent">
+        <Icon name="link" size={22} />
+      </Tile>
+      <span className="block-main">
+        <strong>{block.title}</strong>
+        {about && <span className="block-about">{about}</span>}
+      </span>
+    </>
+  );
+  // The gateway only stores http and https links; anything else is shown but never made clickable.
+  return (
+    <li className="block">
+      {/^https?:\/\//i.test(block.url) ? (
+        <a className="card block-card block-link" href={block.url} target="_blank" rel="noopener noreferrer">
+          {body}
+        </a>
+      ) : (
+        <div className="card block-card block-link">{body}</div>
+      )}
+    </li>
+  );
+}
+
+function Table({ block }: { block: BlockOf<"table"> }) {
+  return (
+    <Shell label={block.title}>
+      <div className="block-scroll">
+        <table>
+          <thead>
+            <tr>
+              {block.columns.map((column, index) => (
+                <th key={index} scope="col">
+                  {column}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {block.rows.map((row, r) => (
+              <tr key={r}>
+                {row.map((cell, c) => (
+                  <td key={c}>{cell}</td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </Shell>
+  );
+}
+
+/** One structured block under the conductor's reply. Every field is rendered as text. */
+export function Block({ block, workers, onOpen }: { block: ChatBlock; workers: WorkerInfo[]; onOpen: (workerId: string) => void }) {
+  switch (block.type) {
+    case "workers":
+      return <Workers block={block} workers={workers} onOpen={onOpen} />;
+    case "changes":
+      return <Changes block={block} />;
+    case "plan":
+      return <Plan block={block} />;
+    case "link":
+      return <Link block={block} />;
+    case "table":
+      return <Table block={block} />;
+    default:
+      // A type this GUI does not know, from a newer gateway: show nothing.
+      return null;
+  }
+}

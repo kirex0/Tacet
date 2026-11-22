@@ -1,6 +1,7 @@
 import { Box, Text, useApp, useInput } from "ink";
 import { useEffect, useMemo, useState } from "react";
-import type { Card, ConductorState, GatewayEvent, WorkerInfo } from "../core/types.js";
+import type { Card, ChatBlock, ConductorState, GatewayEvent, WorkerInfo } from "../core/types.js";
+import { blockLines, wrap } from "./blocks.js";
 
 /** The part of the gateway the TUI needs. An HTTP client can stand in for it later. */
 export interface TuiGateway {
@@ -11,10 +12,7 @@ export interface TuiGateway {
   shutdown(): Promise<void>;
 }
 
-interface Entry {
-  who: "you" | "conductor" | "info";
-  text: string;
-}
+type Entry = { who: "you" | "conductor" | "info"; text: string } | { who: "block"; block: ChatBlock };
 
 export interface AppProps {
   gateway: TuiGateway;
@@ -26,26 +24,6 @@ export interface AppProps {
 }
 
 const WORKER_PANE = 34;
-
-function wrap(text: string, width: number): string[] {
-  const lines: string[] = [];
-  for (const paragraph of text.split("\n")) {
-    let line = "";
-    for (const word of paragraph.split(" ")) {
-      if (line && line.length + 1 + word.length > width) {
-        lines.push(line);
-        line = "";
-      }
-      line = line ? `${line} ${word}` : word;
-      while (line.length > width) {
-        lines.push(line.slice(0, width));
-        line = line.slice(width);
-      }
-    }
-    lines.push(line);
-  }
-  return lines;
-}
 
 const stateColor = (worker: WorkerInfo) =>
   worker.waitingOn
@@ -87,6 +65,9 @@ export function App({ gateway, title, initialMessages = [], openUrl }: AppProps)
           break;
         case "chat.delta":
           setStreaming((text) => text + event.text);
+          break;
+        case "chat.block":
+          add({ who: "block", block: event.block });
           break;
         case "conductor.state":
           setConductor(event.state);
@@ -187,13 +168,18 @@ export function App({ gateway, title, initialMessages = [], openUrl }: AppProps)
   const lines = useMemo(() => {
     const all: Array<{ who: Entry["who"]; text: string }> = [];
     const push = (entry: Entry) => {
+      if (entry.who === "block") {
+        // Drawn from current worker state on every render, so a workers block stays live.
+        for (const text of blockLines(entry.block, workers.values(), chatWidth)) all.push({ who: "block", text });
+        return;
+      }
       const label = entry.who === "info" ? "" : `${entry.who}: `;
       for (const text of wrap(label + entry.text, chatWidth)) all.push({ who: entry.who, text });
     };
     entries.forEach(push);
     if (streaming.trim()) push({ who: "conductor", text: streaming });
     return all.slice(-chatHeight);
-  }, [entries, streaming, chatWidth, chatHeight]);
+  }, [entries, streaming, workers, chatWidth, chatHeight]);
 
   const list = [...workers.values()];
   const running = list.filter((w) => w.state === "running" || w.state === "starting").length;
