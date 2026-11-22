@@ -180,6 +180,22 @@ Checks are listed in `.tacet/config.json`. If you list none, Tacet uses the `typ
 
 Check runs are done one at a time across workers, since test suites often share ports and caches.
 
+### Stuck workers
+
+Tacet watches every running worker, so one that is going nowhere does not burn turns unnoticed.
+
+- **Repeating itself:** after the same tool call six times in a row, with the same arguments, the worker is interrupted and told to try something else. If it does it again, you get a card.
+- **Silent:** after 15 minutes with no output, you get a card that says what it last started.
+- **One very long turn:** after 60 minutes in a single turn, you get a card.
+
+The card offers three answers: keep waiting, interrupt it and ask where it is, or stop it and get a summary. You can also type a message, which interrupts the worker and is put to it straight away. A worker that is waiting on you is never counted as silent.
+
+```json
+{ "watch": { "repeatLimit": 6, "silentMinutes": 15, "maxTurnMinutes": 60 } }
+```
+
+Set a limit to 0 to turn that test off.
+
 ### Running your own workflows
 
 Tell the conductor which workflow to use, for example "run /review on the payments change". It starts a worker on that command, with your request as its arguments. Ask "which workflows are available?" to see what your agent offers.

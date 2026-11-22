@@ -11,6 +11,7 @@ export interface Settings {
   alwaysHuman: string[];
   budget: { maxTurnsPerTask?: number; maxTurnsPerDay?: number };
   checks: Array<{ name: string; command: string }>;
+  watch: { repeatLimit: number; silentMinutes: number; maxTurnMinutes: number };
   turnsToday: number;
   profiles: Array<{ name: string; agent: string; tags: string[]; available: boolean }>;
   rules: Rule[];
@@ -81,6 +82,11 @@ export function reduce(state: State, action: Action): State {
     case "worker.turn_started":
     case "worker.turn_ended":
       return { ...next, workers: put(event.worker) };
+    case "worker.stuck": {
+      const worker = state.workers[event.workerId];
+      const line = event.stuck?.reason === "repeating" && !worker?.stuck ? `Worker ${event.workerId} was interrupted: ${event.stuck.detail}` : "";
+      return { ...next, workers: worker ? put({ ...worker, stuck: event.stuck }) : state.workers, lines: line ? info(line) : state.lines };
+    }
     case "worker.checks": {
       const worker = state.workers[event.workerId];
       const { status, checks } = event.verification;

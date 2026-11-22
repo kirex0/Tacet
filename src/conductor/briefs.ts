@@ -94,6 +94,17 @@ You have two tools from the "tacet-worker" MCP server:
 
 export const followUp = (message: string): string => `Message from the conductor:\n${message}`;
 
+/** Sent to a worker that was interrupted for making the same tool call over and over. */
+export const repeatNudge = (call: string, times: number) =>
+  `Tacet interrupted you: you made the same tool call ${times} times in a row (${call}). Repeating it will not change the result.
+
+Stop and work out why it is not doing what you expect, then take a different approach. If you cannot get past it, call "report" with status "blocked" and say exactly what is in the way.`;
+
+/** Sent to a worker the human interrupted to find out where it is. */
+export const WHERE_PROMPT = `Tacet interrupted you because you have been going for a long time and the human wants to know where you are.
+
+Say in two or three sentences what you were doing and whether anything is in the way. Then carry on with the task. If you are blocked, call "report" with status "blocked" and say what is in the way.`;
+
 /** Sent to a worker that is stopped part-way, so what it did and where it left off are not lost. */
 export const STOP_PROMPT = `Tacet: the human has stopped this task. Stop now. Do not continue the work, and do not run anything that changes files.
 

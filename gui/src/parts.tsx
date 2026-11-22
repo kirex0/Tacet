@@ -171,6 +171,7 @@ const KIND: Record<Card["kind"], { label: string; icon: IconName }> = {
   conductor: { label: "The conductor is asking", icon: "question" },
   budget: { label: "Budget", icon: "gauge" },
   workflow: { label: "A workflow is waiting", icon: "chat" },
+  stuck: { label: "A worker may be stuck", icon: "bell" },
 };
 
 /** Something only the human can decide. The one element allowed to stand out. */

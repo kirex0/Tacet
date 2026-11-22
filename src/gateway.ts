@@ -5,7 +5,7 @@ import type { AgentAdapter, AgentAnswer, AgentCommand, AgentQuestion, AgentSessi
 import { detectAvailable } from "./agents/detect.js";
 import { MAX_BLOCKS_PER_TURN, parseBlock, type BlockBody, type BlockRequest } from "./conductor/blocks.js";
 import { runCheck, type Check } from "./checks.js";
-import { composeTurn, followUp, newConversationNote, STOP_PROMPT, workerBrief, workflowBrief, type Inbound } from "./conductor/briefs.js";
+import { composeTurn, followUp, newConversationNote, repeatNudge, STOP_PROMPT, WHERE_PROMPT, workerBrief, workflowBrief, type Inbound } from "./conductor/briefs.js";
 import { guiDir, nodeScript } from "./config.js";
 import type {
   AgentProfile,
@@ -18,6 +18,7 @@ import type {
   PermissionDecision,
   PermissionRequest,
   Rule,
+  Stuck,
   Verification,
   WorkerInfo,
   WorkerReport,
@@ -40,6 +41,18 @@ export interface Budget {
   maxTurnsPerTask?: number;
   /** Most worker turns per calendar day across the project. */
   maxTurnsPerDay?: number;
+}
+
+/** When a running worker counts as stuck. A limit of 0 turns that test off. */
+export interface Watch {
+  /** Times in a row a worker may make the same tool call before it is interrupted. Default 6. */
+  repeatLimit?: number;
+  /** Minutes a running worker may produce nothing before the human is asked. Default 15. */
+  silentMinutes?: number;
+  /** Minutes one turn may run before the human is asked. Default 60. */
+  maxTurnMinutes?: number;
+  /** How often running workers are looked at. Default 15 seconds. */
+  intervalMs?: number;
 }
 
 export interface GatewayOptions {
@@ -74,6 +87,7 @@ export interface GatewayOptions {
   checkTimeoutMs?: number;
   /** How many times failing checks go back to the worker before the failure is reported. Default 1. */
   maxFixRounds?: number;
+  watch?: Watch;
 }
 
 export interface StartWorkerRequest {
@@ -103,6 +117,8 @@ type CardAction =
   | { type: "budget"; limit: "task" | "day"; taskId?: string; extra: number }
   /** A workflow worker ended its turn without reporting: the human's reply is its next turn. */
   | { type: "workflow_input"; workerId: string }
+  /** A worker looks stuck: keep waiting, interrupt it, or stop it. */
+  | { type: "stuck"; workerId: string }
   /** Answered through a live callback; cannot outlive the agent process that is waiting. */
   | { type: "permission" };
 
@@ -120,7 +136,7 @@ interface LiveWorker {
   turnText: string;
   /** The worker reported or asked this turn, so its last message is not needed as a fallback report. */
   handedOff: boolean;
-  tools: Map<string, { title: string; status?: string }>;
+  tools: Map<string, { title: string; status?: string; input?: string }>;
   /** The turn loop while it runs, so a stop can wait for the interrupted turn to wind down. */
   loop?: Promise<void>;
   /** The stop in progress, so a second request joins it and does not start another. */
@@ -133,6 +149,15 @@ interface LiveWorker {
   abortChecks?: AbortController;
   /** True from the moment a "done" report is held for checking until it is delivered or sent back. */
   verifying?: boolean;
+  /** When the worker last produced anything, and when its turn began: what the watchdog measures from. */
+  lastActivity?: number;
+  turnBegan?: number;
+  /** The tool call it last finished, and how many times in a row it has made it. */
+  repeat?: { key: string; title: string; count: number };
+  /** It has been interrupted once for repeating itself; the next time goes to the human. */
+  nudged?: boolean;
+  /** The turn in flight is being cancelled so a message can be put in front of the worker now. */
+  interrupting?: boolean;
 }
 
 interface StoredWorker {
@@ -215,6 +240,7 @@ export class Gateway {
   private readonly workflows = new Map<string, { at: number; commands: AgentCommand[] }>();
   /** Serialises check runs across workers. */
   private checkChain: Promise<unknown> = Promise.resolve();
+  private watchTimer?: NodeJS.Timeout;
   /** Per task: the agent the human chose on a card. */
   private readonly agentChoice = new Map<string, string>();
   /** Extra turns the human granted today, per limit. */
@@ -272,6 +298,8 @@ export class Gateway {
       { port: this.options.port, routes: createApi(this, guiDir) },
     );
     await this.recover();
+    this.watchTimer ??= setInterval(() => this.watchWorkers(), this.options.watch?.intervalMs ?? 15_000);
+    this.watchTimer.unref();
   }
 
   /** Base URL of the API and GUI, once listening. */
@@ -314,6 +342,11 @@ export class Gateway {
       alwaysHuman: [...this.alwaysHuman],
       budget: this.options.budget ?? {},
       checks: (this.options.checks ?? []).map((c) => ({ name: c.name, command: c.command })),
+      watch: {
+        repeatLimit: this.options.watch?.repeatLimit ?? 6,
+        silentMinutes: this.options.watch?.silentMinutes ?? 15,
+        maxTurnMinutes: this.options.watch?.maxTurnMinutes ?? 60,
+      },
       turnsToday: this.turnsToday(),
       profiles: this.options.profiles.map((p) => ({ name: p.name, agent: p.agent, tags: p.tags ?? [], available: this.available.includes(p.name) })),
       rules: this.rules.list(),
@@ -630,6 +663,22 @@ export class Gateway {
         this.emit({ type: "question.answered", workerId: worker.info.id, questionId: card.id, by: "human", answer: reply });
         // Sent as the human wrote it: the workflow is expecting their words, not a message about them.
         this.enqueue(worker, reply);
+        return;
+      }
+      case "stuck": {
+        const worker = this.live.get(action.workerId);
+        if (!answer || !worker || !isOpen(worker.info)) return;
+        if (answer.optionId === "stop") {
+          void this.stopWorker(worker.info.id);
+          return;
+        }
+        // Either way the clock starts again, so the same card is not raised a moment later.
+        worker.lastActivity = Date.now();
+        worker.turnBegan = Date.now();
+        worker.repeat = undefined;
+        this.setStuck(worker, undefined);
+        if (answer.optionId === "wait") return;
+        await this.interrupt(worker, answer.text ? `Message from the human:\n${answer.text}` : WHERE_PROMPT);
         return;
       }
       case "agent_choice": {
@@ -973,6 +1022,8 @@ export class Gateway {
    */
   async shutdown(): Promise<void> {
     this.closing = true;
+    clearInterval(this.watchTimer);
+    this.watchTimer = undefined;
     for (const timer of this.questionTimers.values()) clearTimeout(timer);
     await Promise.all(
       [...this.live.values()].map(async (worker) => {
@@ -1553,14 +1604,118 @@ export class Gateway {
       worker.transcript = (worker.transcript + update.text).slice(-TRANSCRIPT_LIMIT);
     } else if (update.kind === "tool") {
       const known = worker.tools.get(update.toolCallId);
-      worker.tools.set(update.toolCallId, {
+      const tool = {
         title: update.title ?? known?.title ?? update.toolCallId.slice(0, 8),
         status: update.status ?? known?.status,
-      });
+        input: update.input ?? known?.input,
+      };
+      worker.tools.set(update.toolCallId, tool);
+      const finished = (status?: string) => status === "completed" || status === "failed";
+      if (finished(tool.status) && !finished(known?.status)) this.countRepeat(worker, tool);
     } else if (update.kind === "usage") {
       worker.info.usage = { ...worker.info.usage, ...update.usage };
     }
+    worker.lastActivity = Date.now();
+    // Output after a silence answers the question the card was asking.
+    if (worker.info.stuck?.reason === "silent") this.clearStuck(worker);
     this.emit({ type: "worker.update", workerId: worker.info.id, update });
+  }
+
+  // ---- watchdog -----------------------------------------------------------
+
+  /** Counts identical tool calls in a row. The same call with the same arguments cannot give a new answer. */
+  private countRepeat(worker: LiveWorker, tool: { title: string; input?: string }): void {
+    const limit = this.options.watch?.repeatLimit ?? 6;
+    const key = `${tool.title}\n${tool.input ?? ""}`;
+    worker.repeat = worker.repeat?.key === key ? { ...worker.repeat, count: worker.repeat.count + 1 } : { key, title: tool.title, count: 1 };
+    if (limit <= 0 || worker.repeat.count < limit || worker.info.state !== "running" || worker.info.stopping || worker.interrupting) return;
+    const { title, count } = worker.repeat;
+    worker.repeat = undefined;
+    if (!worker.nudged) {
+      // Once, the worker is told directly. It usually only needs to hear it.
+      worker.nudged = true;
+      this.setStuck(worker, { reason: "repeating", detail: `It made the same tool call ${count} times in a row (${title}) and was told to try something else.`, since: now() });
+      void this.interrupt(worker, repeatNudge(title, count));
+      return;
+    }
+    this.askAboutStuck(worker, "repeating", `It is making the same tool call over and over (${title}), and has already been told once to try something else.`);
+  }
+
+  /** Looks at every running worker for one that has gone quiet or has been in one turn too long. */
+  private watchWorkers(): void {
+    if (this.closing) return;
+    const watch = this.options.watch ?? {};
+    const silentMs = (watch.silentMinutes ?? 15) * 60_000;
+    const turnMs = (watch.maxTurnMinutes ?? 60) * 60_000;
+    const minutes = (ms: number) => {
+      const m = Math.round(ms / 60_000);
+      return m >= 1 ? `${m} minute${m === 1 ? "" : "s"}` : `${Math.round(ms / 1000)} seconds`;
+    };
+    const at = Date.now();
+    for (const worker of this.live.values()) {
+      const { info } = worker;
+      if (info.state !== "running" || info.stopping || worker.verifying || worker.interrupting) continue;
+      // A worker waiting on the human is quiet for a good reason, and one already asked about is not asked again.
+      if ([...this.cards.values()].some((c) => c.status === "open" && c.workerId === info.id)) continue;
+      const quiet = at - (worker.lastActivity ?? at);
+      const turn = at - (worker.turnBegan ?? at);
+      if (silentMs > 0 && quiet >= silentMs) {
+        const running = [...worker.tools.values()].reverse().find((t) => t.status === "in_progress" || t.status === "pending");
+        this.askAboutStuck(worker, "silent", `It has produced nothing for ${minutes(quiet)}.${running ? ` The last thing it started was: ${running.title}.` : ""}`);
+      } else if (turnMs > 0 && turn >= turnMs) {
+        this.askAboutStuck(worker, "long_turn", `It has been working on one turn for ${minutes(turn)} without finishing or reporting.`);
+      }
+    }
+  }
+
+  private setStuck(worker: LiveWorker, stuck: Stuck | undefined): void {
+    if (!stuck && !worker.info.stuck) return;
+    worker.info.stuck = stuck;
+    this.emit({ type: "worker.stuck", workerId: worker.info.id, stuck });
+  }
+
+  /** The worker is moving again, or its turn is over: the question no longer needs an answer. */
+  private clearStuck(worker: LiveWorker): void {
+    if (!worker.info.stuck) return;
+    this.setStuck(worker, undefined);
+    this.expireCards((card) => card.kind === "stuck" && card.workerId === worker.info.id);
+  }
+
+  private askAboutStuck(worker: LiveWorker, reason: Stuck["reason"], detail: string): void {
+    const { info } = worker;
+    this.setStuck(worker, { reason, detail, since: now() });
+    const said = worker.turnText.trim().slice(-400);
+    this.raiseCard(
+      {
+        kind: "stuck",
+        title: `Worker ${info.id} on ${info.taskId} may be stuck`,
+        body: `${detail}${said ? `\n\nThe last thing it said:\n${said}` : ""}`,
+        options: [
+          { id: "wait", label: "Keep waiting" },
+          { id: "nudge", label: "Interrupt and ask where it is" },
+          { id: "stop", label: "Stop it and get a summary" },
+        ],
+        // Their own words interrupt the worker and are put to it as a message.
+        allowText: true,
+        workerId: info.id,
+        taskId: info.taskId,
+      },
+      { type: "stuck", workerId: info.id },
+    );
+  }
+
+  /** Puts a message in front of a worker now, cutting short the turn in flight instead of waiting for it. */
+  private async interrupt(worker: LiveWorker, message: string): Promise<void> {
+    if (!isOpen(worker.info)) return;
+    if (!worker.session || worker.info.state !== "running") {
+      this.enqueue(worker, message);
+      return;
+    }
+    worker.queue.unshift(message);
+    worker.interrupting = true;
+    // An agent that ignores the cancel must not leave the worker unwatched for good.
+    setTimeout(() => (worker.interrupting = false), 30_000).unref();
+    await worker.session.cancel().catch(() => {});
   }
 
   private startSession(worker: LiveWorker, profile: AgentProfile, resumeSessionId?: string): Promise<AgentSession> {
@@ -1630,6 +1785,8 @@ export class Gateway {
         void this.options.storage.put("state", "dayUsage", this.dayUsage);
         worker.turnText = "";
         worker.handedOff = false;
+        worker.lastActivity = worker.turnBegan = Date.now();
+        worker.repeat = undefined;
         await this.saveWorker(worker);
         this.emit({ type: "worker.turn_started", worker: { ...info } });
 
@@ -1638,6 +1795,17 @@ export class Gateway {
         if ((info.state as string) === "stopped" || this.closing || info.stopping) return;
         info.stopReason = stopReason;
         worker.current = undefined;
+        const interrupted = worker.interrupting && stopReason === "cancelled";
+        worker.interrupting = false;
+        if (interrupted) {
+          // Cut short on purpose: the message that interrupted it is at the front of the queue and runs next.
+          info.state = "idle";
+          await this.saveWorker(worker);
+          this.emit({ type: "worker.turn_ended", worker: { ...info } });
+          continue;
+        }
+        worker.nudged = false;
+        this.clearStuck(worker);
 
         if (!worker.handedOff && info.command && stopReason === "end_turn") {
           // A workflow that stops without reporting is usually asking something. The human decides which.
@@ -1792,6 +1960,7 @@ export class Gateway {
     worker.current = undefined;
     worker.info.endedAt = now();
     worker.info.waitingOn = undefined;
+    worker.info.stuck = undefined;
     for (const question of this.questions.values()) {
       if (question.workerId === worker.info.id && question.open) {
         question.open = false;

@@ -4,7 +4,7 @@ import { AcpAdapter } from "./adapters/acp.js";
 import { detectChecks, type Check } from "./checks.js";
 import { defaultProfiles } from "./config.js";
 import type { AgentProfile } from "./core/types.js";
-import { Gateway, type Budget } from "./gateway.js";
+import { Gateway, type Budget, type Watch } from "./gateway.js";
 import type { TrustMode } from "./policy/trust.js";
 import { LocalTokenAuth } from "./providers/auth.js";
 import { LocalProcessRunner } from "./providers/runner.js";
@@ -30,6 +30,12 @@ export interface ProjectConfig {
   checkTimeoutSeconds?: number;
   /** How many times failing checks are sent back to the worker before the failure is reported. Default 1. */
   maxFixRounds?: number;
+  /**
+   * When a running worker counts as stuck: the same tool call `repeatLimit` times in a row (default 6),
+   * nothing produced for `silentMinutes` (default 15), or one turn longer than `maxTurnMinutes` (default 60).
+   * A limit of 0 turns that test off.
+   */
+  watch?: Watch;
   /** Extra agent profiles, or replacements for built-in ones of the same name. */
   profiles?: AgentProfile[];
 }
@@ -127,6 +133,7 @@ export function createGateway(flags: Flags): { gateway: Gateway; settings: Resol
     checks: config.checks ?? detectChecks(settings.projectRoot),
     checkTimeoutMs: config.checkTimeoutSeconds ? config.checkTimeoutSeconds * 1000 : undefined,
     maxFixRounds: config.maxFixRounds,
+    watch: config.watch,
   });
   return { gateway, settings };
 }
