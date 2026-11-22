@@ -83,6 +83,8 @@ export function reduce(state: State, action: Action): State {
     case "worker.turn_started":
     case "worker.turn_ended":
       return { ...next, workers: put(event.worker) };
+    case "pr.changed":
+      return { ...next, lines: info(`Pull request #${event.pr.number} for ${event.pr.task}: ${event.note}`) };
     case "worker.overlap": {
       const worker = state.workers[event.workerId];
       const other = event.overlaps.at(-1)?.with;
