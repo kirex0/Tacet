@@ -346,6 +346,17 @@ test("two agents on one task share a contract and merge into one integration bra
   assert.deepEqual(third.conflicts, ["app.txt"]);
   assert.equal(git(integration, "status", "--porcelain"), "", "the failed merge was aborted cleanly");
 
+  // A later worker on the same task starts from the merged work, not from the original code.
+  const later = (await gateway.handleTool(conductor, "worker_start", { task: "SHOP-1", brief: "polish", profile: "beta" })) as { worker_id: string };
+  await settle();
+  assert.ok(existsSync(join(cwd(later.worker_id), "api.txt")) && existsSync(join(cwd(later.worker_id), "ui.txt")));
+  // Stopping it removes its empty worktree; the clashing worker's unmerged change is kept.
+  await gateway.stopWorker(later.worker_id);
+  await gateway.stopWorker(clash.worker_id);
+  assert.equal(gateway.readWorker(later.worker_id).worker.workspaceRemoved, true);
+  assert.notEqual(gateway.readWorker(clash.worker_id).worker.workspaceRemoved, true);
+  assert.ok(existsSync(join(cwd(clash.worker_id), "app.txt")));
+
   // The human's own checkout and branch were never touched.
   assert.equal(readFileSync(join(repo, "app.txt"), "utf8"), "base\n");
   assert.equal(git(repo, "rev-parse", "--abbrev-ref", "HEAD"), "main");

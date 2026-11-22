@@ -29,6 +29,13 @@ import { createApi } from "./server/api.js";
 import { startToolServer, type ToolServer } from "./server/http.js";
 import { describeTickets, detectTickets } from "./tickets.js";
 
+export interface Budget {
+  /** Most turns all workers on one task may take in total. */
+  maxTurnsPerTask?: number;
+  /** Most worker turns per calendar day across the project. */
+  maxTurnsPerDay?: number;
+}
+
 export interface GatewayOptions {
   auth: AuthProvider;
   storage: StorageProvider;
@@ -53,6 +60,7 @@ export interface GatewayOptions {
   rulesFile?: string;
   /** Preferred port for the API and GUI. Default: any free port. */
   port?: number;
+  budget?: Budget;
 }
 
 export interface StartWorkerRequest {
@@ -70,10 +78,25 @@ export interface StartWorkerRequest {
 type Caller = { role: "conductor" } | { role: "worker"; workerId: string };
 type CardAnswer = { optionId?: string; text?: string };
 
+/** What answering a card does. Stored with the card, so cards keep working after a restart. */
+type CardAction =
+  | { type: "question"; questionId: string }
+  | { type: "rule_add"; rule: Omit<Rule, "id" | "createdAt"> }
+  | { type: "rule_remove"; ruleId: string }
+  | { type: "agent_choice"; taskId: string; scope: string; waiting: StartWorkerRequest[] }
+  | { type: "conductor"; title: string }
+  | { type: "budget"; limit: "task" | "day"; taskId?: string; extra: number }
+  /** Answered through a live callback; cannot outlive the agent process that is waiting. */
+  | { type: "permission" };
+
 interface LiveWorker {
   info: WorkerInfo;
   session?: AgentSession;
+  /** True while a session is being started or resumed for this worker. */
+  opening: boolean;
   queue: string[];
+  /** The message of the turn in flight, kept so a restart can redo a first turn. */
+  current?: string;
   pumping: boolean;
   /** Everything the worker has said, bounded. */
   transcript: string;
@@ -81,6 +104,13 @@ interface LiveWorker {
   /** The worker reported or asked this turn, so its last message is not needed as a fallback report. */
   handedOff: boolean;
   tools: Map<string, { title: string; status?: string }>;
+}
+
+interface StoredWorker {
+  info: WorkerInfo;
+  queue: string[];
+  current?: string;
+  transcript: string;
 }
 
 interface Question {
@@ -92,13 +122,26 @@ interface Question {
   recommendation?: string;
   open: boolean;
   cardId?: string;
-  timer?: NodeJS.Timeout;
+  askedAt: string;
+}
+
+/** The structured record the conductor keeps per task, so it does not rely on its own memory. */
+export interface LedgerEntry {
+  task: string;
+  goal?: string;
+  phase?: string;
+  nextStep?: string;
+  contract?: string;
+  notes: string[];
+  rejected: string[];
+  updatedAt: string;
 }
 
 export const DEFAULT_ALWAYS_HUMAN = ["acceptance_criteria", "scope", "destructive", "spend_or_publish"];
 
 const TRANSCRIPT_LIMIT = 20_000;
 const now = () => new Date().toISOString();
+const today = () => new Date().toISOString().slice(0, 10);
 const shortId = () => randomUUID().slice(0, 6);
 const asString = (value: unknown, name: string): string => {
   if (typeof value !== "string" || !value.trim()) throw new Error(`"${name}" must be a non-empty string`);
@@ -108,6 +151,7 @@ const optionalString = (value: unknown): string | undefined =>
   typeof value === "string" && value.trim() ? value.trim() : undefined;
 const stringList = (value: unknown): string[] =>
   Array.isArray(value) ? value.filter((v): v is string => typeof v === "string" && v.trim() !== "").map((v) => v.trim()) : [];
+const isOpen = (info: WorkerInfo) => info.state !== "failed" && info.state !== "stopped";
 
 /** Owns every agent session. Front ends only send commands here and render the event stream. */
 export class Gateway {
@@ -115,22 +159,30 @@ export class Gateway {
   private readonly listeners = new Set<(event: GatewayEvent) => void>();
   private readonly tokens = new Map<string, Caller>();
   private readonly cards = new Map<string, Card>();
-  private readonly cardHandlers = new Map<string, (answer: CardAnswer | undefined) => void | Promise<void>>();
+  private readonly cardActions = new Map<string, CardAction>();
+  private readonly permissionWaiters = new Map<string, (answer: CardAnswer | undefined) => void>();
   private readonly questions = new Map<string, Question>();
-  private readonly contracts = new Map<string, string>();
+  private readonly questionTimers = new Map<string, NodeJS.Timeout>();
+  private readonly ledger = new Map<string, LedgerEntry>();
   private readonly loginCodes = new Map<string, number>();
-  /** Per task: the agent the human chose, or the open card and the starts waiting on it. */
-  private readonly agentChoice = new Map<string, { profile?: string; cardId?: string; waiting: StartWorkerRequest[] }>();
+  /** Per task: the agent the human chose on a card. */
+  private readonly agentChoice = new Map<string, string>();
+  /** Extra turns the human granted today, per limit. */
+  private readonly budgetExtra = { day: 0, task: new Map<string, number>() };
+  private dayUsage = { date: today(), turns: 0 };
   private readonly rules: RuleStore;
   private readonly trustMode: TrustMode;
   private readonly alwaysHuman: Set<string>;
   private available: string[] = [];
   private toolServer?: ToolServer;
+  private closing = false;
   /** Serialises event writes so sequence numbers match arrival order. */
   private eventChain: Promise<unknown> = Promise.resolve();
 
   private readonly conductor = {
     session: undefined as AgentSession | undefined,
+    /** Session to try to reattach to after a restart. */
+    resumeId: undefined as string | undefined,
     queue: [] as Inbound[],
     busy: false,
     first: true,
@@ -149,7 +201,7 @@ export class Gateway {
     if (options.defaultWorkerProfile) this.profile(options.defaultWorkerProfile);
   }
 
-  /** Loads rules, detects usable agents and starts the loopback endpoint the injected MCP servers call. */
+  /** Loads rules, detects usable agents, starts the HTTP server and picks up whatever an earlier run left behind. */
   async listen(): Promise<void> {
     await this.rules.load();
     this.available = this.options.availableProfiles ?? (await detectAvailable(this.options.profiles));
@@ -161,6 +213,7 @@ export class Gateway {
       },
       { port: this.options.port, routes: createApi(this, guiDir) },
     );
+    await this.recover();
   }
 
   /** Base URL of the API and GUI, once listening. */
@@ -201,6 +254,8 @@ export class Gateway {
       defaultWorkerProfile: this.options.defaultWorkerProfile ?? null,
       maxWorkers: this.options.maxWorkers ?? 8,
       alwaysHuman: [...this.alwaysHuman],
+      budget: this.options.budget ?? {},
+      turnsToday: this.turnsToday(),
       profiles: this.options.profiles.map((p) => ({ name: p.name, agent: p.agent, tags: p.tags ?? [], available: this.available.includes(p.name) })),
       rules: this.rules.list(),
     };
@@ -229,8 +284,122 @@ export class Gateway {
   isQuiet(): boolean {
     if (this.conductor.busy || this.conductor.queue.length > 0) return false;
     return [...this.live.values()].every(
-      (w) => w.queue.length === 0 && w.info.state !== "starting" && w.info.state !== "running",
+      (w) => !w.opening && (w.queue.length === 0 || !isOpen(w.info)) && w.info.state !== "starting" && w.info.state !== "running",
     );
+  }
+
+  // ---- restart recovery ---------------------------------------------------
+
+  /**
+   * Restores what an earlier run stored. Workers with work outstanding are reattached now;
+   * idle ones are reattached only when something is sent to them.
+   */
+  private async recover(): Promise<void> {
+    const { storage } = this.options;
+    const stored = await storage.list<StoredWorker>("workers");
+    const cards = await storage.list<{ card: Card; action?: CardAction }>("cards");
+    const conductor = await storage.get<{ sessionId?: string; queue: Inbound[] }>("conductor", "state");
+    if (stored.length === 0 && cards.length === 0 && !conductor) return;
+
+    for (const entry of await storage.list<LedgerEntry>("ledger")) this.ledger.set(entry.task, entry);
+    for (const [task, profile] of Object.entries((await storage.get<Record<string, string>>("state", "agentChoice")) ?? {})) {
+      this.agentChoice.set(task, profile);
+    }
+    const usage = await storage.get<{ date: string; turns: number }>("state", "dayUsage");
+    if (usage?.date === today()) this.dayUsage = usage;
+
+    for (const record of stored) {
+      this.live.set(record.info.id, {
+        info: record.info,
+        opening: false,
+        queue: record.queue,
+        current: record.current,
+        pumping: false,
+        transcript: record.transcript,
+        turnText: "",
+        handedOff: false,
+        tools: new Map(),
+      });
+    }
+    for (const question of await storage.list<Question>("questions")) {
+      this.questions.set(question.id, question);
+      if (question.open) this.armQuestionTimer(question);
+    }
+    let openCards = 0;
+    for (const { card, action } of cards) {
+      this.cards.set(card.id, card);
+      if (card.status !== "open") continue;
+      if (!action || action.type === "permission") {
+        // The agent that was waiting for this answer is gone.
+        card.status = "expired";
+        await storage.put("cards", card.id, { card });
+        this.emit({ type: "card.resolved", card: { ...card } });
+        continue;
+      }
+      this.cardActions.set(card.id, action);
+      openCards += 1;
+    }
+
+    if (conductor && this.options.conductorProfile) {
+      this.conductor.resumeId = conductor.sessionId;
+      this.conductor.queue.push(...conductor.queue);
+    }
+
+    const open = [...this.live.values()].filter((w) => isOpen(w.info));
+    this.emit({ type: "gateway.restarted", workers: open.length, openCards });
+
+    for (const worker of open) {
+      const interrupted = worker.info.state === "running" || worker.info.state === "starting";
+      if (interrupted || worker.queue.length > 0) void this.reopenWorker(worker, interrupted);
+    }
+    if (this.conductor.queue.length > 0) void this.pumpConductor();
+  }
+
+  /** Reattaches a worker to its agent session, or restarts it when it had not got past its first turn. */
+  private async reopenWorker(worker: LiveWorker, interrupted: boolean): Promise<void> {
+    if (worker.opening || worker.session) return;
+    const { info } = worker;
+    worker.opening = true;
+    try {
+      const profile = this.profile(info.profile);
+      // A worker that never finished a turn can simply start over: nothing of value is lost.
+      const canStartOver = info.turns === 0 || (info.turns === 1 && interrupted && worker.current !== undefined);
+      if (info.sessionId) {
+        try {
+          worker.session = await this.startSession(worker, profile, info.sessionId);
+          if (interrupted) {
+            worker.queue.unshift("Tacet was restarted while you were working. Continue from where you left off, then report as usual.");
+          }
+          info.state = "idle";
+          worker.current = undefined;
+          await this.saveWorker(worker);
+          this.emit({ type: "worker.recovered", worker: { ...info }, how: "resumed" });
+          worker.opening = false;
+          await this.pumpWorker(worker);
+          return;
+        } catch (error) {
+          if (!canStartOver) {
+            throw new Error(`could not be resumed after a restart (${error instanceof Error ? error.message : String(error)})`);
+          }
+        }
+      } else if (!canStartOver) {
+        throw new Error("could not be resumed after a restart (it had no session to return to)");
+      }
+      if (worker.current) worker.queue.unshift(worker.current);
+      worker.current = undefined;
+      info.sessionId = undefined;
+      info.turns = 0;
+      info.state = "starting";
+      worker.session = await this.startSession(worker, profile);
+      info.sessionId = worker.session.sessionId;
+      await this.saveWorker(worker);
+      this.emit({ type: "worker.recovered", worker: { ...info }, how: "restarted" });
+      worker.opening = false;
+      await this.pumpWorker(worker);
+    } catch (error) {
+      worker.opening = false;
+      await this.failWorker(worker, error);
+    }
   }
 
   // ---- human chat ---------------------------------------------------------
@@ -263,21 +432,27 @@ export class Gateway {
     }
     card.status = "answered";
     card.answer = { optionId: answer.optionId, text };
-    this.emit({ type: "card.resolved", card: { ...card } });
-    const handler = this.cardHandlers.get(cardId);
-    this.cardHandlers.delete(cardId);
-    await handler?.(card.answer);
+    await this.closeCard(card, card.answer);
   }
 
   private raiseCard(
     spec: Pick<Card, "kind" | "title" | "body" | "options" | "allowText"> & Partial<Pick<Card, "recommendation" | "workerId" | "taskId">>,
-    onResolved: (answer: CardAnswer | undefined) => void | Promise<void>,
+    action: CardAction,
   ): Card {
     const card: Card = { ...spec, id: shortId(), status: "open", createdAt: now() };
     this.cards.set(card.id, card);
-    this.cardHandlers.set(card.id, onResolved);
+    this.cardActions.set(card.id, action);
+    void this.options.storage.put("cards", card.id, { card, action });
     this.emit({ type: "card.raised", card: { ...card } });
     return card;
+  }
+
+  private async closeCard(card: Card, answer: CardAnswer | undefined): Promise<void> {
+    const action = this.cardActions.get(card.id);
+    this.cardActions.delete(card.id);
+    await this.options.storage.put("cards", card.id, { card });
+    this.emit({ type: "card.resolved", card: { ...card } });
+    if (action) await this.applyCard(card, action, answer);
   }
 
   /** Closes cards nobody can act on any more, e.g. when their worker has gone. */
@@ -285,15 +460,64 @@ export class Gateway {
     for (const card of this.cards.values()) {
       if (card.status !== "open" || !match(card)) continue;
       card.status = "expired";
-      this.emit({ type: "card.resolved", card: { ...card } });
-      const handler = this.cardHandlers.get(card.id);
-      this.cardHandlers.delete(card.id);
-      void handler?.(undefined);
+      void this.closeCard(card, undefined);
     }
   }
 
   private answerLabel(card: Card, answer: CardAnswer): string {
     return answer.text ?? card.options.find((o) => o.id === answer.optionId)?.label ?? "";
+  }
+
+  /** Carries out what a card's answer means. `answer` is undefined when the card expired. */
+  private async applyCard(card: Card, action: CardAction, answer: CardAnswer | undefined): Promise<void> {
+    switch (action.type) {
+      case "permission":
+        this.permissionWaiters.get(card.id)?.(answer);
+        this.permissionWaiters.delete(card.id);
+        return;
+      case "question": {
+        const question = this.questions.get(action.questionId);
+        if (answer && question?.open) this.resolveQuestion(question, this.answerLabel(card, answer), "human");
+        return;
+      }
+      case "rule_add":
+        if (answer?.optionId === "accept") await this.addRule(action.rule);
+        return;
+      case "rule_remove":
+        if (answer?.optionId === "accept") await this.removeRule(action.ruleId);
+        return;
+      case "conductor":
+        if (answer) this.toConductor({ from: "system", text: `The human answered your card "${action.title}": ${this.answerLabel(card, answer)}` });
+        return;
+      case "budget":
+        if (answer?.optionId !== "raise") return;
+        if (action.limit === "day") this.budgetExtra.day += action.extra;
+        else this.budgetExtra.task.set(action.taskId!, (this.budgetExtra.task.get(action.taskId!) ?? 0) + action.extra);
+        this.toConductor({
+          from: "system",
+          text: `The human raised the ${action.limit === "day" ? "daily" : `task ${action.taskId}`} turn budget by ${action.extra}. You can retry.`,
+        });
+        for (const worker of this.live.values()) void this.pumpWorker(worker);
+        return;
+      case "agent_choice": {
+        if (!answer?.optionId) return;
+        const [mode, name] = answer.optionId.split(":") as [string, string];
+        this.agentChoice.set(action.taskId, name);
+        await this.options.storage.put("state", "agentChoice", Object.fromEntries(this.agentChoice));
+        if (mode === "always") {
+          await this.addRule({ text: `Chosen on the agent card for ${action.taskId}`, scope: action.scope, kind: "routing", agent: name });
+        }
+        for (const pending of action.waiting) {
+          try {
+            await this.requestWorker({ ...pending, profile: name });
+          } catch (error) {
+            this.toConductor({ from: "system", text: `Could not start the worker for ${pending.taskId}: ${(error as Error).message}` });
+          }
+        }
+        this.toConductor({ from: "system", text: `The human chose ${name} for task ${action.taskId}; ${action.waiting.length} worker(s) started.` });
+        return;
+      }
+    }
   }
 
   // ---- rules --------------------------------------------------------------
@@ -322,6 +546,50 @@ export class Gateway {
     return `Use ${what} for ${applies} (${rule.text})`;
   }
 
+  // ---- budgets ------------------------------------------------------------
+
+  private turnsToday(): number {
+    if (this.dayUsage.date !== today()) {
+      this.dayUsage = { date: today(), turns: 0 };
+      this.budgetExtra.day = 0;
+    }
+    return this.dayUsage.turns;
+  }
+
+  private turnsOnTask(taskId: string): number {
+    return [...this.live.values()].filter((w) => w.info.taskId === taskId).reduce((sum, w) => sum + w.info.turns, 0);
+  }
+
+  /** Why another turn on this task may not start, or undefined when it may. Raises one card per exhausted limit. */
+  private budgetBlock(taskId: string): string | undefined {
+    const budget = this.options.budget;
+    if (!budget) return undefined;
+    const check = (limit: "task" | "day", max: number | undefined, used: number, extra: number): string | undefined => {
+      if (max === undefined || used < max + extra) return undefined;
+      const what = limit === "day" ? "today's turn budget" : `the turn budget for task ${taskId}`;
+      const already = [...this.cardActions.values()].some((a) => a.type === "budget" && a.limit === limit && (limit === "day" || a.taskId === taskId));
+      if (!already) {
+        const more = Math.max(1, Math.ceil(max / 2));
+        this.raiseCard(
+          {
+            kind: "budget",
+            title: `${limit === "day" ? "Today's turn budget" : `The turn budget for ${taskId}`} is used up`,
+            body: `${used} of ${max + extra} worker turns have been used. Work on ${limit === "day" ? "all tasks" : "this task"} is paused until you decide.`,
+            options: [{ id: "raise", label: `Allow ${more} more turns` }, { id: "keep", label: "Keep it paused" }],
+            allowText: false,
+            taskId: limit === "task" ? taskId : undefined,
+          },
+          { type: "budget", limit, taskId: limit === "task" ? taskId : undefined, extra: more },
+        );
+      }
+      return `${what} is used up (${used} of ${max + extra}); the human has been asked whether to raise it`;
+    };
+    return (
+      check("day", budget.maxTurnsPerDay, this.turnsToday(), this.budgetExtra.day) ??
+      check("task", budget.maxTurnsPerTask, this.turnsOnTask(taskId), this.budgetExtra.task.get(taskId) ?? 0)
+    );
+  }
+
   // ---- workers ------------------------------------------------------------
 
   /** Starts a worker and returns at once. Throws if the agent cannot be decided without asking the human. */
@@ -335,11 +603,10 @@ export class Gateway {
   async requestWorker(request: StartWorkerRequest): Promise<{ worker: WorkerInfo } | { card: Card }> {
     const tags = request.tags ?? [];
     const routing = this.rules.matching({ tags, phase: request.phase }, "routing");
-    const choice = this.agentChoice.get(request.taskId);
     const named =
       request.profile ??
       routing.find((r) => r.agent)?.agent ??
-      choice?.profile ??
+      this.agentChoice.get(request.taskId) ??
       this.options.defaultWorkerProfile ??
       (this.available.length === 1 ? this.available[0] : undefined);
 
@@ -351,15 +618,18 @@ export class Gateway {
     }
 
     const profile = this.profile(named);
+    const blocked = this.budgetBlock(request.taskId);
+    if (blocked) throw new Error(blocked);
     const max = this.options.maxWorkers ?? 8;
-    const open = [...this.live.values()].filter((w) => w.info.state !== "failed" && w.info.state !== "stopped");
-    if (open.length >= max) {
+    // Only workers holding an agent process count; dormant ones from an earlier run cost nothing.
+    const active = [...this.live.values()].filter((w) => isOpen(w.info) && (w.session || w.opening));
+    if (active.length >= max) {
       throw new Error(`worker limit reached (${max} open); stop a finished worker before starting another`);
     }
 
-    const target = { agent: profile.agent, tags: [...new Set([...tags, ...(profile.tags ?? [])])], phase: request.phase };
-    const model = this.rules.matching({ ...target, tags }, "routing").find((r) => r.model && (!r.agent || r.agent === profile.name))?.model;
-    const instructions = this.rules.matching({ ...target, tags }, "instruction").map((r) => r.text);
+    const target = { agent: profile.agent, tags, phase: request.phase };
+    const model = this.rules.matching(target, "routing").find((r) => r.model && (!r.agent || r.agent === profile.name))?.model;
+    const instructions = this.rules.matching(target, "instruction").map((r) => r.text);
 
     const id = randomUUID().slice(0, 8);
     const workspace = request.cwd
@@ -381,13 +651,13 @@ export class Gateway {
       phase: request.phase,
       model,
     };
-    await this.options.storage.saveWorker(info);
-
     const brief = request.rawBrief
       ? request.brief
-      : workerBrief(request.taskId, request.brief, { rules: instructions, contract: this.contracts.get(request.taskId) });
-    const worker: LiveWorker = { info, queue: [brief], pumping: false, transcript: "", turnText: "", handedOff: false, tools: new Map() };
+      : workerBrief(request.taskId, request.brief, { rules: instructions, contract: this.ledger.get(request.taskId)?.contract });
+    const worker: LiveWorker = { info, opening: true, queue: [brief], pumping: false, transcript: "", turnText: "", handedOff: false, tools: new Map() };
     this.live.set(id, worker);
+    // Stored before the caller is told it started, so an acknowledged start survives a crash.
+    await this.saveWorker(worker);
     if (workspace.note) {
       this.emit({ type: "worker.log", workerId: id, line: `tacet: no separate worktree (${workspace.note}); working in ${workspace.cwd}` });
     }
@@ -396,18 +666,21 @@ export class Gateway {
   }
 
   private askWhichAgent(request: StartWorkerRequest, tags: string[]): Card {
-    const choice = this.agentChoice.get(request.taskId) ?? { waiting: [] };
-    this.agentChoice.set(request.taskId, choice);
-    choice.waiting.push(request);
-    const open = choice.cardId ? this.cards.get(choice.cardId) : undefined;
-    if (open?.status === "open") return open;
-
+    // One card per task: later starts for the same task join the card that is already open.
+    for (const [cardId, action] of this.cardActions) {
+      if (action.type === "agent_choice" && action.taskId === request.taskId) {
+        action.waiting.push(request);
+        const card = this.cards.get(cardId)!;
+        void this.options.storage.put("cards", cardId, { card, action });
+        return card;
+      }
+    }
     const scope = tags[0] ? `tag:${tags[0].toLowerCase()}` : "all";
     const options: CardOption[] = this.available.flatMap((name) => [
       { id: `use:${name}`, label: `Use ${name} for this task` },
       { id: `always:${name}`, label: `Always use ${name} for ${scope === "all" ? "all work" : `work tagged ${tags[0]}`}` },
     ]);
-    const card = this.raiseCard(
+    return this.raiseCard(
       {
         kind: "agent_choice",
         title: `Which agent should work on ${request.taskId}?`,
@@ -416,43 +689,33 @@ export class Gateway {
         allowText: false,
         taskId: request.taskId,
       },
-      async (answer) => {
-        const waiting = choice.waiting.splice(0);
-        choice.cardId = undefined;
-        if (!answer?.optionId) return;
-        const [mode, name] = answer.optionId.split(":") as [string, string];
-        choice.profile = name;
-        if (mode === "always") {
-          await this.addRule({ text: `Chosen on the agent card for ${request.taskId}`, scope, kind: "routing", agent: name });
-        }
-        for (const pending of waiting) {
-          try {
-            await this.requestWorker({ ...pending, profile: name });
-          } catch (error) {
-            this.toConductor({ from: "system", text: `Could not start the worker for ${pending.taskId}: ${(error as Error).message}` });
-          }
-        }
-        this.toConductor({ from: "system", text: `The human chose ${name} for task ${request.taskId}; ${waiting.length} worker(s) started.` });
-      },
+      { type: "agent_choice", taskId: request.taskId, scope, waiting: [request] },
     );
-    choice.cardId = card.id;
-    return card;
   }
 
   /** Delivers a message to a worker as its next turn. A message from the human is also noted to the conductor. */
   async sendToWorker(workerId: string, message: string, from: "conductor" | "human" = "conductor"): Promise<void> {
     const worker = this.worker(workerId);
-    if (from === "conductor") return this.enqueue(worker, followUp(message));
+    if (from === "conductor") {
+      if (isOpen(worker.info)) {
+        const blocked = this.budgetBlock(worker.info.taskId);
+        if (blocked) throw new Error(blocked);
+      }
+      return this.enqueue(worker, followUp(message));
+    }
     this.enqueue(worker, `Message from the human:\n${message}`);
     this.toConductor({ from: "system", text: `The human sent worker ${workerId} (task ${worker.info.taskId}) a message directly: ${message}` });
   }
 
   private enqueue(worker: LiveWorker, message: string): void {
-    if (worker.info.state === "failed" || worker.info.state === "stopped") {
+    if (!isOpen(worker.info)) {
       throw new Error(`worker ${worker.info.id} is ${worker.info.state} and cannot take messages`);
     }
     worker.queue.push(message);
-    void this.pumpWorker(worker);
+    void this.saveWorker(worker);
+    // A worker left idle by an earlier run has no agent process until something is sent to it.
+    if (!worker.session && !worker.opening) void this.reopenWorker(worker, false);
+    else void this.pumpWorker(worker);
   }
 
   /** A worker's state, latest report and recent output. */
@@ -468,7 +731,7 @@ export class Gateway {
   /** Stops a worker's current turn and closes its session. */
   async stopWorker(workerId: string): Promise<void> {
     const worker = this.worker(workerId);
-    if (worker.info.state === "failed" || worker.info.state === "stopped") return;
+    if (!isOpen(worker.info)) return;
     worker.info.state = "stopped";
     worker.queue.length = 0;
     await worker.session?.cancel().catch(() => {});
@@ -479,18 +742,49 @@ export class Gateway {
     return [...this.live.values()].map((w) => ({ ...w.info }));
   }
 
-  /** Closes every session and the tool endpoint. */
+  /**
+   * Closes every agent process and the server, leaving stored state as it is.
+   * Workers and cards are picked up again by the next `listen()` on the same storage.
+   */
   async shutdown(): Promise<void> {
-    await Promise.all([...this.live.keys()].map((id) => this.stopWorker(id).catch(() => {})));
-    for (const question of this.questions.values()) clearTimeout(question.timer);
+    this.closing = true;
+    for (const timer of this.questionTimers.values()) clearTimeout(timer);
+    await Promise.all(
+      [...this.live.values()].map(async (worker) => {
+        await this.saveWorker(worker);
+        await worker.session?.close().catch(() => {});
+        worker.session = undefined;
+      }),
+    );
+    await this.saveConductor();
     await this.conductor.session?.close().catch(() => {});
     this.conductor.session = undefined;
     await this.toolServer?.close();
     this.toolServer = undefined;
     await this.eventChain;
+    await this.options.storage.close?.();
   }
 
   // ---- questions ----------------------------------------------------------
+
+  private saveQuestion(question: Question): void {
+    void this.options.storage.put("questions", question.id, question);
+  }
+
+  private armQuestionTimer(question: Question): void {
+    const wait = Math.max(0, Date.parse(question.askedAt) + (this.options.askTimeoutMs ?? 30 * 60_000) - Date.now());
+    const timer = setTimeout(() => {
+      if (!question.open) return;
+      const waiting = this.live.get(question.workerId);
+      if (!waiting || !isOpen(waiting.info)) return;
+      this.enqueue(
+        waiting,
+        `Tacet: there is no answer yet to your question "${question.text}". Continue with whatever does not depend on it. If nothing is left, report with status "blocked". The answer will still be delivered if it comes.`,
+      );
+    }, wait);
+    timer.unref();
+    this.questionTimers.set(question.id, timer);
+  }
 
   private askQuestion(worker: LiveWorker, args: Record<string, unknown>): { question_id: string; message: string } {
     const question: Question = {
@@ -501,6 +795,7 @@ export class Gateway {
       options: stringList(args.options),
       recommendation: optionalString(args.recommendation),
       open: true,
+      askedAt: now(),
     };
     this.questions.set(question.id, question);
     worker.handedOff = true;
@@ -528,18 +823,8 @@ export class Gateway {
         recommendation: question.recommendation,
       });
     }
-
-    question.timer = setTimeout(() => {
-      if (!question.open) return;
-      const waiting = this.live.get(question.workerId);
-      if (!waiting || waiting.info.state === "failed" || waiting.info.state === "stopped") return;
-      this.enqueue(
-        waiting,
-        `Tacet: there is no answer yet to your question "${question.text}". Continue with whatever does not depend on it. If nothing is left, report with status "blocked". The answer will still be delivered if it comes.`,
-      );
-    }, this.options.askTimeoutMs ?? 30 * 60_000);
-    question.timer.unref();
-
+    this.saveQuestion(question);
+    this.armQuestionTimer(question);
     return { question_id: question.id, message: "Question recorded. End your turn now; the answer will arrive as your next message." };
   }
 
@@ -556,21 +841,21 @@ export class Gateway {
         workerId: question.workerId,
         taskId: worker?.info.taskId,
       },
-      (answer) => {
-        if (answer) this.resolveQuestion(question, this.answerLabel(card, answer), "human");
-      },
+      { type: "question", questionId: question.id },
     );
     question.cardId = card.id;
+    this.saveQuestion(question);
     return card;
   }
 
   private resolveQuestion(question: Question, answer: string, by: "human" | "conductor"): void {
     if (!question.open) throw new Error(`question ${question.id} has already been answered`);
     question.open = false;
-    clearTimeout(question.timer);
+    clearTimeout(this.questionTimers.get(question.id));
+    this.saveQuestion(question);
     const worker = this.live.get(question.workerId);
     this.emit({ type: "question.answered", workerId: question.workerId, questionId: question.id, by, answer });
-    if (worker && worker.info.state !== "failed" && worker.info.state !== "stopped") {
+    if (worker && isOpen(worker.info)) {
       if (worker.info.waitingOn === question.id) worker.info.waitingOn = undefined;
       this.enqueue(worker, `Answer to your question "${question.text}" (from ${by === "human" ? "the human" : "the conductor"}):\n${answer}`);
     }
@@ -599,7 +884,7 @@ export class Gateway {
     if (verdict !== "card") return Promise.resolve(record(verdict));
 
     return new Promise((resolve) => {
-      this.raiseCard(
+      const card = this.raiseCard(
         {
           kind: "permission",
           title: `Worker ${worker.info.id} on ${worker.info.taskId} wants permission`,
@@ -609,16 +894,36 @@ export class Gateway {
           workerId: worker.info.id,
           taskId: worker.info.taskId,
         },
-        (answer) =>
-          resolve(
-            record(
-              answer?.optionId
-                ? { outcome: "selected", optionId: answer.optionId, reason: "answered by the human" }
-                : { outcome: "cancelled", reason: "the card expired" },
-            ),
+        { type: "permission" },
+      );
+      this.permissionWaiters.set(card.id, (answer) =>
+        resolve(
+          record(
+            answer?.optionId
+              ? { outcome: "selected", optionId: answer.optionId, reason: "answered by the human" }
+              : { outcome: "cancelled", reason: "the card expired" },
           ),
+        ),
       );
     });
+  }
+
+  // ---- ledger -------------------------------------------------------------
+
+  private updateLedger(
+    task: string,
+    change: Partial<Pick<LedgerEntry, "goal" | "phase" | "nextStep" | "contract">> & { note?: string; rejected?: string },
+  ): LedgerEntry {
+    const entry = this.ledger.get(task) ?? { task, notes: [], rejected: [], updatedAt: now() };
+    for (const key of ["goal", "phase", "nextStep", "contract"] as const) {
+      if (change[key] !== undefined) entry[key] = change[key];
+    }
+    if (change.note) entry.notes = [...entry.notes, change.note].slice(-30);
+    if (change.rejected) entry.rejected = [...entry.rejected, change.rejected].slice(-30);
+    entry.updatedAt = now();
+    this.ledger.set(task, entry);
+    void this.options.storage.put("ledger", task, entry);
+    return entry;
   }
 
   // ---- tool calls from the injected MCP servers ---------------------------
@@ -668,6 +973,7 @@ export class Gateway {
           profiles: this.options.profiles
             .filter((p) => this.available.includes(p.name) || p.name === this.options.defaultWorkerProfile)
             .map((p) => ({ name: p.name, tags: p.tags ?? [] })),
+          turns_today: this.turnsToday(),
           workers: (await this.listWorkers()).map((w) => ({
             worker_id: w.id,
             task: w.taskId,
@@ -675,6 +981,7 @@ export class Gateway {
             model: w.model ?? null,
             state: w.waitingOn ? `${w.state}, waiting for an answer to ${w.waitingOn}` : w.state,
             turns: w.turns,
+            cost: w.usage?.cost ? `${w.usage.cost.amount} ${w.usage.cost.currency}` : null,
             branch: w.branch ?? null,
             error: w.error ?? null,
             latest_report: w.lastReport ? `${w.lastReport.status}: ${w.lastReport.summary}` : null,
@@ -701,9 +1008,7 @@ export class Gateway {
             options: [{ id: "accept", label: "Save rule" }, { id: "reject", label: "Don't save" }],
             allowText: false,
           },
-          async (answer) => {
-            if (answer?.optionId === "accept") await this.addRule(rule);
-          },
+          { type: "rule_add", rule },
         );
         return { pending_card: card.id, message: "The human has been asked to confirm this rule. It is not active until they accept." };
       }
@@ -721,9 +1026,7 @@ export class Gateway {
             options: [{ id: "accept", label: "Remove rule" }, { id: "reject", label: "Keep it" }],
             allowText: false,
           },
-          async (answer) => {
-            if (answer?.optionId === "accept") await this.removeRule(id);
-          },
+          { type: "rule_remove", ruleId: id },
         );
         return { pending_card: card.id, message: "The human has been asked to confirm the removal." };
       }
@@ -750,17 +1053,28 @@ export class Gateway {
             options: stringList(args.options).map((label, index) => ({ id: `o${index + 1}`, label })),
             allowText: true,
           },
-          (answer) => {
-            if (answer) this.toConductor({ from: "system", text: `The human answered your card "${title}": ${this.answerLabel(card, answer)}` });
-          },
+          { type: "conductor", title },
         );
         return { card: card.id, message: "The human has been asked. Their answer arrives as a new message." };
       }
 
       case "task_contract_set": {
-        const task = asString(args.task, "task");
-        this.contracts.set(task, asString(args.contract, "contract"));
+        this.updateLedger(asString(args.task, "task"), { contract: asString(args.contract, "contract") });
         return { saved: true, note: "Workers started on this task from now on get the contract in their brief. Send it to running workers with worker_send." };
+      }
+      case "ledger_record":
+        return this.updateLedger(asString(args.task, "task"), {
+          goal: optionalString(args.goal),
+          phase: optionalString(args.phase),
+          nextStep: optionalString(args.next_step),
+          contract: optionalString(args.contract),
+          note: optionalString(args.note),
+          rejected: optionalString(args.rejected),
+        });
+      case "ledger_read": {
+        const task = optionalString(args.task);
+        if (task) return this.ledger.get(task) ?? { task, note: "nothing recorded for this task yet" };
+        return { tasks: [...this.ledger.values()] };
       }
       case "task_merge": {
         const worker = this.worker(asString(args.worker_id, "worker_id"));
@@ -797,7 +1111,22 @@ export class Gateway {
       .then((event) => {
         for (const listener of this.listeners) listener(event);
       })
-      .catch((error) => console.error("tacet: failed to record event", error));
+      .catch((error) => {
+        if (!this.closing) console.error("tacet: failed to record event", error);
+      });
+  }
+
+  private saveWorker(worker: LiveWorker): Promise<void> {
+    const record: StoredWorker = { info: worker.info, queue: worker.queue, current: worker.current, transcript: worker.transcript };
+    return this.options.storage.put("workers", worker.info.id, record);
+  }
+
+  private saveConductor(): Promise<void> {
+    if (!this.options.conductorProfile) return Promise.resolve();
+    return this.options.storage.put("conductor", "state", {
+      sessionId: this.conductor.session?.sessionId ?? this.conductor.resumeId,
+      queue: this.conductor.queue,
+    });
   }
 
   private mcpServer(caller: Caller): McpServerSpec[] {
@@ -821,36 +1150,46 @@ export class Gateway {
         title: update.title ?? known?.title ?? update.toolCallId.slice(0, 8),
         status: update.status ?? known?.status,
       });
+    } else if (update.kind === "usage") {
+      worker.info.usage = { ...worker.info.usage, ...update.usage };
     }
     this.emit({ type: "worker.update", workerId: worker.info.id, update });
+  }
+
+  private startSession(worker: LiveWorker, profile: AgentProfile, resumeSessionId?: string): Promise<AgentSession> {
+    const { info } = worker;
+    return this.options.adapter.start({
+      profile,
+      cwd: info.cwd,
+      runner: this.options.runner,
+      model: info.model,
+      resumeSessionId,
+      mcpServers: this.mcpServer({ role: "worker", workerId: info.id }),
+      hooks: {
+        onUpdate: (update) => this.onWorkerUpdate(worker, update),
+        onLog: (line) => this.emit({ type: "worker.log", workerId: info.id, line }),
+        onPermission: (request) => this.decidePermission(worker, request),
+      },
+    });
   }
 
   private async openWorker(worker: LiveWorker, profile: AgentProfile): Promise<void> {
     const { info } = worker;
     try {
-      const session = await this.options.adapter.start({
-        profile,
-        cwd: info.cwd,
-        runner: this.options.runner,
-        model: info.model,
-        mcpServers: this.mcpServer({ role: "worker", workerId: info.id }),
-        hooks: {
-          onUpdate: (update) => this.onWorkerUpdate(worker, update),
-          onLog: (line) => this.emit({ type: "worker.log", workerId: info.id, line }),
-          onPermission: (request) => this.decidePermission(worker, request),
-        },
-      });
-      if (info.state === "stopped") {
+      const session = await this.startSession(worker, profile);
+      worker.opening = false;
+      if (info.state === "stopped" || this.closing) {
         await session.close().catch(() => {});
         return;
       }
       worker.session = session;
       info.sessionId = session.sessionId;
-      await this.options.storage.saveWorker(info);
+      await this.saveWorker(worker);
       this.emit({ type: "worker.started", worker: { ...info } });
       await this.pumpWorker(worker);
     } catch (error) {
-      await this.failWorker(worker, error);
+      worker.opening = false;
+      if (!this.closing) await this.failWorker(worker, error);
     }
   }
 
@@ -868,17 +1207,24 @@ export class Gateway {
       died.catch(() => {});
 
       while (worker.queue.length > 0 && (info.state === "starting" || info.state === "idle")) {
+        // A first turn always runs: the start was already checked against the budget.
+        if (info.turns > 0 && this.budgetBlock(info.taskId)) break;
         const message = worker.queue.shift()!;
+        worker.current = message;
         info.state = "running";
         info.turns += 1;
+        this.turnsToday();
+        this.dayUsage.turns += 1;
+        void this.options.storage.put("state", "dayUsage", this.dayUsage);
         worker.turnText = "";
         worker.handedOff = false;
-        await this.options.storage.saveWorker(info);
+        await this.saveWorker(worker);
         this.emit({ type: "worker.turn_started", worker: { ...info } });
 
         const { stopReason } = await Promise.race([session.prompt(message), died]);
-        if ((info.state as string) === "stopped") return;
+        if ((info.state as string) === "stopped" || this.closing) return;
         info.stopReason = stopReason;
+        worker.current = undefined;
 
         if (!worker.handedOff) {
           const said = worker.turnText.trim();
@@ -890,11 +1236,11 @@ export class Gateway {
           });
         }
         info.state = "idle";
-        await this.options.storage.saveWorker(info);
+        await this.saveWorker(worker);
         this.emit({ type: "worker.turn_ended", worker: { ...info } });
       }
     } catch (error) {
-      if (info.state !== "stopped") await this.failWorker(worker, error);
+      if (info.state !== "stopped" && !this.closing) await this.failWorker(worker, error);
     } finally {
       worker.pumping = false;
     }
@@ -934,12 +1280,14 @@ export class Gateway {
   private async closeWorker(worker: LiveWorker): Promise<void> {
     await worker.session?.close().catch(() => {});
     worker.session = undefined;
+    worker.current = undefined;
     worker.info.endedAt = now();
     worker.info.waitingOn = undefined;
     for (const question of this.questions.values()) {
       if (question.workerId === worker.info.id && question.open) {
         question.open = false;
-        clearTimeout(question.timer);
+        clearTimeout(this.questionTimers.get(question.id));
+        this.saveQuestion(question);
       }
     }
     this.expireCards((card) => card.workerId === worker.info.id);
@@ -949,15 +1297,16 @@ export class Gateway {
         worker.info.workspaceRemoved = true;
       }
     }
-    await this.options.storage.saveWorker(worker.info);
+    await this.saveWorker(worker);
     this.emit({ type: "worker.ended", worker: { ...worker.info } });
   }
 
   // ---- conductor ----------------------------------------------------------
 
   private toConductor(item: Inbound): void {
-    if (!this.options.conductorProfile) return;
+    if (!this.options.conductorProfile || this.closing) return;
     this.conductor.queue.push(item);
+    void this.saveConductor();
     void this.pumpConductor();
   }
 
@@ -968,43 +1317,62 @@ export class Gateway {
 
   private async openConductor(): Promise<AgentSession> {
     this.setConductorState("starting");
-    const session = await this.options.adapter.start({
-      profile: this.profile(this.options.conductorProfile!),
-      cwd: this.options.projectRoot,
-      runner: this.options.runner,
-      mcpServers: this.mcpServer({ role: "conductor" }),
-      hooks: {
-        onUpdate: (update) => {
-          if (update.kind === "text") {
-            this.conductor.text += update.text;
-            this.emit({ type: "chat.delta", text: update.text });
-          } else if (update.kind === "tool" && update.title) {
-            // Text before and after a tool call are separate thoughts; keep them on separate lines.
-            if (this.conductor.text && !this.conductor.text.endsWith("\n")) {
-              this.conductor.text += "\n";
-              this.emit({ type: "chat.delta", text: "\n" });
+    const start = (resumeSessionId?: string) =>
+      this.options.adapter.start({
+        profile: this.profile(this.options.conductorProfile!),
+        cwd: this.options.projectRoot,
+        runner: this.options.runner,
+        resumeSessionId,
+        mcpServers: this.mcpServer({ role: "conductor" }),
+        hooks: {
+          onUpdate: (update) => {
+            if (update.kind === "text") {
+              this.conductor.text += update.text;
+              this.emit({ type: "chat.delta", text: update.text });
+            } else if (update.kind === "tool" && update.title) {
+              // Text before and after a tool call are separate thoughts; keep them on separate lines.
+              if (this.conductor.text && !this.conductor.text.endsWith("\n")) {
+                this.conductor.text += "\n";
+                this.emit({ type: "chat.delta", text: "\n" });
+              }
+              this.emit({ type: "conductor.tool", title: update.title, status: update.status });
             }
-            this.emit({ type: "conductor.tool", title: update.title, status: update.status });
-          }
+          },
+          onLog: () => {},
+          // The conductor must be able to call its own tools, so "ask" is treated as "standard" for it.
+          onPermission: async (request) => {
+            const mode = this.trustMode === "ask" ? "standard" : this.trustMode;
+            const verdict = evaluatePermission(mode, request, this.options.blocklist ?? defaultBlocklist);
+            return verdict === "card" ? { outcome: "cancelled", reason: "not available to the conductor" } : verdict;
+          },
         },
-        onLog: () => {},
-        // The conductor must be able to call its own tools, so "ask" is treated as "standard" for it.
-        onPermission: async (request) => {
-          const mode = this.trustMode === "ask" ? "standard" : this.trustMode;
-          const verdict = evaluatePermission(mode, request, this.options.blocklist ?? defaultBlocklist);
-          return verdict === "card" ? { outcome: "cancelled", reason: "not available to the conductor" } : verdict;
-        },
-      },
-    });
+      });
+
+    const resumeId = this.conductor.resumeId;
+    this.conductor.resumeId = undefined;
+    let session: AgentSession | undefined;
+    if (resumeId) {
+      session = await start(resumeId).catch(() => undefined);
+      this.conductor.first = !session;
+      if (!session) {
+        // The earlier conversation is gone, so the new conductor is told where things stand.
+        const tasks = [...this.ledger.keys()];
+        this.conductor.queue.unshift({
+          from: "system",
+          text: `Tacet was restarted and your earlier conversation could not be restored. Call worker_list to see the workers that are still open${tasks.length ? `, and ledger_read for your notes on: ${tasks.join(", ")}` : ""}.`,
+        });
+      }
+    } else this.conductor.first = true;
+    session ??= await start();
     this.conductor.session = session;
-    this.conductor.first = true;
+    await this.saveConductor();
     return session;
   }
 
   /** Delivers everything queued for the conductor, one batched turn at a time. */
   private async pumpConductor(): Promise<void> {
     const conductor = this.conductor;
-    if (conductor.busy) return;
+    if (conductor.busy || this.closing) return;
     conductor.busy = true;
     try {
       while (conductor.queue.length > 0) {
@@ -1021,16 +1389,20 @@ export class Gateway {
         conductor.text = "";
         this.setConductorState("thinking");
         const { stopReason } = await Promise.race([session.prompt(prompt), died]);
+        if (this.closing) return;
+        await this.saveConductor();
         const reply = conductor.text.trim() || `(the conductor ended its turn with stop reason "${stopReason}" and no reply)`;
         this.emit({ type: "chat.message", from: "conductor", text: reply });
       }
       this.setConductorState("idle");
     } catch (error) {
+      if (this.closing) return;
       let message = error instanceof Error ? error.message : String(error);
       if (/authentication required/i.test(message)) message = "the conductor's agent is not logged in";
       conductor.queue.length = 0;
       await conductor.session?.close().catch(() => {});
       conductor.session = undefined;
+      await this.saveConductor();
       this.setConductorState("failed", message);
       this.emit({ type: "chat.message", from: "conductor", text: `The conductor failed: ${message}. Send a message to restart it.` });
     } finally {

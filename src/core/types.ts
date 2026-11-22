@@ -6,6 +6,8 @@ export interface AgentProfile {
   command: string;
   args?: string[];
   env?: Record<string, string>;
+  /** Shown by `tacet doctor` when the command is not installed. */
+  installHint?: string;
   /** Capability tags used for routing, e.g. "frontend", "backend". */
   tags?: string[];
 }
@@ -52,6 +54,16 @@ export interface WorkerInfo {
   model?: string;
   /** Set while the worker is waiting for an answer to a question it asked. */
   waitingOn?: string;
+  /** What the agent last reported about its own consumption, when it reports any. */
+  usage?: WorkerUsage;
+}
+
+export interface WorkerUsage {
+  /** Tokens currently in the agent's context window, and the window's size. */
+  contextUsed?: number;
+  contextSize?: number;
+  /** Cumulative cost of the session, in the agent's own currency or credits. */
+  cost?: { amount: number; currency: string };
 }
 
 /** An agent's progress, reduced to the shapes every front end needs. */
@@ -60,6 +72,7 @@ export type WorkerUpdate =
   | { kind: "thought"; text: string }
   | { kind: "tool"; toolCallId: string; title?: string; toolKind?: string; status?: string }
   | { kind: "plan"; entries: Array<{ content: string; status?: string }> }
+  | { kind: "usage"; usage: WorkerUsage }
   | { kind: "other"; name: string };
 
 export interface PermissionOption {
@@ -104,7 +117,7 @@ export interface CardOption {
 /** A question or approval put to the human. Cards never block the chat. */
 export interface Card {
   id: string;
-  kind: "question" | "rule" | "permission" | "agent_choice" | "conductor";
+  kind: "question" | "rule" | "permission" | "agent_choice" | "conductor" | "budget";
   title: string;
   body: string;
   options: CardOption[];
@@ -129,6 +142,8 @@ export type GatewayEventBody =
   | { type: "worker.turn_started"; worker: WorkerInfo }
   | { type: "worker.turn_ended"; worker: WorkerInfo }
   | { type: "worker.ended"; worker: WorkerInfo }
+  | { type: "worker.recovered"; worker: WorkerInfo; how: "resumed" | "restarted" }
+  | { type: "gateway.restarted"; workers: number; openCards: number }
   | { type: "chat.message"; from: "human" | "conductor"; text: string }
   | { type: "chat.delta"; text: string }
   | { type: "conductor.tool"; title: string; status?: string }

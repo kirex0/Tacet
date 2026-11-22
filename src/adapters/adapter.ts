@@ -28,6 +28,8 @@ export interface StartSessionOptions {
   mcpServers?: McpServerSpec[];
   /** Model to select for this session. Starting fails if the agent cannot run it. */
   model?: string;
+  /** Reattach to this earlier session instead of creating one. Fails if the agent cannot resume. */
+  resumeSessionId?: string;
 }
 
 export interface AgentCapabilities {

@@ -9,6 +9,8 @@ export interface Settings {
   defaultWorkerProfile: string | null;
   maxWorkers: number;
   alwaysHuman: string[];
+  budget: { maxTurnsPerTask?: number; maxTurnsPerDay?: number };
+  turnsToday: number;
   profiles: Array<{ name: string; agent: string; tags: string[]; available: boolean }>;
   rules: Rule[];
 }
@@ -73,6 +75,10 @@ export function reduce(state: State, action: Action): State {
     case "worker.turn_started":
     case "worker.turn_ended":
       return { ...next, workers: put(event.worker) };
+    case "worker.recovered":
+      return { ...next, workers: put(event.worker), lines: info(`Worker ${event.worker.id} was ${event.how} after a restart`) };
+    case "gateway.restarted":
+      return { ...next, lines: info(`Tacet restarted: ${event.workers} open worker(s) and ${event.openCards} open card(s) carried over`) };
     case "worker.ended":
       return {
         ...next,
@@ -88,6 +94,10 @@ export function reduce(state: State, action: Action): State {
       };
     }
     case "worker.update": {
+      if (event.update.kind === "usage") {
+        const worker = state.workers[event.workerId];
+        return worker ? { ...next, workers: put({ ...worker, usage: { ...worker.usage, ...event.update.usage } }) } : next;
+      }
       if (event.update.kind !== "tool") return next;
       // One entry per tool call, updated in place: later updates often carry only the new status.
       const update = event.update;

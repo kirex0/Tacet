@@ -222,6 +222,16 @@ function WorkerPanel({ worker, tools, onClose }: { worker: WorkerInfo; tools: St
         )}
         {worker.tags.length > 0 && <Row name="Tags">{worker.tags.join(", ")}</Row>}
         <Row name="Turns">{worker.turns}</Row>
+        {worker.usage?.contextSize ? (
+          <Row name="Context">
+            {Math.round(((worker.usage.contextUsed ?? 0) / worker.usage.contextSize) * 100)}% of {worker.usage.contextSize.toLocaleString()} tokens
+          </Row>
+        ) : null}
+        {worker.usage?.cost && (
+          <Row name="Cost">
+            {worker.usage.cost.amount} {worker.usage.cost.currency}
+          </Row>
+        )}
         {worker.error && <Row name="Error">{worker.error}</Row>}
       </dl>
       {worker.lastReport && (
@@ -451,6 +461,10 @@ function SettingsView({ settings }: { settings: Settings }) {
         <Row name="Default worker agent">{settings.defaultWorkerProfile ?? "ask on a card when several are available"}</Row>
         <Row name="Trust mode">{settings.trustMode}</Row>
         <Row name="Worker limit">{settings.maxWorkers}</Row>
+        <Row name="Turn budget">
+          {settings.budget.maxTurnsPerDay ? `${settings.budget.maxTurnsPerDay} per day` : "no daily limit"}
+          {settings.budget.maxTurnsPerTask ? `, ${settings.budget.maxTurnsPerTask} per task` : ", no per-task limit"}
+        </Row>
         <Row name="Always ask you about">{settings.alwaysHuman.map((c) => c.replace(/_/g, " ")).join(", ")}</Row>
       </dl>
       <h3>Agents</h3>

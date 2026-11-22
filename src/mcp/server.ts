@@ -135,6 +135,28 @@ if (role === "conductor") {
     (args) => call("task_contract_set", args),
   );
   server.registerTool(
+    "ledger_record",
+    {
+      description:
+        "Update your record for a task. Only the fields you pass change; note and rejected are appended. Use it so the state of a task survives a restart or a long conversation.",
+      inputSchema: {
+        task: z.string(),
+        goal: z.string().optional().describe("What the task is for"),
+        phase: z.string().optional().describe("Where it stands, e.g. analysis, implementation, review, done"),
+        next_step: z.string().optional(),
+        note: z.string().optional().describe("One thing worth remembering; appended"),
+        rejected: z.string().optional().describe("An approach that was ruled out, and why; appended"),
+        contract: z.string().optional().describe("Shared contract for the workers on this task"),
+      },
+    },
+    (args) => call("ledger_record", args),
+  );
+  server.registerTool(
+    "ledger_read",
+    { description: "Read your record for one task, or for all tasks when no task is given.", inputSchema: { task: z.string().optional() } },
+    (args) => call("ledger_read", args),
+  );
+  server.registerTool(
     "task_merge",
     {
       description: "Commit the changes of an idle worker and merge its branch into the integration branch of its task. Reports conflicting files instead of merging when there is a conflict.",

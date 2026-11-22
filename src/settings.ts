@@ -1,0 +1,119 @@
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { AcpAdapter } from "./adapters/acp.js";
+import { defaultProfiles } from "./config.js";
+import type { AgentProfile } from "./core/types.js";
+import { Gateway, type Budget } from "./gateway.js";
+import type { TrustMode } from "./policy/trust.js";
+import { LocalTokenAuth } from "./providers/auth.js";
+import { LocalProcessRunner } from "./providers/runner.js";
+import { SqliteStorage } from "./providers/sqlite.js";
+import { MemoryStorage, type StorageProvider } from "./providers/storage.js";
+
+/** The project's `.tacet/config.json`. Every field is optional; flags on the command line win. */
+export interface ProjectConfig {
+  conductor?: string;
+  /** Agent profile for workers, or "ask" to be asked on a card when several are set up. */
+  worker?: string;
+  trust?: TrustMode;
+  port?: number;
+  maxWorkers?: number;
+  alwaysHuman?: string[];
+  budget?: Budget;
+  /** Extra agent profiles, or replacements for built-in ones of the same name. */
+  profiles?: AgentProfile[];
+}
+
+export const configPath = (projectRoot: string) => join(projectRoot, ".tacet", "config.json");
+export const databasePath = (projectRoot: string) => join(projectRoot, ".tacet", "local", "tacet.db");
+
+export function loadConfig(projectRoot: string): ProjectConfig {
+  const file = configPath(projectRoot);
+  if (!existsSync(file)) return {};
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(file, "utf8"));
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("it must contain a JSON object");
+    return parsed as ProjectConfig;
+  } catch (error) {
+    throw new Error(`could not read ${file}: ${(error as Error).message}`);
+  }
+}
+
+/** Built-in profiles, with the project's own added or substituted by name. */
+export function mergeProfiles(custom: AgentProfile[] = []): AgentProfile[] {
+  const names = new Set(custom.map((p) => p.name));
+  return [...defaultProfiles.filter((p) => !names.has(p.name)), ...custom];
+}
+
+export interface Flags {
+  conductor?: string;
+  worker?: string;
+  trust?: string;
+  cwd?: string;
+  port?: string;
+  /** Keep nothing on disk. For tests and throwaway runs. */
+  memory?: boolean;
+}
+
+/** Pulls `--name value` pairs and bare `--memory` out of argv, leaving the positional arguments. */
+export function parseFlags(argv: string[]): { flags: Flags; rest: string[] } {
+  const flags: Record<string, string | boolean> = {};
+  const rest: string[] = [];
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i]!;
+    if (arg === "--memory") flags.memory = true;
+    else if (/^--(conductor|worker|trust|cwd|port)$/.test(arg) && argv[i + 1] !== undefined) flags[arg.slice(2)] = argv[++i]!;
+    else rest.push(arg);
+  }
+  return { flags: flags as Flags, rest };
+}
+
+export interface Resolved {
+  projectRoot: string;
+  conductor: string;
+  /** Undefined means: ask the human when several agents are set up. */
+  worker: string | undefined;
+  workerLabel: string;
+  trust: TrustMode;
+  profiles: AgentProfile[];
+  config: ProjectConfig;
+}
+
+export function resolveSettings(flags: Flags): Resolved {
+  const projectRoot = flags.cwd ?? process.cwd();
+  const config = loadConfig(projectRoot);
+  const conductor = flags.conductor ?? config.conductor ?? "kiro";
+  const workerSetting = flags.worker ?? config.worker ?? conductor;
+  return {
+    projectRoot,
+    conductor,
+    worker: workerSetting === "ask" ? undefined : workerSetting,
+    workerLabel: workerSetting,
+    trust: (flags.trust ?? config.trust ?? "standard") as TrustMode,
+    profiles: mergeProfiles(config.profiles),
+    config,
+  };
+}
+
+/** Builds the gateway the way every command line entry point does: local providers, project config, then flags. */
+export function createGateway(flags: Flags): { gateway: Gateway; settings: Resolved } {
+  const settings = resolveSettings(flags);
+  const { config } = settings;
+  const storage: StorageProvider = flags.memory ? new MemoryStorage() : new SqliteStorage(databasePath(settings.projectRoot));
+  const gateway = new Gateway({
+    auth: new LocalTokenAuth(),
+    storage,
+    runner: new LocalProcessRunner(),
+    adapter: new AcpAdapter(),
+    profiles: settings.profiles,
+    projectRoot: settings.projectRoot,
+    trustMode: settings.trust,
+    conductorProfile: settings.conductor,
+    defaultWorkerProfile: settings.worker,
+    port: Number(flags.port ?? process.env.TACET_PORT ?? config.port ?? 4747),
+    maxWorkers: config.maxWorkers,
+    alwaysHuman: config.alwaysHuman,
+    budget: config.budget,
+  });
+  return { gateway, settings };
+}

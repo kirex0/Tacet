@@ -95,6 +95,13 @@ export function App({ gateway, title, initialMessages = [], openUrl }: AppProps)
           putWorker({ ...event.worker, state: "running" });
           add({ who: "info", text: `worker ${event.worker.id} started on ${event.worker.taskId} (${event.worker.agent}${event.worker.model ? `, ${event.worker.model}` : ""})` });
           break;
+        case "gateway.restarted":
+          add({ who: "info", text: `Tacet restarted: ${event.workers} open worker(s) and ${event.openCards} open card(s) carried over` });
+          break;
+        case "worker.recovered":
+          putWorker(event.worker);
+          add({ who: "info", text: `worker ${event.worker.id} was ${event.how} after a restart` });
+          break;
         case "worker.turn_started":
         case "worker.turn_ended":
         case "worker.ended":
