@@ -16,6 +16,8 @@ export interface ServerOptions {
   port?: number;
   /** Everything other than the internal tool endpoint: the public API and the GUI. */
   routes?: RouteHandler;
+  /** Answers `GET /internal/tools?server=<name>`: the tools one MCP server offers this caller. */
+  tools?: (token: string, server: string) => Promise<unknown>;
 }
 
 const MAX_BODY_BYTES = 1_000_000;
@@ -41,7 +43,7 @@ export async function readJson(req: IncomingMessage): Promise<Record<string, unk
 
 /**
  * The gateway's one HTTP server, bound to loopback only.
- * `/internal/tool` is what the injected MCP servers call back into: the bearer token
+ * `/internal/tool` and `/internal/tools` are what the injected MCP servers call back into: the bearer token
  * identifies the caller; the request body never does. Other paths go to `routes`.
  */
 export async function startToolServer(handle: ToolHandler, options: ServerOptions = {}): Promise<ToolServer> {
@@ -59,6 +61,19 @@ export async function startToolServer(handle: ToolHandler, options: ServerOption
           if (typeof body.tool !== "string") return sendJson(res, 400, { ok: false, error: "tool must be a string" });
           const args = body.args && typeof body.args === "object" ? (body.args as Record<string, unknown>) : {};
           return sendJson(res, 200, { ok: true, result: await handle(token, body.tool, args) });
+        } catch (error) {
+          return sendJson(res, 200, { ok: false, error: error instanceof Error ? error.message : String(error) });
+        }
+      }
+      if (url.pathname === "/internal/tools") {
+        if (req.headers.origin) return sendJson(res, 403, { ok: false, error: "browser requests are not accepted" });
+        if (req.method !== "GET" || !options.tools) return sendJson(res, 404, { ok: false, error: "not found" });
+        const token = /^Bearer (.+)$/.exec(req.headers.authorization ?? "")?.[1];
+        if (!token) return sendJson(res, 401, { ok: false, error: "missing token" });
+        const server = url.searchParams.get("server");
+        if (!server) return sendJson(res, 400, { ok: false, error: "server must be given" });
+        try {
+          return sendJson(res, 200, { ok: true, tools: await options.tools(token, server) });
         } catch (error) {
           return sendJson(res, 200, { ok: false, error: error instanceof Error ? error.message : String(error) });
         }

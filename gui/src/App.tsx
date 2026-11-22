@@ -485,6 +485,12 @@ function Inspector({ worker, tools, onClose }: { worker: WorkerInfo; tools: Stat
           )}
           <dt>Branch</dt>
           <dd className="mono">{worker.workspaceRemoved ? "removed, no changes" : (worker.branch ?? "main checkout")}</dd>
+          {worker.mcp && worker.mcp.length > 0 && (
+            <>
+              <dt>MCP servers</dt>
+              <dd>{worker.mcp.join(", ")}</dd>
+            </>
+          )}
           {worker.tags.length > 0 && (
             <>
               <dt>Tags</dt>

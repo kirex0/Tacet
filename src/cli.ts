@@ -8,6 +8,8 @@
  *   tacet open               open the web GUI of the gateway running for this project
  *   tacet init [--force]     detect agents and write .tacet/config.json
  *   tacet doctor             check that each agent starts and can open a session
+ *   tacet mcp list           the MCP servers declared for this project, and where
+ *   tacet mcp test <name>    start one server and list its tools
  *   tacet status             what the last run left: workers and open cards
  *
  * Flags: --conductor <profile>  --worker <profile|ask>  --trust <ask|standard|trust>
@@ -24,7 +26,7 @@ import { SqliteStorage } from "./providers/sqlite.js";
 import { createGateway, databasePath, parseFlags, resolveSettings } from "./settings.js";
 
 const { flags, rest } = parseFlags(process.argv.slice(2));
-const COMMANDS = ["serve", "start", "stop", "open", "init", "doctor", "status", "help", "version"];
+const COMMANDS = ["serve", "start", "stop", "open", "init", "doctor", "mcp", "status", "help", "version"];
 const first = rest[0] === "--help" || rest[0] === "-h" ? "help" : rest[0] === "--version" || rest[0] === "-v" ? "version" : rest[0];
 const command = COMMANDS.includes(first ?? "") ? (rest.shift(), first!) : "tui";
 const projectRoot = flags.cwd ?? process.cwd();
@@ -69,7 +71,10 @@ Usage: tacet [command] [flags]
   tacet open       open the web GUI of the running gateway
   tacet status     what is running, and what the last run left
   tacet init       detect agents and write .tacet/config.json
-  tacet doctor     check that each agent starts
+  tacet doctor     check that each agent starts, and each MCP server
+  tacet mcp list   MCP servers and where they are declared
+  tacet mcp test <name>
+                   start one MCP server and list its tools
 
 Flags: --conductor <profile>  --worker <profile|ask>  --trust <ask|standard|trust>
        --conductor-model <name>
@@ -108,7 +113,13 @@ Flags: --conductor <profile>  --worker <profile|ask>  --trust <ask|standard|trus
     case "doctor": {
       const { doctor } = await import("./commands/doctor.js");
       const settings = resolveSettings(flags);
-      return doctor(settings.profiles, [settings.conductor, ...(settings.worker ? [settings.worker] : [])]);
+      return doctor(settings.profiles, [settings.conductor, ...(settings.worker ? [settings.worker] : [])], { projectRoot: settings.projectRoot, project: settings.config.mcp });
+    }
+
+    case "mcp": {
+      const { mcpCommand } = await import("./commands/mcp.js");
+      const settings = resolveSettings(flags);
+      return mcpCommand(rest, { projectRoot: settings.projectRoot, project: settings.config.mcp });
     }
 
     case "status": {
@@ -181,7 +192,7 @@ try {
   const code = await main();
   // Commands that only talked to a running gateway end by themselves once their connections close.
   // Forcing the exit while those are still closing trips an assertion in Node on Windows.
-  if (["start", "stop", "open", "status"].includes(command)) process.exitCode = code;
+  if (["start", "stop", "open", "status", "mcp"].includes(command)) process.exitCode = code;
   else process.exit(code);
 } catch (error) {
   console.error(`tacet: ${error instanceof Error ? error.message : String(error)}`);

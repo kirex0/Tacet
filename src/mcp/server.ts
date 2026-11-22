@@ -37,6 +37,8 @@ async function call(tool: string, args: Record<string, unknown>) {
   return { content: [{ type: "text" as const, text }], isError };
 }
 
+const mcpField = (who: string) => `MCP servers this ${who} needs, by name from mcp_list. Give only what the task needs; each one adds tools to the ${who}'s context.`;
+
 const server = new McpServer({ name: `tacet-${role}`, version: "0.0.1" });
 
 if (role === "conductor") {
@@ -56,9 +58,19 @@ if (role === "conductor") {
           .optional()
           .describe('A workflow command of the agent to run, such as "/review". The brief becomes its arguments. See workflow_list.'),
         model: z.string().optional().describe('The model to run, as the human said it, such as "fable" or "sonnet". Tacet works out the exact id. Omit unless the human named one.'),
+        mcp: z.array(z.string()).optional().describe(mcpField("worker")),
       },
     },
     (args) => call("worker_start", args),
+  );
+  server.registerTool(
+    "mcp_list",
+    {
+      description:
+        "List the MCP servers the human has set up: name, one-line description, where it runs, status (with the reason when it is not usable), when it is attached on its own, and how many tools it has. Never the tools themselves. Use it to choose what to pass as mcp.",
+      inputSchema: {},
+    },
+    () => call("mcp_list", {}),
   );
   server.registerTool(
     "model_list",
@@ -272,6 +284,7 @@ if (role === "conductor") {
         focus: z.string().optional().describe("Anything the reviewer should look at especially"),
         profile: z.string().optional().describe("Agent profile for the reviewer. Default: the project's review agent, else the same agent as the worker."),
         model: z.string().optional().describe('The model the reviewer runs, as the human said it, such as "sonnet". Omit unless the human named one.'),
+        mcp: z.array(z.string()).optional().describe(mcpField("reviewer")),
       },
     },
     (args) => call("review_start", args),
