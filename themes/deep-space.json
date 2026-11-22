@@ -1,0 +1,302 @@
+{
+  "tacetTheme": 1,
+  "name": "Deep space",
+  "description": "Near-black violet. Workers are ships crossing a starfield.",
+  "author": "Tacet",
+  "colors": {
+    "dark": {
+      "bg": "#05040d",
+      "surface": "#0e0b1d",
+      "raised": "#17122e",
+      "border": "#261d49",
+      "borderStrong": "#3c2f70",
+      "text": "#ece8ff",
+      "textMuted": "#aaa1d4",
+      "textFaint": "#736b9c",
+      "accent": "#b97bff",
+      "success": "#5ee6c4",
+      "warning": "#ffd166",
+      "danger": "#ff6f91",
+      "accent2": "#6fd0ff"
+    },
+    "light": {
+      "bg": "#f7f5ff",
+      "surface": "#ebe7fa",
+      "raised": "#ffffff",
+      "border": "#d5cdf0",
+      "borderStrong": "#b3a7de",
+      "text": "#18123a",
+      "textMuted": "#4f4680",
+      "textFaint": "#7c74a8",
+      "accent": "#7a3fe0",
+      "success": "#128a72",
+      "warning": "#a06a00",
+      "danger": "#c9365d",
+      "accent2": "#1b86c2"
+    }
+  },
+  "ansi16": {
+    "accent": "brightMagenta",
+    "border": "magenta",
+    "borderStrong": "brightMagenta",
+    "textFaint": "brightBlack",
+    "accent2": "brightCyan"
+  },
+  "borders": "double",
+  "glyphs": {
+    "prompt": "> ",
+    "bullet": "*",
+    "separator": ":"
+  },
+  "motion": {
+    "thinking": {
+      "frames": [
+        "[|]",
+        "[/]",
+        "[-]",
+        "[\\]"
+      ],
+      "interval": 140
+    },
+    "worker": {
+      "starting": {
+        "frames": [
+          " .   ",
+          " .:  ",
+          " .:> "
+        ],
+        "interval": 250
+      },
+      "running": {
+        "frames": [
+          ">>   ",
+          " >>  ",
+          "  >> ",
+          "   >>",
+          ">   >"
+        ],
+        "interval": 140
+      },
+      "waiting": {
+        "frames": [
+          " <!> ",
+          " < > "
+        ],
+        "interval": 800
+      },
+      "stopping": {
+        "frames": [
+          "  >> ",
+          "  >. ",
+          "  .  "
+        ],
+        "interval": 300
+      },
+      "idle": {
+        "frames": [
+          "  >  "
+        ]
+      },
+      "done": {
+        "frames": [
+          "  ✓  "
+        ],
+        "asciiFrames": [
+          "  v  "
+        ]
+      },
+      "failed": {
+        "frames": [
+          " >x< "
+        ]
+      },
+      "stopped": {
+        "frames": [
+          "  -  "
+        ]
+      }
+    },
+    "finish": {
+      "done": {
+        "frames": [
+          " >>  ",
+          "   >>",
+          "    *",
+          "  *  ",
+          "  ✓  "
+        ],
+        "asciiFrames": [
+          " >>  ",
+          "   >>",
+          "    *",
+          "  *  ",
+          "  v  "
+        ],
+        "interval": 150
+      },
+      "failed": {
+        "frames": [
+          " >>  ",
+          " >*  ",
+          " *#* ",
+          " >x< "
+        ],
+        "interval": 220
+      }
+    }
+  },
+  "scene": {
+    "palette": {
+      "s": "textFaint",
+      "a": "accent",
+      "y": "warning",
+      "c": "accent2",
+      "g": "success",
+      "k": {
+        "dark": "#3c2f70",
+        "light": "#b3a7de"
+      }
+    },
+    "layers": [
+      {
+        "art": [
+          ".        '            .         *       .",
+          "     *        .            '        .    ",
+          "  '       .         *   .        '      ."
+        ],
+        "color": "k",
+        "place": "top",
+        "repeat": "tile",
+        "scroll": 0.6
+      },
+      {
+        "art": [
+          "    .-.    ",
+          "---(   )---",
+          "    '-'    "
+        ],
+        "mask": [
+          "    ccc    ",
+          "yyycccccyyy",
+          "    ccc    "
+        ],
+        "color": "c",
+        "place": "top",
+        "repeat": "once",
+        "align": "right",
+        "minHeight": 6
+      }
+    ],
+    "effects": [
+      {
+        "type": "twinkle",
+        "glyphs": ".+*+. ",
+        "density": 0.04,
+        "color": "s"
+      }
+    ],
+    "actors": {
+      "path": "swim",
+      "label": true,
+      "sprites": [
+        {
+          "art": [
+            "=[]>"
+          ],
+          "left": {
+            "art": [
+              "<[]="
+            ]
+          },
+          "color": "a"
+        },
+        {
+          "art": [
+            "~~=>"
+          ],
+          "left": {
+            "art": [
+              "<=~~"
+            ]
+          },
+          "color": "y"
+        },
+        {
+          "art": [
+            ">>-o>"
+          ],
+          "left": {
+            "art": [
+              "<o-<<"
+            ]
+          },
+          "color": "g"
+        },
+        {
+          "art": [
+            "=<o>"
+          ],
+          "left": {
+            "art": [
+              "<o>="
+            ]
+          },
+          "color": "c"
+        }
+      ],
+      "leave": {
+        "done": "dart",
+        "failed": "fade"
+      }
+    },
+    "visitors": [
+      {
+        "sprite": {
+          "art": [
+            "~~~~~*"
+          ],
+          "left": {
+            "art": [
+              "*~~~~~"
+            ]
+          },
+          "color": "y"
+        },
+        "path": "cross",
+        "every": [
+          80,
+          220
+        ]
+      },
+      {
+        "sprite": {
+          "art": [
+            "  _.-._ ",
+            " (_o_o_)"
+          ],
+          "color": "g"
+        },
+        "path": "cross",
+        "every": [
+          200,
+          480
+        ]
+      }
+    ],
+    "celebrate": {
+      "sprite": {
+        "art": [
+          "=>"
+        ],
+        "left": {
+          "art": [
+            "<="
+          ]
+        },
+        "color": "a"
+      },
+      "path": "cross",
+      "count": 9
+    }
+  }
+}

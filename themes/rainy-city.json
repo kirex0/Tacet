@@ -1,0 +1,286 @@
+{
+  "tacetTheme": 1,
+  "name": "Rainy city",
+  "description": "Slate greys and a sky-blue accent. Workers are traffic on a wet street.",
+  "author": "Tacet",
+  "colors": {
+    "dark": {
+      "bg": "#0d1014",
+      "surface": "#161b21",
+      "raised": "#1e252d",
+      "border": "#2b343e",
+      "borderStrong": "#414d5a",
+      "text": "#e4e9ee",
+      "textMuted": "#9ba8b5",
+      "textFaint": "#68747f",
+      "accent": "#5fb0e8",
+      "success": "#6dd3a0",
+      "warning": "#f2c14e",
+      "danger": "#f0776c",
+      "accent2": "#f29cd0"
+    },
+    "light": {
+      "bg": "#f3f5f7",
+      "surface": "#e6eaee",
+      "raised": "#ffffff",
+      "border": "#cdd4db",
+      "borderStrong": "#a9b4bf",
+      "text": "#171c21",
+      "textMuted": "#4b5661",
+      "textFaint": "#77838f",
+      "accent": "#1f7fc0",
+      "success": "#1c8757",
+      "warning": "#a36800",
+      "danger": "#c8423a",
+      "accent2": "#b83f8e"
+    }
+  },
+  "ansi16": {
+    "accent": "brightCyan",
+    "border": "brightBlack",
+    "borderStrong": "white",
+    "textFaint": "brightBlack"
+  },
+  "borders": "heavy",
+  "glyphs": {
+    "prompt": "> ",
+    "bullet": "'",
+    "separator": "|"
+  },
+  "motion": {
+    "thinking": {
+      "frames": [
+        "' ,",
+        " ' ",
+        ", '",
+        " , "
+      ],
+      "interval": 180
+    },
+    "worker": {
+      "starting": {
+        "frames": [
+          "[   ]",
+          "[ . ]"
+        ],
+        "interval": 400
+      },
+      "running": {
+        "frames": [
+          "[.  ]",
+          "[.. ]",
+          "[...]",
+          "[ ..]",
+          "[  .]",
+          "[   ]"
+        ],
+        "interval": 160
+      },
+      "waiting": {
+        "frames": [
+          "[ ? ]",
+          "[   ]"
+        ],
+        "interval": 900
+      },
+      "stopping": {
+        "frames": [
+          "[...]",
+          "[.. ]",
+          "[.  ]"
+        ],
+        "interval": 300
+      },
+      "idle": {
+        "frames": [
+          "[   ]"
+        ]
+      },
+      "done": {
+        "frames": [
+          "[ ✓ ]"
+        ],
+        "asciiFrames": [
+          "[ v ]"
+        ]
+      },
+      "failed": {
+        "frames": [
+          "[ x ]"
+        ]
+      },
+      "stopped": {
+        "frames": [
+          "[ - ]"
+        ]
+      }
+    },
+    "finish": {
+      "done": {
+        "frames": [
+          "[***]",
+          "[ * ]",
+          "[ ✓ ]"
+        ],
+        "asciiFrames": [
+          "[***]",
+          "[ * ]",
+          "[ v ]"
+        ],
+        "interval": 220
+      },
+      "failed": {
+        "frames": [
+          "[!!!]",
+          "[ ! ]",
+          "[ x ]"
+        ],
+        "interval": 250
+      }
+    }
+  },
+  "scene": {
+    "palette": {
+      "b": {
+        "dark": "#414d5a",
+        "light": "#a9b4bf"
+      },
+      "l": "warning",
+      "r": {
+        "dark": "#5d7d99",
+        "light": "#7f9cb5"
+      },
+      "a": "accent",
+      "p": "accent2",
+      "g": "success"
+    },
+    "layers": [
+      {
+        "art": [
+          "_ _ "
+        ],
+        "color": "b",
+        "place": "bottom",
+        "repeat": "tile"
+      },
+      {
+        "art": [
+          "      ___         _____      ",
+          " ___ |   |  __   | .|  |   _ ",
+          "| . || . |_|. |__|  | .|__|.|"
+        ],
+        "mask": [
+          "                             ",
+          "                   l         ",
+          "  l    l    l         l    l "
+        ],
+        "color": "b",
+        "place": "bottom",
+        "offset": 1,
+        "repeat": "tile"
+      }
+    ],
+    "effects": [
+      {
+        "type": "fall",
+        "glyphs": "|'",
+        "density": 0.14,
+        "speed": 9,
+        "slant": 0,
+        "color": "r",
+        "area": [
+          0,
+          0.8
+        ]
+      }
+    ],
+    "actors": {
+      "path": "walk",
+      "label": true,
+      "sprites": [
+        {
+          "art": [
+            ",=o=o>"
+          ],
+          "left": {
+            "art": [
+              "<o=o=,"
+            ]
+          },
+          "color": "a"
+        },
+        {
+          "art": [
+            "[==o==o]>"
+          ],
+          "left": {
+            "art": [
+              "<[o==o==]"
+            ]
+          },
+          "color": "l"
+        },
+        {
+          "art": [
+            ".-o-o>"
+          ],
+          "left": {
+            "art": [
+              "<o-o-."
+            ]
+          },
+          "color": "p"
+        },
+        {
+          "art": [
+            "o^o>"
+          ],
+          "left": {
+            "art": [
+              "<o^o"
+            ]
+          },
+          "color": "g"
+        }
+      ],
+      "leave": {
+        "done": "dart",
+        "failed": "fade"
+      }
+    },
+    "visitors": [
+      {
+        "sprite": {
+          "art": [
+            "  ______ ",
+            "=(______)",
+            "   '--'  "
+          ],
+          "left": {
+            "art": [
+              " ______  ",
+              "(______)=",
+              "  '--'   "
+            ]
+          },
+          "color": "r"
+        },
+        "path": "cross",
+        "every": [
+          90,
+          260
+        ]
+      }
+    ],
+    "celebrate": {
+      "sprite": {
+        "art": [
+          "*"
+        ],
+        "color": "l"
+      },
+      "path": "rise",
+      "count": 12
+    }
+  }
+}

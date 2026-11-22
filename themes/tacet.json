@@ -1,0 +1,200 @@
+{
+  "tacetTheme": 1,
+  "name": "Tacet",
+  "description": "Near black with a blue accent. Quiet, no scene.",
+  "author": "Tacet",
+  "colors": {
+    "dark": {
+      "bg": "#000000",
+      "surface": "#141416",
+      "raised": "#1e1e21",
+      "border": "#29292e",
+      "borderStrong": "#3b3b42",
+      "text": "#f2f2f4",
+      "textMuted": "#a8a8b2",
+      "textFaint": "#74747f",
+      "accent": "#2f7df6",
+      "success": "#4fcf8b",
+      "warning": "#f0b454",
+      "danger": "#f27b6f",
+      "accent2": "#c58af9"
+    },
+    "light": {
+      "bg": "#ffffff",
+      "surface": "#f3f3f5",
+      "raised": "#ffffff",
+      "border": "#e1e1e6",
+      "borderStrong": "#c9c9d1",
+      "text": "#17171b",
+      "textMuted": "#5a5a66",
+      "textFaint": "#868692",
+      "accent": "#2f7df6",
+      "success": "#1c9558",
+      "warning": "#b06f0c",
+      "danger": "#cf4a3c",
+      "accent2": "#8b3fd1"
+    }
+  },
+  "ansi16": {
+    "accent": "brightBlue",
+    "success": "green",
+    "warning": "yellow",
+    "danger": "red",
+    "accent2": "magenta",
+    "textMuted": "white",
+    "textFaint": "brightBlack",
+    "border": "brightBlack",
+    "borderStrong": "white"
+  },
+  "borders": "single",
+  "glyphs": {
+    "prompt": "> ",
+    "bullet": "•",
+    "separator": "·",
+    "planDone": "✓",
+    "planDoing": "◐",
+    "planTodo": "○",
+    "more": "…"
+  },
+  "glyphsAscii": {
+    "bullet": "*",
+    "separator": "-",
+    "planDone": "x",
+    "planDoing": "~",
+    "planTodo": " ",
+    "more": "~"
+  },
+  "motion": {
+    "thinking": {
+      "frames": [
+        "·  ",
+        "·· ",
+        "···",
+        " ··",
+        "  ·",
+        "   "
+      ],
+      "asciiFrames": [
+        ".  ",
+        ".. ",
+        "...",
+        " ..",
+        "  .",
+        "   "
+      ],
+      "interval": 160
+    },
+    "worker": {
+      "starting": {
+        "frames": [
+          " ○ ",
+          " ● "
+        ],
+        "asciiFrames": [
+          " o ",
+          " O "
+        ],
+        "interval": 400
+      },
+      "running": {
+        "frames": [
+          " ◐ ",
+          " ◓ ",
+          " ◑ ",
+          " ◒ "
+        ],
+        "asciiFrames": [
+          " | ",
+          " / ",
+          " - ",
+          " \\ "
+        ],
+        "interval": 140
+      },
+      "waiting": {
+        "frames": [
+          " ◉ ",
+          " ○ "
+        ],
+        "asciiFrames": [
+          " @ ",
+          " o "
+        ],
+        "interval": 900
+      },
+      "stopping": {
+        "frames": [
+          " ● ",
+          " ○ "
+        ],
+        "asciiFrames": [
+          " O ",
+          " o "
+        ],
+        "interval": 300
+      },
+      "idle": {
+        "frames": [
+          " ● "
+        ],
+        "asciiFrames": [
+          " O "
+        ]
+      },
+      "done": {
+        "frames": [
+          " ✓ "
+        ],
+        "asciiFrames": [
+          " v "
+        ]
+      },
+      "failed": {
+        "frames": [
+          " ✗ "
+        ],
+        "asciiFrames": [
+          " x "
+        ]
+      },
+      "stopped": {
+        "frames": [
+          " – "
+        ],
+        "asciiFrames": [
+          " - "
+        ]
+      }
+    },
+    "finish": {
+      "done": {
+        "frames": [
+          " ● ",
+          " ◉ ",
+          " ○ ",
+          " ✓ "
+        ],
+        "asciiFrames": [
+          " O ",
+          " @ ",
+          " o ",
+          " v "
+        ],
+        "interval": 150
+      },
+      "failed": {
+        "frames": [
+          " ● ",
+          " ○ ",
+          " ✗ "
+        ],
+        "asciiFrames": [
+          " O ",
+          " o ",
+          " x "
+        ],
+        "interval": 200
+      }
+    }
+  }
+}

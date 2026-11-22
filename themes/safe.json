@@ -1,0 +1,129 @@
+{
+  "tacetTheme": 1,
+  "name": "Safe",
+  "description": "Your terminal's own 16 colours and plain ASCII. For SSH and old consoles.",
+  "author": "Tacet",
+  "colors": {
+    "dark": {
+      "bg": "default",
+      "surface": "default",
+      "raised": "default",
+      "border": "brightBlack",
+      "borderStrong": "white",
+      "text": "default",
+      "textMuted": "white",
+      "textFaint": "brightBlack",
+      "accent": "cyan",
+      "success": "green",
+      "warning": "yellow",
+      "danger": "red",
+      "accent2": "magenta"
+    },
+    "light": {
+      "bg": "default",
+      "surface": "default",
+      "raised": "default",
+      "border": "brightBlack",
+      "borderStrong": "black",
+      "text": "default",
+      "textMuted": "black",
+      "textFaint": "brightBlack",
+      "accent": "blue",
+      "success": "green",
+      "warning": "yellow",
+      "danger": "red",
+      "accent2": "magenta"
+    }
+  },
+  "borders": "ascii",
+  "glyphs": {
+    "prompt": "> ",
+    "bullet": "*",
+    "separator": "-",
+    "planDone": "x",
+    "planDoing": "~",
+    "planTodo": " ",
+    "more": "~"
+  },
+  "motion": {
+    "thinking": {
+      "frames": [
+        ".  ",
+        ".. ",
+        "...",
+        " ..",
+        "  .",
+        "   "
+      ],
+      "interval": 200
+    },
+    "worker": {
+      "starting": {
+        "frames": [
+          " . ",
+          " o "
+        ],
+        "interval": 400
+      },
+      "running": {
+        "frames": [
+          " | ",
+          " / ",
+          " - ",
+          " \\ "
+        ],
+        "interval": 160
+      },
+      "waiting": {
+        "frames": [
+          " ? ",
+          "   "
+        ],
+        "interval": 900
+      },
+      "stopping": {
+        "frames": [
+          " o ",
+          " . "
+        ],
+        "interval": 300
+      },
+      "idle": {
+        "frames": [
+          " o "
+        ]
+      },
+      "done": {
+        "frames": [
+          " v "
+        ]
+      },
+      "failed": {
+        "frames": [
+          " x "
+        ]
+      },
+      "stopped": {
+        "frames": [
+          " - "
+        ]
+      }
+    },
+    "finish": {
+      "done": {
+        "frames": [
+          " * ",
+          " v "
+        ],
+        "interval": 200
+      },
+      "failed": {
+        "frames": [
+          " ! ",
+          " x "
+        ],
+        "interval": 200
+      }
+    }
+  }
+}

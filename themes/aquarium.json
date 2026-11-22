@@ -1,0 +1,332 @@
+{
+  "tacetTheme": 1,
+  "name": "Aquarium",
+  "description": "Deep blues and a cyan accent. Workers are fish.",
+  "author": "Tacet",
+  "colors": {
+    "dark": {
+      "bg": "#04141f",
+      "surface": "#0a2233",
+      "raised": "#10304a",
+      "border": "#1a4563",
+      "borderStrong": "#2a6488",
+      "text": "#e3f4fb",
+      "textMuted": "#93b8c9",
+      "textFaint": "#5d8296",
+      "accent": "#22c3d6",
+      "success": "#5fe0a0",
+      "warning": "#ffc861",
+      "danger": "#ff7b72",
+      "accent2": "#ff9ecb"
+    },
+    "light": {
+      "bg": "#f2fafc",
+      "surface": "#e2f1f6",
+      "raised": "#ffffff",
+      "border": "#c3dde7",
+      "borderStrong": "#9cc3d2",
+      "text": "#0d2a36",
+      "textMuted": "#446676",
+      "textFaint": "#6f909d",
+      "accent": "#0b8fa3",
+      "success": "#14875a",
+      "warning": "#a86a05",
+      "danger": "#c9413a",
+      "accent2": "#c2408a"
+    }
+  },
+  "ansi16": {
+    "accent": "cyan",
+    "border": "blue",
+    "borderStrong": "brightBlue",
+    "textFaint": "brightBlack",
+    "accent2": "brightMagenta"
+  },
+  "borders": "round",
+  "glyphs": {
+    "prompt": "> ",
+    "bullet": "°",
+    "separator": "~"
+  },
+  "glyphsAscii": {
+    "bullet": "o"
+  },
+  "motion": {
+    "thinking": {
+      "frames": [
+        ".  ",
+        "o. ",
+        "Oo.",
+        "°Oo",
+        " °O",
+        "  °",
+        "   "
+      ],
+      "asciiFrames": [
+        ".  ",
+        "o. ",
+        "Oo.",
+        "oOo",
+        " oO",
+        "  o",
+        "   "
+      ],
+      "interval": 180
+    },
+    "worker": {
+      "starting": {
+        "frames": [
+          " .   ",
+          " o   ",
+          " O   ",
+          " ><> "
+        ],
+        "interval": 220
+      },
+      "running": {
+        "frames": [
+          "><>  ",
+          " ><> ",
+          "  ><>",
+          "  <><",
+          " <>< ",
+          "<><  "
+        ],
+        "interval": 220
+      },
+      "waiting": {
+        "frames": [
+          " <o> ",
+          " <-> "
+        ],
+        "interval": 900
+      },
+      "stopping": {
+        "frames": [
+          " ><> ",
+          " ><. ",
+          " >.  "
+        ],
+        "interval": 300
+      },
+      "idle": {
+        "frames": [
+          " ><> "
+        ]
+      },
+      "done": {
+        "frames": [
+          "  ✓  "
+        ],
+        "asciiFrames": [
+          "  v  "
+        ]
+      },
+      "failed": {
+        "frames": [
+          " <x> "
+        ]
+      },
+      "stopped": {
+        "frames": [
+          "  -  "
+        ]
+      }
+    },
+    "finish": {
+      "done": {
+        "frames": [
+          "><>  ",
+          "  ><>",
+          "    >",
+          "  o  ",
+          "  ✓  "
+        ],
+        "asciiFrames": [
+          "><>  ",
+          "  ><>",
+          "    >",
+          "  o  ",
+          "  v  "
+        ],
+        "interval": 160
+      },
+      "failed": {
+        "frames": [
+          " ><> ",
+          " >x> ",
+          " <x> "
+        ],
+        "interval": 250
+      }
+    }
+  },
+  "scene": {
+    "palette": {
+      "w": "accent",
+      "g": "success",
+      "k": {
+        "dark": "#2a6488",
+        "light": "#9cc3d2"
+      },
+      "y": "warning",
+      "p": "accent2"
+    },
+    "layers": [
+      {
+        "frames": [
+          [
+            "( ",
+            " )",
+            "( "
+          ],
+          [
+            " )",
+            "( ",
+            " )"
+          ]
+        ],
+        "interval": 800,
+        "color": "g",
+        "place": "bottom",
+        "repeat": "scatter",
+        "gap": [
+          7,
+          19
+        ]
+      },
+      {
+        "art": [
+          " _   _   _ ",
+          "|_|_|_|_|_|",
+          " |   _   | ",
+          " |  | |  | ",
+          "_|__|_|__|_"
+        ],
+        "color": "k",
+        "place": "bottom",
+        "repeat": "once",
+        "align": "right",
+        "minHeight": 7
+      }
+    ],
+    "effects": [
+      {
+        "type": "waves",
+        "pattern": "~^~~^~~~^~~",
+        "row": "top",
+        "speed": 2,
+        "color": "w"
+      },
+      {
+        "type": "rise",
+        "glyphs": ".oO",
+        "density": 0.12,
+        "speed": 2.5,
+        "color": "k"
+      }
+    ],
+    "actors": {
+      "path": "swim",
+      "label": true,
+      "sprites": [
+        {
+          "art": [
+            "><>"
+          ],
+          "left": {
+            "art": [
+              "<><"
+            ]
+          },
+          "color": "y"
+        },
+        {
+          "art": [
+            "><((('>"
+          ],
+          "left": {
+            "art": [
+              "<')))><"
+            ]
+          },
+          "color": "w"
+        },
+        {
+          "art": [
+            "><(((o>"
+          ],
+          "left": {
+            "art": [
+              "<o)))><"
+            ]
+          },
+          "color": "p"
+        },
+        {
+          "art": [
+            ">=>"
+          ],
+          "left": {
+            "art": [
+              "<=<"
+            ]
+          },
+          "color": "g"
+        }
+      ],
+      "leave": {
+        "done": "dart",
+        "failed": "sink"
+      }
+    },
+    "visitors": [
+      {
+        "sprite": {
+          "art": [
+            "     _|_    ",
+            " ___/_o_\\___",
+            "=(_________)"
+          ],
+          "color": "y"
+        },
+        "path": "cross",
+        "from": "left",
+        "every": [
+          120,
+          300
+        ]
+      },
+      {
+        "sprite": {
+          "art": [
+            " .-. ",
+            "(   )",
+            " )|( "
+          ],
+          "color": "p"
+        },
+        "path": "rise",
+        "every": [
+          90,
+          240
+        ]
+      }
+    ],
+    "celebrate": {
+      "sprite": {
+        "art": [
+          "><>"
+        ],
+        "left": {
+          "art": [
+            "<><"
+          ]
+        },
+        "color": "y"
+      },
+      "path": "cross",
+      "count": 9
+    }
+  }
+}

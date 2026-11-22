@@ -1,0 +1,282 @@
+{
+  "tacetTheme": 1,
+  "name": "Night sky",
+  "description": "Indigo with a soft blue accent. Workers are comets.",
+  "author": "Tacet",
+  "colors": {
+    "dark": {
+      "bg": "#070a1a",
+      "surface": "#0e1330",
+      "raised": "#161c42",
+      "border": "#232a5c",
+      "borderStrong": "#37408a",
+      "text": "#e8eaff",
+      "textMuted": "#a3a9d6",
+      "textFaint": "#6d73a3",
+      "accent": "#8b9dff",
+      "success": "#6fe3b4",
+      "warning": "#ffd479",
+      "danger": "#ff8597",
+      "accent2": "#ffb3f0"
+    },
+    "light": {
+      "bg": "#f5f6ff",
+      "surface": "#e8eaf9",
+      "raised": "#ffffff",
+      "border": "#cfd3ee",
+      "borderStrong": "#a9afdb",
+      "text": "#15183a",
+      "textMuted": "#4a4f7c",
+      "textFaint": "#777ca6",
+      "accent": "#4a5bd8",
+      "success": "#17875f",
+      "warning": "#a56a00",
+      "danger": "#c93a55",
+      "accent2": "#b0389c"
+    }
+  },
+  "ansi16": {
+    "accent": "brightBlue",
+    "border": "blue",
+    "borderStrong": "brightBlue",
+    "textFaint": "brightBlack"
+  },
+  "borders": "round",
+  "glyphs": {
+    "prompt": "> ",
+    "bullet": "*",
+    "separator": "·"
+  },
+  "glyphsAscii": {
+    "separator": "-"
+  },
+  "motion": {
+    "thinking": {
+      "frames": [
+        "*   ",
+        "-*  ",
+        "--* ",
+        " --*",
+        "  --",
+        "   -",
+        "    "
+      ],
+      "interval": 120
+    },
+    "worker": {
+      "starting": {
+        "frames": [
+          "  .  ",
+          "  +  "
+        ],
+        "interval": 400
+      },
+      "running": {
+        "frames": [
+          "  .  ",
+          "  +  ",
+          "  *  ",
+          "  +  "
+        ],
+        "interval": 200
+      },
+      "waiting": {
+        "frames": [
+          "  o  ",
+          "  O  "
+        ],
+        "interval": 900
+      },
+      "stopping": {
+        "frames": [
+          "  *  ",
+          "  +  ",
+          "  .  "
+        ],
+        "interval": 300
+      },
+      "idle": {
+        "frames": [
+          "  .  "
+        ]
+      },
+      "done": {
+        "frames": [
+          "  ✓  "
+        ],
+        "asciiFrames": [
+          "  v  "
+        ]
+      },
+      "failed": {
+        "frames": [
+          "  x  "
+        ]
+      },
+      "stopped": {
+        "frames": [
+          "  -  "
+        ]
+      }
+    },
+    "finish": {
+      "done": {
+        "frames": [
+          "  *  ",
+          " \\*/ ",
+          "--*--",
+          " /*\\ ",
+          "  ✓  "
+        ],
+        "asciiFrames": [
+          "  *  ",
+          " \\*/ ",
+          "--*--",
+          " /*\\ ",
+          "  v  "
+        ],
+        "interval": 150
+      },
+      "failed": {
+        "frames": [
+          "  *  ",
+          "  +  ",
+          "  .  ",
+          "  x  "
+        ],
+        "interval": 220
+      }
+    }
+  },
+  "scene": {
+    "palette": {
+      "s": "textMuted",
+      "a": "accent",
+      "y": "warning",
+      "h": {
+        "dark": "#37408a",
+        "light": "#a9afdb"
+      },
+      "p": "accent2"
+    },
+    "layers": [
+      {
+        "art": [
+          " .-.",
+          "( ( ",
+          " '-'"
+        ],
+        "color": "y",
+        "place": "top",
+        "repeat": "once",
+        "align": "right",
+        "minHeight": 6
+      },
+      {
+        "art": [
+          "   /\\        /\\/\\      _   ",
+          "__/  \\______/    \\____/ \\__"
+        ],
+        "color": "h",
+        "place": "bottom",
+        "repeat": "tile"
+      }
+    ],
+    "effects": [
+      {
+        "type": "twinkle",
+        "glyphs": ".+*+. ",
+        "density": 0.06,
+        "color": "s",
+        "area": [
+          0,
+          0.75
+        ]
+      },
+      {
+        "type": "twinkle",
+        "glyphs": ". ",
+        "density": 0.05,
+        "color": "h",
+        "area": [
+          0,
+          0.75
+        ]
+      }
+    ],
+    "actors": {
+      "path": "swim",
+      "label": true,
+      "sprites": [
+        {
+          "art": [
+            "--=*"
+          ],
+          "left": {
+            "art": [
+              "*=--"
+            ]
+          },
+          "color": "a"
+        },
+        {
+          "art": [
+            "~~~o"
+          ],
+          "left": {
+            "art": [
+              "o~~~"
+            ]
+          },
+          "color": "y"
+        },
+        {
+          "art": [
+            "-=+"
+          ],
+          "left": {
+            "art": [
+              "+=-"
+            ]
+          },
+          "color": "p"
+        }
+      ],
+      "leave": {
+        "done": "dart",
+        "failed": "fall"
+      }
+    },
+    "visitors": [
+      {
+        "sprite": {
+          "art": [
+            "  _.-._ ",
+            " (_o_o_)"
+          ],
+          "color": "p"
+        },
+        "path": "cross",
+        "every": [
+          150,
+          360
+        ]
+      }
+    ],
+    "celebrate": {
+      "sprite": {
+        "art": [
+          "---*"
+        ],
+        "left": {
+          "art": [
+            "*---"
+          ]
+        },
+        "color": "y"
+      },
+      "path": "cross",
+      "count": 7
+    }
+  }
+}
