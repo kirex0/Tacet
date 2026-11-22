@@ -155,6 +155,31 @@ Profiles are built in for these agents. Add your own in the config file.
 | `.tacet/rules.json` | Standing rules | Yes |
 | `.tacet/local/` | SQLite database and worker worktrees | No. `tacet init` adds it to `.gitignore`. |
 
+### Checks: verifying "done"
+
+When a worker reports that it is done, Tacet runs your project's checks on that worker's branch before anyone is told. The result comes from the commands' exit codes, not from the worker's account.
+
+- **Passed:** the report is delivered, with a line saying which checks passed.
+- **Failed:** the failing output is sent back to the worker to fix, once. If it still fails, the conductor is told the work is not done, with the output.
+- **Not checked:** the report says so and why, for example because the worker changed no files.
+
+Work whose checks fail cannot be merged into the task's integration branch.
+
+Checks are listed in `.tacet/config.json`. If you list none, Tacet uses the `typecheck`, `lint` and `test` scripts it finds in `package.json`. An empty list turns checking off.
+
+```json
+{
+  "checks": [
+    { "name": "typecheck", "command": "npm run typecheck" },
+    { "name": "test", "command": "npm test" }
+  ],
+  "checkTimeoutSeconds": 600,
+  "maxFixRounds": 1
+}
+```
+
+Check runs are done one at a time across workers, since test suites often share ports and caches.
+
 ### Running your own workflows
 
 Tell the conductor which workflow to use, for example "run /review on the payments change". It starts a worker on that command, with your request as its arguments. Ask "which workflows are available?" to see what your agent offers.

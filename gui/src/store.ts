@@ -10,6 +10,7 @@ export interface Settings {
   maxWorkers: number;
   alwaysHuman: string[];
   budget: { maxTurnsPerTask?: number; maxTurnsPerDay?: number };
+  checks: Array<{ name: string; command: string }>;
   turnsToday: number;
   profiles: Array<{ name: string; agent: string; tags: string[]; available: boolean }>;
   rules: Rule[];
@@ -80,6 +81,19 @@ export function reduce(state: State, action: Action): State {
     case "worker.turn_started":
     case "worker.turn_ended":
       return { ...next, workers: put(event.worker) };
+    case "worker.checks": {
+      const worker = state.workers[event.workerId];
+      const { status, checks } = event.verification;
+      const line =
+        status === "passed"
+          ? `Checks passed on worker ${event.workerId}'s branch`
+          : status === "failed"
+            ? `Checks failed on worker ${event.workerId}'s branch: ${checks.filter((c) => !c.passed).map((c) => c.name).join(", ")}`
+            : status === "running"
+              ? `Checking worker ${event.workerId}'s branch`
+              : "";
+      return { ...next, workers: worker ? put({ ...worker, verification: event.verification }) : state.workers, lines: line ? info(line) : state.lines };
+    }
     case "worker.recovered":
       return { ...next, workers: put(event.worker), lines: info(`Worker ${event.worker.id} was ${event.how} after a restart`) };
     case "gateway.restarted":

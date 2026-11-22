@@ -4,6 +4,7 @@ import { join } from "node:path";
 import type { AgentAdapter, AgentAnswer, AgentCommand, AgentQuestion, AgentSession, McpServerSpec } from "./adapters/adapter.js";
 import { detectAvailable } from "./agents/detect.js";
 import { MAX_BLOCKS_PER_TURN, parseBlock, type BlockBody, type BlockRequest } from "./conductor/blocks.js";
+import { runCheck, type Check } from "./checks.js";
 import { composeTurn, followUp, newConversationNote, STOP_PROMPT, workerBrief, workflowBrief, type Inbound } from "./conductor/briefs.js";
 import { guiDir, nodeScript } from "./config.js";
 import type {
@@ -17,6 +18,7 @@ import type {
   PermissionDecision,
   PermissionRequest,
   Rule,
+  Verification,
   WorkerInfo,
   WorkerReport,
   WorkerUpdate,
@@ -67,6 +69,11 @@ export interface GatewayOptions {
   /** Preferred port for the API and GUI. Default: any free port. */
   port?: number;
   budget?: Budget;
+  /** Commands run on a worker's branch before its "done" is believed. Empty or absent: nothing is checked. */
+  checks?: Check[];
+  checkTimeoutMs?: number;
+  /** How many times failing checks go back to the worker before the failure is reported. Default 1. */
+  maxFixRounds?: number;
 }
 
 export interface StartWorkerRequest {
@@ -122,6 +129,10 @@ interface LiveWorker {
   stopSummary?: string;
   /** Cuts the summary short when the human asks to stop at once. */
   abortSummary?: () => void;
+  /** Stops a check run in progress. */
+  abortChecks?: AbortController;
+  /** True from the moment a "done" report is held for checking until it is delivered or sent back. */
+  verifying?: boolean;
 }
 
 interface StoredWorker {
@@ -171,6 +182,14 @@ const stringList = (value: unknown): string[] =>
   Array.isArray(value) ? value.filter((v): v is string => typeof v === "string" && v.trim() !== "").map((v) => v.trim()) : [];
 const isOpen = (info: WorkerInfo) => info.state !== "failed" && info.state !== "stopped";
 
+/** What a worker is told when the gateway's checks contradict its "done". */
+function fixRequest(failed: Array<{ name: string; command: string; exitCode: number | null; output: string; timedOut?: boolean }>): string {
+  const detail = failed
+    .map((c) => `${c.name}: \`${c.command}\` ${c.timedOut ? "timed out" : `failed with exit code ${c.exitCode}`}. The end of its output:\n${c.output.slice(-1800)}`)
+    .join("\n\n");
+  return `Tacet ran the project's checks on your branch and they do not pass, so this is not done yet.\n\n${detail}\n\nFind the cause and fix it. Do not weaken, skip or delete a check to make it pass. Run the checks yourself, then call report again.`;
+}
+
 /** A workflow command is one line that starts with a slash. Anything else is refused, not repaired. */
 function workflowCommand(value: string | undefined): string | undefined {
   const command = value?.trim();
@@ -194,6 +213,8 @@ export class Gateway {
   private readonly ledger = new Map<string, LedgerEntry>();
   private readonly loginCodes = new Map<string, number>();
   private readonly workflows = new Map<string, { at: number; commands: AgentCommand[] }>();
+  /** Serialises check runs across workers. */
+  private checkChain: Promise<unknown> = Promise.resolve();
   /** Per task: the agent the human chose on a card. */
   private readonly agentChoice = new Map<string, string>();
   /** Extra turns the human granted today, per limit. */
@@ -292,6 +313,7 @@ export class Gateway {
       maxWorkers: this.options.maxWorkers ?? 8,
       alwaysHuman: [...this.alwaysHuman],
       budget: this.options.budget ?? {},
+      checks: (this.options.checks ?? []).map((c) => ({ name: c.name, command: c.command })),
       turnsToday: this.turnsToday(),
       profiles: this.options.profiles.map((p) => ({ name: p.name, agent: p.agent, tags: p.tags ?? [], available: this.available.includes(p.name) })),
       rules: this.rules.list(),
@@ -321,7 +343,13 @@ export class Gateway {
   isQuiet(): boolean {
     if (this.conductor.busy || this.conductor.queue.length > 0) return false;
     return [...this.live.values()].every(
-      (w) => !w.opening && (w.queue.length === 0 || !isOpen(w.info)) && w.info.state !== "starting" && w.info.state !== "running",
+      (w) =>
+        !w.opening &&
+        (w.queue.length === 0 || !isOpen(w.info)) &&
+        w.info.state !== "starting" &&
+        w.info.state !== "running" &&
+        !w.verifying &&
+        w.info.verification?.status !== "running",
     );
   }
 
@@ -387,6 +415,10 @@ export class Gateway {
     this.emit({ type: "gateway.restarted", workers: open.length, openCards });
 
     for (const worker of open) {
+      // A check that was running when the process stopped is run again; its report was never delivered.
+      if (worker.info.verification?.status === "running" && worker.info.lastReport) {
+        void this.verifyThenDeliver(worker, worker.info.lastReport);
+      }
       const interrupted = worker.info.state === "running" || worker.info.state === "starting";
       if (interrupted || worker.queue.length > 0) void this.reopenWorker(worker, interrupted);
     }
@@ -1387,10 +1419,27 @@ export class Gateway {
         if (task) return this.ledger.get(task) ?? { task, note: "nothing recorded for this task yet" };
         return { tasks: [...this.ledger.values()] };
       }
+      case "checks_run": {
+        const worker = this.worker(asString(args.worker_id, "worker_id"));
+        if (worker.info.state === "running" || worker.info.state === "starting") throw new Error(`worker ${worker.info.id} is still working; run the checks when it is idle`);
+        if (worker.info.verification?.status === "running") throw new Error("the checks are already running for this worker");
+        const verification = await this.runChecks(worker);
+        this.setVerification(worker, verification);
+        return {
+          status: verification.status,
+          note: verification.note ?? null,
+          checks: verification.checks.map((c) => ({ name: c.name, command: c.command, passed: c.passed, exit_code: c.exitCode, seconds: c.seconds, output: c.passed ? "" : c.output.slice(-1500) })),
+        };
+      }
       case "task_merge": {
         const worker = this.worker(asString(args.worker_id, "worker_id"));
         if (!worker.info.isolated || !worker.info.branch) throw new Error(`worker ${worker.info.id} has no branch of its own to merge`);
         if (worker.info.state === "running" || worker.info.state === "starting") throw new Error(`worker ${worker.info.id} is still working; merge when it is idle`);
+        if (worker.info.verification?.status === "running") throw new Error(`the checks on worker ${worker.info.id}'s branch are still running; merge when they finish`);
+        if (worker.info.verification?.status === "failed") {
+          const names = worker.info.verification.checks.filter((c) => !c.passed).map((c) => c.name).join(", ");
+          throw new Error(`worker ${worker.info.id}'s branch fails the project's checks (${names}), so it is not merged. Have it fixed, then run checks_run.`);
+        }
         const committed = await commitAll(worker.info.cwd, `${worker.info.taskId}: work by ${worker.info.agent} worker ${worker.info.id}`);
         return { committed_new_changes: committed, ...(await mergeIntoIntegration(this.options.projectRoot, worker.info.taskId, worker.info.branch)) };
       }
@@ -1615,11 +1664,103 @@ export class Gateway {
 
   private recordReport(worker: LiveWorker, report: WorkerReport): void {
     worker.info.lastReport = report;
-    this.emit({ type: "worker.report", workerId: worker.info.id, report });
     // Progress notes are kept for worker_read but do not wake the conductor.
-    if (report.status === "progress") return;
+    if (report.status === "progress") {
+      this.emit({ type: "worker.report", workerId: worker.info.id, report });
+      return;
+    }
     worker.handedOff = true;
+    // "Done" is the worker's claim. It is checked before anyone is told.
+    if (report.status === "done" && (this.options.checks?.length ?? 0) > 0 && worker.info.isolated && existsSync(worker.info.cwd)) {
+      // Marked before any waiting begins, so the gateway never looks idle while a report is held.
+      worker.verifying = true;
+      void this.verifyThenDeliver(worker, report).finally(() => (worker.verifying = false));
+      return;
+    }
+    this.deliverReport(worker, report);
+  }
+
+  private deliverReport(worker: LiveWorker, report: WorkerReport): void {
+    worker.info.lastReport = report;
+    this.emit({ type: "worker.report", workerId: worker.info.id, report });
     this.toConductor({ from: "worker", worker: { ...worker.info }, report });
+  }
+
+  private setVerification(worker: LiveWorker, verification: Verification): void {
+    worker.info.verification = verification;
+    void this.saveWorker(worker);
+    this.emit({ type: "worker.checks", workerId: worker.info.id, verification });
+  }
+
+  /** Runs the project's checks in a worker's worktree, one check run at a time across the project. */
+  private async runChecks(worker: LiveWorker): Promise<Verification> {
+    const { info } = worker;
+    const checks = this.options.checks ?? [];
+    if (checks.length === 0) return { status: "none", checks: [], note: "no checks are configured for this project", at: now() };
+    if (!info.isolated || !info.branch || !existsSync(info.cwd)) {
+      return { status: "skipped", checks: [], note: "it has no worktree of its own to check", at: now() };
+    }
+    const changes = await workerChanges(this.options.projectRoot, { ...info, branch: info.branch }).catch(() => undefined);
+    if (changes && changes.files.length === 0) return { status: "skipped", checks: [], note: "it changed no files", at: now() };
+
+    this.setVerification(worker, { status: "running", checks: [], at: now() });
+    const abort = new AbortController();
+    worker.abortChecks = abort;
+    const run = this.checkChain.then(async () => {
+      const results = [];
+      for (const check of checks) {
+        if (abort.signal.aborted) break;
+        results.push(await runCheck(check, info.cwd, this.options.checkTimeoutMs ?? 10 * 60_000, abort.signal));
+      }
+      return results;
+    });
+    // Test suites often bind ports or share caches, so two runs at once would fail each other.
+    this.checkChain = run.catch(() => {});
+    const results = await run;
+    worker.abortChecks = undefined;
+    if (abort.signal.aborted) return { status: "skipped", checks: results, note: "the check was stopped before it finished", at: now() };
+    return { status: results.every((r) => r.passed) ? "passed" : "failed", checks: results, at: now() };
+  }
+
+  /**
+   * Checks a worker's "done" before it is believed. A failure goes back to the worker to fix first;
+   * the conductor hears of it only if that does not work. Whatever happens, the report that is
+   * delivered carries the gateway's own finding.
+   */
+  private async verifyThenDeliver(worker: LiveWorker, report: WorkerReport): Promise<void> {
+    const { info } = worker;
+    let verification: Verification;
+    try {
+      verification = await this.runChecks(worker);
+    } catch (error) {
+      verification = { status: "skipped", checks: [], note: `the checks could not be run (${error instanceof Error ? error.message : String(error)})`, at: now() };
+    }
+    this.setVerification(worker, verification);
+    if (this.closing) return;
+
+    const failed = verification.checks.filter((c) => !c.passed);
+    const rounds = info.fixRounds ?? 0;
+    if (verification.status === "failed" && rounds < (this.options.maxFixRounds ?? 1) && isOpen(info) && !info.stopping) {
+      info.fixRounds = rounds + 1;
+      this.emit({ type: "worker.log", workerId: info.id, line: `tacet: checks failed (${failed.map((c) => c.name).join(", ")}); sent back to the worker to fix` });
+      this.enqueue(worker, fixRequest(failed));
+      return;
+    }
+
+    const verified: WorkerReport = { ...report, verification };
+    if (verification.status === "failed") {
+      verified.status = "blocked";
+      verified.summary = `[Tacet] The worker reported this as done, but the project's checks fail on its branch${rounds > 0 ? `, and still fail after it was asked to fix them ${rounds === 1 ? "once" : `${rounds} times`}` : ""}: ${failed
+        .map((c) => `${c.name} (${c.timedOut ? "timed out" : `exit ${c.exitCode}`})`)
+        .join(", ")}.\n${failed.map((c) => `--- ${c.name}: ${c.command}\n${c.output.slice(-900)}`).join("\n")}\n\nThe worker's own report:\n${report.summary}`;
+    } else if (verification.status === "passed") {
+      verified.summary = `${report.summary}\n\n[Tacet] Checked on its branch: ${verification.checks.map((c) => `${c.name} passed (${c.seconds}s)`).join(", ")}.`;
+    } else {
+      verified.summary = `${report.summary}\n\n[Tacet] Not checked: ${verification.note}.`;
+    }
+    info.fixRounds = 0;
+    if (isOpen(info) || info.lastReport === report) this.deliverReport(worker, verified);
+    await this.saveWorker(worker);
   }
 
   private async failWorker(worker: LiveWorker, error: unknown): Promise<void> {
@@ -1645,6 +1786,7 @@ export class Gateway {
   }
 
   private async closeWorker(worker: LiveWorker): Promise<void> {
+    worker.abortChecks?.abort();
     await worker.session?.close().catch(() => {});
     worker.session = undefined;
     worker.current = undefined;

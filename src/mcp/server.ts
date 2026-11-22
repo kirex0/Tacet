@@ -173,6 +173,14 @@ if (role === "conductor") {
     (args) => call("ledger_read", args),
   );
   server.registerTool(
+    "checks_run",
+    {
+      description: "Run the project's checks on a worker's branch now and get the real results. Use it to confirm a fix, or before merging work that was changed after it last reported.",
+      inputSchema: { worker_id: z.string() },
+    },
+    (args) => call("checks_run", args),
+  );
+  server.registerTool(
     "task_merge",
     {
       description: "Commit the changes of an idle worker and merge its branch into the integration branch of its task. Reports conflicting files instead of merging when there is a conflict.",

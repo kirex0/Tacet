@@ -97,6 +97,12 @@ export function App({ gateway, title, initialMessages = [], openUrl }: AppProps)
             add({ who: "info", text: `worker ${event.worker.id} failed: ${event.worker.error}` });
           }
           break;
+        case "worker.checks": {
+          const { status, checks } = event.verification;
+          if (status === "passed") add({ who: "info", text: `checks passed on worker ${event.workerId}'s branch` });
+          if (status === "failed") add({ who: "info", text: `checks failed on worker ${event.workerId}'s branch: ${checks.filter((c) => !c.passed).map((c) => c.name).join(", ")}` });
+          break;
+        }
         case "worker.report":
           add({ who: "info", text: `worker ${event.workerId} reported ${event.report.status}` });
           break;
