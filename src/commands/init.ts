@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline/promises";
+import { detectChecks } from "../checks.js";
 import { configPath, mergeProfiles, type ProjectConfig } from "../settings.js";
 import { checkAgents } from "./doctor.js";
 
@@ -50,7 +51,9 @@ export async function init(projectRoot: string, force: boolean): Promise<number>
     }
   }
 
-  const config: ProjectConfig = { conductor, worker, trust: "standard" };
+  // Written out so the commands Tacet will run are visible and editable, not implied.
+  const projectChecks = detectChecks(projectRoot);
+  const config: ProjectConfig = { conductor, worker, trust: "standard", checks: projectChecks };
   mkdirSync(dirname(file), { recursive: true });
   writeFileSync(file, `${JSON.stringify(config, null, 2)}\n`, "utf8");
 
@@ -63,6 +66,11 @@ export async function init(projectRoot: string, force: boolean): Promise<number>
   }
   console.log(`\nWrote ${file}`);
   console.log(`  conductor: ${conductor}\n  workers:   ${worker === "ask" ? "ask on a card each time" : worker}`);
+  console.log(
+    projectChecks.length
+      ? `  checks:    ${projectChecks.map((c) => c.command).join(", ")} (run on a worker's branch before its "done" is believed)`
+      : '  checks:    none found. Add "checks" to the config so finished work is verified.',
+  );
   console.log("\nStart with: tacet");
   return 0;
 }

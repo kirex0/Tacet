@@ -23,6 +23,31 @@ export interface AgentProfile {
  */
 export type WorkerState = "starting" | "running" | "idle" | "failed" | "stopped";
 
+/** What one check command did when the gateway ran it. */
+export interface CheckResult {
+  name: string;
+  command: string;
+  passed: boolean;
+  exitCode: number | null;
+  seconds: number;
+  /** The end of its output. */
+  output: string;
+  timedOut?: boolean;
+}
+
+/**
+ * The gateway's own finding on a worker's branch, as opposed to the worker's account of it.
+ * - passed / failed: the project's checks were run.
+ * - skipped: there was nothing to check, for the reason in `note`.
+ * - none: the project has no checks configured.
+ */
+export interface Verification {
+  status: "running" | "passed" | "failed" | "skipped" | "none";
+  checks: CheckResult[];
+  note?: string;
+  at: string;
+}
+
 export interface WorkerReport {
   /** "stopped" is the report made when a worker is stopped part-way: where it got to and what it left. */
   status: "done" | "progress" | "blocked" | "stopped";
@@ -30,6 +55,8 @@ export interface WorkerReport {
   /** False when the worker ended its turn without calling `report` and its last message was used instead. */
   structured: boolean;
   at: string;
+  /** What the gateway found when it checked the work this report describes. */
+  verification?: Verification;
 }
 
 export interface WorkerInfo {
@@ -63,6 +90,10 @@ export interface WorkerInfo {
   command?: string;
   /** True while a worker that was stopped part-way is writing its summary. */
   stopping?: boolean;
+  /** The gateway's latest check of this worker's branch. */
+  verification?: Verification;
+  /** How many times failing checks have been sent back to this worker to fix. */
+  fixRounds?: number;
   /** What the agent last reported about its own consumption, when it reports any. */
   usage?: WorkerUsage;
 }
@@ -157,6 +188,7 @@ export type GatewayEventBody =
   | { type: "worker.permission"; workerId: string; request: PermissionRequest; decision: PermissionDecision }
   | { type: "worker.log"; workerId: string; line: string }
   | { type: "worker.report"; workerId: string; report: WorkerReport }
+  | { type: "worker.checks"; workerId: string; verification: Verification }
   | { type: "worker.turn_started"; worker: WorkerInfo }
   | { type: "worker.turn_ended"; worker: WorkerInfo }
   | { type: "worker.ended"; worker: WorkerInfo }

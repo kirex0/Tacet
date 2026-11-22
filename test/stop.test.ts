@@ -219,7 +219,8 @@ test("the stop tool returns at once for a worker part-way through, and waits for
   world.onPrompt = (_s, text) => (isSummaryRequest(text) ? "Summary." : text.includes("quick") ? "Done." : undefined);
   const busy = await gateway.startWorker({ taskId: "T-1", brief: "long job" });
   const idle = await gateway.startWorker({ taskId: "T-2", brief: "quick job" });
-  await pause(80);
+  // Both must be in their first turn before the stop means anything; on a loaded machine that can take a while.
+  for (let i = 0; i < 100 && !(world.workers().length === 2 && world.workers().every((s) => s.prompts.length > 0) && reports().length === 1); i++) await pause(50);
 
   const first = (await gateway.handleTool(conductor, "worker_stop", { worker_id: busy.id })) as { stopping?: boolean; message?: string };
   assert.equal(first.stopping, true);
@@ -227,7 +228,8 @@ test("the stop tool returns at once for a worker part-way through, and waits for
   const second = (await gateway.handleTool(conductor, "worker_stop", { worker_id: idle.id })) as { stopped?: boolean };
   assert.equal(second.stopped, true);
 
-  await pause(150);
+  // The stop runs on after the tool returns; wait for it rather than for a fixed time.
+  for (let i = 0; i < 100 && !reports().some((r) => r.status === "stopped"); i++) await pause(50);
   assert.equal(gateway.readWorker(busy.id).worker.state, "stopped");
   assert.equal(reports().filter((r) => r.status === "stopped").length, 1);
 });

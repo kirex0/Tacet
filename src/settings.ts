@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { AcpAdapter } from "./adapters/acp.js";
+import { detectChecks, type Check } from "./checks.js";
 import { defaultProfiles } from "./config.js";
 import type { AgentProfile } from "./core/types.js";
 import { Gateway, type Budget } from "./gateway.js";
@@ -20,6 +21,15 @@ export interface ProjectConfig {
   maxWorkers?: number;
   alwaysHuman?: string[];
   budget?: Budget;
+  /**
+   * Commands the gateway runs on a worker's branch before its "done" is believed.
+   * Left out: detected from package.json scripts (typecheck, lint, test). An empty list turns checking off.
+   */
+  checks?: Check[];
+  /** How long one check may run, in seconds. Default 600. */
+  checkTimeoutSeconds?: number;
+  /** How many times failing checks are sent back to the worker before the failure is reported. Default 1. */
+  maxFixRounds?: number;
   /** Extra agent profiles, or replacements for built-in ones of the same name. */
   profiles?: AgentProfile[];
 }
@@ -114,6 +124,9 @@ export function createGateway(flags: Flags): { gateway: Gateway; settings: Resol
     maxWorkers: config.maxWorkers,
     alwaysHuman: config.alwaysHuman,
     budget: config.budget,
+    checks: config.checks ?? detectChecks(settings.projectRoot),
+    checkTimeoutMs: config.checkTimeoutSeconds ? config.checkTimeoutSeconds * 1000 : undefined,
+    maxFixRounds: config.maxFixRounds,
   });
   return { gateway, settings };
 }

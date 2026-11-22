@@ -170,7 +170,7 @@ function WorkerList({ workers, selected, onSelect }: { workers: WorkerInfo[]; se
               <button key={worker.id} className="worker" aria-pressed={selected === worker.id} data-phase={phase} onClick={() => onSelect(worker.id)}>
                 <StatusDot phase={phase} />
                 <span>{worker.agent}</span>
-                <span className="worker-phase">{worker.stopping ? "Stopping" : PHASE_LABEL[phase]}</span>
+                <span className="worker-phase">{worker.stopping ? "Stopping" : worker.verification?.status === "running" ? "Checking" : PHASE_LABEL[phase]}</span>
               </button>
             );
           })}
@@ -481,6 +481,40 @@ function Inspector({ worker, tools, onClose }: { worker: WorkerInfo; tools: Stat
           )}
         </dl>
 
+        {worker.verification && worker.verification.status !== "none" && (
+          <section>
+            <h3 className="label">Checks · run by Tacet on this branch</h3>
+            <ul className="card steps">
+              {worker.verification.status === "running" && (
+                <li data-status="in_progress">
+                  <span>Running the project's checks</span>
+                  <span className="step-status">running</span>
+                </li>
+              )}
+              {worker.verification.checks.map((check) => (
+                <li key={check.name} data-status={check.passed ? "completed" : "failed"}>
+                  <span>
+                    {check.name} <span className="quiet mono">{check.command}</span>
+                  </span>
+                  <span className="step-status">{check.passed ? `passed · ${check.seconds}s` : check.timedOut ? "timed out" : `failed · exit ${check.exitCode}`}</span>
+                </li>
+              ))}
+              {worker.verification.status === "skipped" && (
+                <li>
+                  <span>Not checked: {worker.verification.note}</span>
+                </li>
+              )}
+            </ul>
+            {worker.verification.checks
+              .filter((check) => !check.passed)
+              .map((check) => (
+                <pre key={check.name} className="card output">
+                  {check.output}
+                </pre>
+              ))}
+          </section>
+        )}
+
         {worker.lastReport && (
           <section>
             <h3 className="label">Latest report · {worker.lastReport.status}</h3>
@@ -705,6 +739,7 @@ function SettingsView({ settings, theme, onTheme }: { settings: Settings; theme:
     ["Trust", settings.trustMode],
     ["Always ask me about", settings.alwaysHuman.map((c) => c.replace(/_/g, " ")).join(", ")],
     ["Worker limit", `${settings.maxWorkers} at once`],
+    ["Checks before done", settings.checks.length ? settings.checks.map((c) => c.command).join(" · ") : "None configured: a worker's done is not verified"],
     [
       "Turn budget",
       `${budget.maxTurnsPerDay ? `${settings.turnsToday} of ${budget.maxTurnsPerDay} used today` : `${settings.turnsToday} used today, no daily limit`}${budget.maxTurnsPerTask ? ` · ${budget.maxTurnsPerTask} per task` : ""}`,

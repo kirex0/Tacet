@@ -1237,6 +1237,9 @@ a.block-link:hover {
 .steps li[data-status="completed"] .step-status {
   color: var(--green);
 }
+.inspector section .output {
+  margin-top: 8px;
+}
 .inspector .output {
   font: 400 12.5px/1.6 var(--mono);
   max-height: 240px;
