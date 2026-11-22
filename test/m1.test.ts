@@ -171,7 +171,7 @@ test("the injected MCP server offers role-specific tools and reaches the gateway
       assert.ok(conductorTools.includes(tool), `conductor has ${tool}`);
     }
     assert.ok(!conductorTools.includes("report") && !conductorTools.includes("ask"));
-    assert.deepEqual((await worker.listTools()).tools.map((t) => t.name).sort(), ["ask", "report"]);
+    assert.deepEqual((await worker.listTools()).tools.map((t) => t.name).sort(), ["ask", "lesson", "report"]);
 
     const result = await conductor.callTool({ name: "worker_list", arguments: {} });
     assert.equal(result.isError, false);

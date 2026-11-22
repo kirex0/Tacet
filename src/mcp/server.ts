@@ -108,7 +108,7 @@ if (role === "conductor") {
       inputSchema: {
         text: z.string().describe("The rule, in the words the human used"),
         scope: z.string().describe('"all", "tag:<name>", "agent:<name>" or "phase:<name>"'),
-        kind: z.enum(["instruction", "routing"]),
+        kind: z.enum(["instruction", "routing", "lesson"]),
         agent: z.string().optional().describe("Routing only: agent profile to use"),
         model: z.string().optional().describe("Routing only: model id to use"),
       },
@@ -264,6 +264,18 @@ if (role === "conductor") {
       },
     },
     (args) => call("ask", args),
+  );
+  server.registerTool(
+    "lesson",
+    {
+      description:
+        "Record one thing you found out about this project that the next worker would otherwise have to find out again: how its tests are really run, an unwritten convention, a trap. One sentence, about the project and not about your task. The human decides whether it is kept.",
+      inputSchema: {
+        text: z.string().describe("The fact, in one sentence"),
+        applies_to: z.string().optional().describe('Only for workers with this tag, for example "frontend". Leave out if it applies to everyone.'),
+      },
+    },
+    (args) => call("lesson", args),
   );
   server.registerTool(
     "report",

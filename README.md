@@ -261,6 +261,14 @@ To start every worker of a profile on a workflow, give the profile an `entry`:
 { "name": "sdlc", "agent": "claude-code", "command": "node", "args": ["..."], "entry": "/ai-sdlc" }
 ```
 
+### Lessons
+
+Workers find things out about a project that are written down nowhere: the tests need a build first, the API client is generated and must not be edited by hand. Normally the next worker finds it out all over again.
+
+A worker can record such a fact as a lesson. You get a card for each one, and can keep it, drop it, or keep it in your own words. Kept lessons are given to every later worker, as notes rather than orders. They are stored with your standing rules in `.tacet/rules.json`, so a team can commit and share them, and they are listed and removed on the Rules screen. One worker can propose at most three.
+
+You can also tell the conductor directly: "remember that the integration tests need Docker running".
+
 ### Trust modes
 
 | Mode | Reads | Other tool calls |

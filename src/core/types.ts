@@ -155,7 +155,8 @@ export interface Rule {
   id: string;
   text: string;
   scope: string;
-  kind: "instruction" | "routing";
+  /** instruction: an order added to briefs. routing: picks the agent or model. lesson: a fact about the project a worker found out. */
+  kind: "instruction" | "routing" | "lesson";
   agent?: string;
   model?: string;
   createdAt: string;
