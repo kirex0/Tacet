@@ -695,6 +695,157 @@ nav {
   margin-top: 6px;
 }
 
+/* Structured blocks from the conductor, indented under its reply. */
+.block {
+  padding-left: 42px;
+  margin-top: -6px;
+  min-width: 0;
+}
+.block-card {
+  display: block;
+  max-width: 600px;
+  padding: 14px 16px;
+  min-width: 0;
+}
+.block-card > .label {
+  margin-bottom: 8px;
+  overflow-wrap: anywhere;
+}
+.block-card > .label .mono {
+  text-transform: none;
+  letter-spacing: 0;
+}
+.block-card > .quiet + .quiet,
+.block-rows + .quiet {
+  margin-top: 8px;
+}
+.block-rows > li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 0;
+  font-size: 14px;
+}
+.block-rows > li + li {
+  border-top: 1px solid var(--border);
+}
+.block-rows > li:first-child {
+  padding-top: 0;
+}
+.block-rows > li:last-child {
+  padding-bottom: 0;
+}
+.block-main {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.block-worker[data-phase="waiting"] .worker-phase {
+  color: var(--amber);
+}
+.block-worker[data-phase="failed"] .worker-phase {
+  color: var(--red);
+}
+.block-worker button {
+  padding: 4px 11px;
+  font-size: 13px;
+}
+.block-file {
+  align-items: baseline;
+}
+.block-count {
+  flex: none;
+  font-size: 12.5px;
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.block-count .added {
+  color: var(--green);
+}
+.block-count .removed {
+  color: var(--red);
+}
+.block-step {
+  align-items: flex-start;
+}
+.plan-mark {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 18px;
+  height: 18px;
+  margin-top: 2px;
+  border-radius: 50%;
+  border: 1.5px solid var(--border-strong);
+}
+.block-step[data-status="doing"] .plan-mark {
+  border-color: var(--accent-fg);
+  background: radial-gradient(circle, var(--accent-fg) 0 3.5px, transparent 4px);
+}
+.block-step[data-status="done"] .plan-mark {
+  border-color: transparent;
+  background: var(--green-tint);
+  color: var(--green);
+}
+.block-step[data-status="done"] .block-main {
+  color: var(--text-2);
+}
+.block-link {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  color: inherit;
+  text-decoration: none;
+  transition: background 0.12s, border-color 0.12s;
+}
+a.block-link:hover {
+  background: var(--hover);
+  border-color: var(--border-strong);
+}
+.block-link .block-main {
+  display: flex;
+  flex-direction: column;
+}
+.block-about {
+  font-size: 13px;
+  color: var(--text-3);
+}
+/* A wide table scrolls inside its card, so the page never scrolls sideways. */
+.block-scroll {
+  overflow-x: auto;
+  max-width: 100%;
+}
+.block-scroll table {
+  border-collapse: collapse;
+  font-size: 14px;
+  min-width: 100%;
+}
+.block-scroll th,
+.block-scroll td {
+  text-align: left;
+  vertical-align: top;
+  padding: 7px 16px 7px 0;
+}
+.block-scroll th:last-child,
+.block-scroll td:last-child {
+  padding-right: 0;
+}
+.block-scroll th {
+  font-weight: 600;
+  font-size: 12.5px;
+  color: var(--text-3);
+  white-space: nowrap;
+  padding-top: 0;
+}
+.block-scroll td {
+  border-top: 1px solid var(--border);
+  min-width: 96px;
+}
+.block-scroll tbody tr:last-child td {
+  padding-bottom: 0;
+}
+
 .typing {
   display: flex;
   align-items: center;
@@ -1322,6 +1473,9 @@ nav {
     font-size: 28px;
   }
   .note {
+    padding-left: 0;
+  }
+  .block {
     padding-left: 0;
   }
   .bubble {
