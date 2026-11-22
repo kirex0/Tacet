@@ -181,6 +181,36 @@ if (role === "conductor") {
     (args) => call("checks_run", args),
   );
   server.registerTool(
+    "pr_open",
+    {
+      description:
+        "Open a pull request for a task's integration branch. The human is asked on a card first; it is opened when they agree. Afterwards Tacet watches its checks and comments and tells you what happens.",
+      inputSchema: {
+        task: z.string(),
+        title: z.string(),
+        body: z.string().optional().describe("What changed and why, and how it was checked, for a reviewer who has not seen this chat"),
+        base: z.string().optional().describe("Branch to merge into. Default: the repository's default branch."),
+      },
+    },
+    (args) => call("pr_open", args),
+  );
+  server.registerTool(
+    "pr_update",
+    {
+      description: "Push a task's integration branch again, so fixes merged since the pull request was opened appear in it.",
+      inputSchema: { task: z.string() },
+    },
+    (args) => call("pr_update", args),
+  );
+  server.registerTool(
+    "pr_status",
+    {
+      description: "Read where a task's pull request stands now: open or merged, each check, and comments.",
+      inputSchema: { task: z.string() },
+    },
+    (args) => call("pr_status", args),
+  );
+  server.registerTool(
     "review_start",
     {
       description:

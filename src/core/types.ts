@@ -166,6 +166,19 @@ export interface CardOption {
   label: string;
 }
 
+/** A pull request Tacet opened for a task and is watching. */
+export interface PullRequest {
+  task: string;
+  number: number;
+  url: string;
+  branch: string;
+  title: string;
+  state: "open" | "merged" | "closed";
+  /** Where its checks stand, as last read. */
+  checks: "none" | "pending" | "passed" | "failed";
+  openedAt: string;
+}
+
 /** An independent agent's verdict on a worker's finished changes. */
 export interface Review {
   status: "running" | "approved" | "changes_requested" | "unclear";
@@ -186,7 +199,7 @@ export interface Stuck {
 /** A question or approval put to the human. Cards never block the chat. */
 export interface Card {
   id: string;
-  kind: "question" | "rule" | "permission" | "agent_choice" | "conductor" | "budget" | "workflow" | "stuck";
+  kind: "question" | "rule" | "permission" | "agent_choice" | "conductor" | "budget" | "workflow" | "stuck" | "pull_request";
   title: string;
   body: string;
   options: CardOption[];
@@ -220,6 +233,7 @@ export type GatewayEventBody =
   | { type: "worker.checks"; workerId: string; verification: Verification }
   | { type: "worker.stuck"; workerId: string; stuck?: Stuck }
   | { type: "worker.review"; workerId: string; review?: Review }
+  | { type: "pr.changed"; pr: PullRequest; note: string }
   | { type: "worker.overlap"; workerId: string; overlaps: Array<{ with: string; files: string[] }>; fresh: string[] }
   | { type: "worker.turn_started"; worker: WorkerInfo }
   | { type: "worker.turn_ended"; worker: WorkerInfo }

@@ -4,7 +4,7 @@ import { AcpAdapter } from "./adapters/acp.js";
 import { detectChecks, type Check } from "./checks.js";
 import { defaultProfiles } from "./config.js";
 import type { AgentProfile } from "./core/types.js";
-import { Gateway, type Budget, type ReviewPolicy, type Watch } from "./gateway.js";
+import { Gateway, type Budget, type PullRequestOptions, type ReviewPolicy, type Watch } from "./gateway.js";
 import type { TrustMode } from "./policy/trust.js";
 import { LocalTokenAuth } from "./providers/auth.js";
 import { LocalProcessRunner } from "./providers/runner.js";
@@ -42,6 +42,12 @@ export interface ProjectConfig {
    * agent: the profile that reviews. Default: the same agent as the worker under review.
    */
   review?: ReviewPolicy;
+  /**
+   * Pull requests. remote: where integration branches are pushed (default "origin").
+   * base: the branch they are opened against (default: the repository's default branch).
+   * pollSeconds: how often an open pull request is read (default 60).
+   */
+  pullRequests?: PullRequestOptions;
   /** Extra agent profiles, or replacements for built-in ones of the same name. */
   profiles?: AgentProfile[];
 }
@@ -141,6 +147,7 @@ export function createGateway(flags: Flags): { gateway: Gateway; settings: Resol
     maxFixRounds: config.maxFixRounds,
     watch: config.watch,
     review: config.review,
+    pr: config.pullRequests,
   });
   return { gateway, settings };
 }

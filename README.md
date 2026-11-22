@@ -180,6 +180,21 @@ Checks are listed in `.tacet/config.json`. If you list none, Tacet uses the `typ
 
 Check runs are done one at a time across workers, since test suites often share ports and caches.
 
+### Pull requests
+
+When a task's work is merged into its integration branch, the conductor can open a pull request for it, and Tacet then follows the pull request to the end.
+
+- **Opening is your call.** The conductor proposes a title and description; you get a card and nothing is pushed until you agree. You can open it as a draft.
+- **Failing checks come back.** Tacet reads the pull request once a minute. When a check fails, the conductor is told which one, with the end of its log, and sends a worker to fix it. The fix is merged and pushed to the same pull request.
+- **Review comments come back.** New comments and reviews are passed to the conductor as information. Changes within the task are made and pushed; anything that changes what the task is goes to you.
+- **You are told when it is ready,** when all checks pass, and when it is merged or closed.
+
+This uses the GitHub CLI, `gh`, which you sign in to yourself; Tacet holds no token. Install it from https://cli.github.com and run `gh auth login`.
+
+```json
+{ "pullRequests": { "remote": "origin", "base": "main", "pollSeconds": 60 } }
+```
+
 ### Overlapping work
 
 When several workers run in parallel, Tacet watches which files each one changes. If two workers change the same file before either is merged, the conductor is told at once, while it is still cheap to sort out: merge one and bring the other up to date, or tell one to leave the file to the other. Both workers show the shared files in their panel.
