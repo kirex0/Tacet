@@ -261,6 +261,14 @@ To start every worker of a profile on a workflow, give the profile an `entry`:
 { "name": "sdlc", "agent": "claude-code", "command": "node", "args": ["..."], "entry": "/ai-sdlc" }
 ```
 
+### Schedules
+
+Ask the conductor to do something regularly and it sets up a schedule: "every weekday at 9, check the open pull requests and tell me what needs me", "every two hours, run the dependency audit and fix what is safe to fix". You confirm each schedule on a card.
+
+A schedule is a prompt sent to the conductor on a timer, either every so often (`30m`, `2h`, `1d`; five minutes at least) or at a time of day, optionally on certain days. When it comes due the conductor does the work as if you had just asked. Anything that publishes, spends or deletes still comes to you on a card.
+
+Schedules run only while Tacet is running, so they go with `tacet start`. A time of day that passes while Tacet is stopped runs once when it next starts that day. Schedules are stored in `.tacet/schedules.json` and shown under Settings.
+
 ### Lessons
 
 Workers find things out about a project that are written down nowhere: the tests need a build first, the API client is generated and must not be edited by hand. Normally the next worker finds it out all over again.
