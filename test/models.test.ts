@@ -216,8 +216,8 @@ test("review_start takes a model; review.model is the default for reviewers", as
 
 test("model_list reports the catalogue, the conductor's model and the aliases", async () => {
   await fresh({ conductorModel: "opus", conductorProfile: "boss", modelAliases: { fast: "haiku" } });
-  const listed = (await gateway.handleTool(conductor, "model_list", {})) as { profile: string; models: string[]; conductor_model: string; aliases: Record<string, string> };
-  assert.deepEqual(listed, { profile: "alpha", models: CLAUDE, conductor_model: "opus", aliases: { fast: "haiku" } });
+  const listed = (await gateway.handleTool(conductor, "model_list", {})) as { profile: string; models: string[]; details: unknown[]; conductor_model: string; aliases: Record<string, string> };
+  assert.deepEqual(listed, { profile: "alpha", models: CLAUDE, details: [], conductor_model: "opus", aliases: { fast: "haiku" } });
   const other = (await gateway.handleTool(conductor, "model_list", { profile: "beta" })) as { models: string[] };
   assert.deepEqual(other.models, ["only-one"]);
 });
@@ -354,7 +354,7 @@ test("API: GET and PUT /v1/models", async () => {
   };
 
   const one = await call("GET", "/v1/models?profile=beta");
-  assert.deepEqual([one.status, one.body.result], [200, { profile: "beta", models: ["only-one"] }]);
+  assert.deepEqual([one.status, one.body.result], [200, { profile: "beta", models: ["only-one"], details: [{ id: "only-one" }] }]);
 
   const all = await call("GET", "/v1/models");
   assert.equal(all.status, 200);
@@ -409,4 +409,86 @@ test("a full id saved earlier still resolves when the agent now lists that model
   assert.equal(resolveModel(later, "claude-sonnet-5"), "claude-sonnet-5", "an exact entry still wins");
   assert.equal(resolveModel(later, "claude-opus-5"), "opus");
   assert.throws(() => resolveModel(later, "gpt-5-default"), /no model matching/, '"default" is never matched this way');
+});
+
+test("reading an agent's model list: names, groups, the older shape, and messages that say nothing about models", async () => {
+  const { readModels } = await import("../src/adapters/acp.js");
+  // Claude Code: a flat config option whose values are aliases and whose names say which model each is.
+  const claude = readModels({
+    configOptions: [
+      { id: "mode", category: "mode", options: [{ value: "plan", name: "Plan" }] },
+      { id: "model", category: "model", options: [{ value: "default", name: "Default (recommended)", description: "Opus 5.5" }, { value: "opus", name: "Opus 5.5", description: "Best for everyday tasks" }, { value: "claude-sonnet-5", name: "Sonnet 5" }] },
+    ],
+  });
+  assert.equal(claude?.optionId, "model");
+  assert.deepEqual(claude?.models, [
+    { id: "default", name: "Default (recommended)", description: "Opus 5.5", group: undefined },
+    { id: "opus", name: "Opus 5.5", description: "Best for everyday tasks", group: undefined },
+    { id: "claude-sonnet-5", name: "Sonnet 5", description: undefined, group: undefined },
+  ]);
+  // Kiro: the name repeats the id, which tells nobody anything, so it is dropped.
+  assert.deepEqual(readModels({ configOptions: [{ id: "model", category: "model", options: [{ value: "auto", name: "auto", description: "Chosen by task" }] }] })?.models, [{ id: "auto", name: undefined, description: "Chosen by task", group: undefined }]);
+  // An agent that groups its models by provider: every model is found, with its heading.
+  const grouped = readModels({ configOptions: [{ id: "llm", category: "model", options: [{ group: "anthropic", name: "Anthropic", options: [{ value: "a/opus", name: "Opus" }] }, { group: "openai", name: "OpenAI", options: [{ value: "o/gpt", name: "GPT" }, { value: "a/opus", name: "dup" }] }] }] });
+  assert.equal(grouped?.optionId, "llm");
+  assert.deepEqual(grouped?.models.map((m) => [m.id, m.name, m.group]), [["a/opus", "Opus", "Anthropic"], ["o/gpt", "GPT", "OpenAI"]]);
+  // The older shape.
+  const legacy = readModels({ models: { currentModelId: "m1", availableModels: [{ modelId: "m1", name: "Model One", description: "d" }, { modelId: "m2", name: "m2" }] } });
+  assert.equal(legacy?.optionId, undefined);
+  assert.deepEqual(legacy?.models.map((m) => [m.id, m.name]), [["m1", "Model One"], ["m2", undefined]]);
+  // Nothing about models: undefined, so a list already known is not wiped by an unrelated update.
+  assert.equal(readModels({ configOptions: [{ id: "mode", category: "mode", options: [] }] }), undefined);
+  assert.equal(readModels({}), undefined);
+  assert.equal(readModels(null), undefined);
+});
+
+test("a model can be asked for by the agent's own name for it, so a version finds the right one", () => {
+  const ids = ["default", "opus", "fable", "sonnet", "haiku", "claude-sonnet-5", "claude-opus-4-8"];
+  const labels = { default: "Default (recommended)", opus: "Opus 5.5", fable: "Fable 5.2", sonnet: "Sonnet 5.5", haiku: "Haiku 5.5", "claude-sonnet-5": "Sonnet 5", "claude-opus-4-8": "Opus 4.8" };
+  const pick = (name: string) => resolveModel(ids, name, {}, "claude", labels);
+  assert.equal(pick("Sonnet 5.5"), "sonnet");
+  assert.equal(pick("sonnet 5"), "claude-sonnet-5", "the older one, not the newest");
+  assert.equal(pick("claude opus 4.8"), "claude-opus-4-8");
+  assert.equal(pick("Opus 5.5"), "opus");
+  assert.equal(pick("sonnet"), "sonnet", "a bare alias is still an exact id");
+  assert.throws(() => pick("claude-sonnet-9"), /no model matching/, "a saved id is not matched across versions");
+  assert.equal(resolveModel(ids, "claude-fable-5-2", {}, "claude", labels), "fable", "but the same version under a short name is found");
+  assert.throws(() => pick("sonnet 9"), /It offers: default \(Default \(recommended\)\), opus \(Opus 5\.5\), fable \(Fable 5\.2\)/, "and a miss says what each id really is");
+});
+
+test("the catalogue keeps the agent's names, and a list that arrives after the session opens is not missed", async () => {
+  await fresh();
+  const real = world.start.bind(world);
+  // An agent like Kiro on a slow day: nothing with the new session, the list a moment later.
+  world.start = async (options) => {
+    const session = await real(options);
+    const late = [{ id: "auto", description: "Chosen by task" }, { id: "big", name: "Big One" }];
+    if (options.profile.name === "beta") {
+      (session as { availableModels: string[] }).availableModels = options.awaitModels ? late.map((m) => m.id) : [];
+      (session as { models?: unknown }).models = options.awaitModels ? late : [];
+      if (!options.awaitModels) setTimeout(() => options.hooks.onModels?.(late), 30);
+    }
+    return session;
+  };
+  assert.deepEqual(await gateway.listModelChoices("beta"), [{ id: "auto", description: "Chosen by task" }, { id: "big", name: "Big One" }], "the session opened to read the list waits for it");
+  const listed = (await gateway.handleTool(conductor, "model_list", { profile: "beta" })) as { models: string[]; details: Array<{ id: string; name?: string }> };
+  assert.deepEqual([listed.models, listed.details.map((m) => m.name ?? null)], [["auto", "big"], [null, "Big One"]]);
+  assert.equal((await startWorker({ profile: "beta", model: "big one" })).model, "big", "and the name resolves");
+
+  // A fresh gateway whose first beta session is a worker: the late announcement fills the catalogue.
+  await fresh();
+  const again = world.start.bind(world);
+  world.start = async (options) => {
+    const session = await again(options);
+    if (options.profile.name === "beta") {
+      (session as { availableModels: string[] }).availableModels = [];
+      setTimeout(() => options.hooks.onModels?.([{ id: "late-one", name: "Late One" }]), 30);
+    }
+    return session;
+  };
+  await startWorker({ profile: "beta" });
+  await until(() => world.of("beta").length === 1, "the worker's session");
+  await pause(80);
+  assert.deepEqual(await gateway.listModelChoices("beta"), [{ id: "late-one", name: "Late One" }]);
+  assert.equal(world.probes.length, 0, "without opening a session just to ask");
 });

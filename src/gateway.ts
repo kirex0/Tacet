@@ -19,12 +19,13 @@ import type {
   GatewayEvent,
   GatewayEventBody,
   McpServerInfo,
+  ModelChoice,
   ModelSettings,
   PermissionDecision,
   PermissionRequest,
-  Rule,
   PullRequest,
   Review,
+  Rule,
   ScheduleInfo,
   ScheduleRun,
   Stuck,
@@ -365,7 +366,7 @@ export class Gateway {
   private readonly workflows = new Map<string, { at: number; commands: AgentCommand[] }>();
   private readonly workflowProbes = new Map<string, Promise<AgentCommand[]>>();
   /** Each agent's model list as last seen, and when. Also kept in storage so a restart has it at once. */
-  private readonly catalogue = new Map<string, { at: number; models: string[] }>();
+  private readonly catalogue = new Map<string, { at: number; models: string[]; details?: ModelChoice[] }>();
   private configChain: Promise<unknown> = Promise.resolve();
   private readonly probes = new Map<string, Promise<string[]>>();
   /** The models in force now. They start from options; `setModels` changes them. */
@@ -1586,10 +1587,12 @@ export class Gateway {
         cwd: this.options.projectRoot,
         runner: this.options.runner,
         hooks: { onUpdate: () => {}, onLog: () => {}, onPermission: async () => ({ outcome: "cancelled", reason: "listing models" }), onQuestion: async () => ({ action: "cancel" }) },
+        // Some agents send the list a moment after the session opens; this session exists only to read it.
+        awaitModels: true,
       });
       try {
         const models = [...session.availableModels];
-        this.noteModels(profileName, models, true);
+        this.noteModels(profileName, models, true, session.models);
         return models;
       } finally {
         await session.close().catch(() => {});
@@ -1602,12 +1605,25 @@ export class Gateway {
   }
 
   /** Records a model list seen at no cost. An empty list from a live session does not replace a known one. */
-  private noteModels(profileName: string, models: string[], probed = false): void {
+  private noteModels(profileName: string, models: string[], probed = false, details?: ModelChoice[]): void {
     const known = this.catalogue.get(profileName);
     if (known && !models.length && !probed) return;
-    const changed = !known || known.models.join("\n") !== models.join("\n");
-    this.catalogue.set(profileName, { at: Date.now(), models: [...models] });
+    const named = details?.length ? details.map((m) => ({ ...m })) : undefined;
+    const changed = !known || known.models.join("\n") !== models.join("\n") || JSON.stringify(known.details ?? null) !== JSON.stringify(named ?? null);
+    this.catalogue.set(profileName, { at: Date.now(), models: [...models], details: named });
     if (changed || probed) void this.options.storage.put("state", "models", Object.fromEntries(this.catalogue));
+  }
+
+  /** A profile's models with the agent's own names for them. Ids only for an agent, or an adapter, that gives no names. */
+  async listModelChoices(profileName: string): Promise<ModelChoice[]> {
+    const ids = await this.listModels(profileName);
+    const details = this.catalogue.get(profileName)?.details;
+    return ids.map((id) => details?.find((m) => m.id === id) ?? { id });
+  }
+
+  /** What the agent calls each model, by id. */
+  private modelLabels(profileName: string): Record<string, string> {
+    return Object.fromEntries((this.catalogue.get(profileName)?.details ?? []).flatMap((m) => (m.name ? [[m.id, m.name]] : [])));
   }
 
   /** Turns what the human said into an id the agent offers. Throws, with what the agent does offer, when nothing matches. */
@@ -1616,13 +1632,13 @@ export class Gateway {
     const aliases = this.options.modelAliases ?? {};
     const first = await this.listModels(profileName);
     try {
-      return resolveModel(first, name, aliases, agent);
+      return resolveModel(first, name, aliases, agent, this.modelLabels(profileName));
     } catch (error) {
       // The list may be old: a model released since it was read should not be refused.
       const known = this.catalogue.get(profileName);
       if (!known || Date.now() - known.at < 60_000) throw error;
       const fresh = await this.probeModels(profileName).catch(() => first);
-      return resolveModel(fresh, name, aliases, agent);
+      return resolveModel(fresh, name, aliases, agent, this.modelLabels(profileName));
     }
   }
 
@@ -1633,7 +1649,7 @@ export class Gateway {
       if (!name) return null;
       const models = profile ? this.catalogue.get(profile)?.models : undefined;
       try {
-        return models ? resolveModel(models, name, aliases) : name;
+        return models ? resolveModel(models, name, aliases, undefined, this.modelLabels(profile!)) : name;
       } catch {
         return name;
       }
@@ -1882,6 +1898,8 @@ export class Gateway {
         return {
           profile,
           models: await this.listModels(profile),
+          // What the agent calls each one. An id such as "opus" is an alias; the name says which model it is today.
+          details: (await this.listModelChoices(profile)).filter((m) => m.name || m.description),
           conductor_model: this.models.conductor ?? null,
           aliases: this.options.modelAliases ?? {},
         };
@@ -2535,11 +2553,14 @@ export class Gateway {
 
   /** Starts a session and keeps what it reports about models, which costs nothing extra. */
   private async startAndNote(profile: AgentProfile, options: Omit<StartSessionOptions, "profile">): Promise<AgentSession> {
-    const session = await this.options.adapter.start({ profile, ...options });
+    // A list that arrives after the session opened is as good as one that came with it, under the same rule as below.
+    const fresh = !options.model && !options.resumeSessionId;
+    const hooks = { ...options.hooks, onModels: (models: ModelChoice[]) => fresh && this.noteModels(profile.name, models.map((m) => m.id), false, models) };
+    const session = await this.options.adapter.start({ profile, ...options, hooks });
     // Only a new session on the agent's own default shows the list as it really is: Claude Code, for one,
     // renames the selected model in a session's list ("claude-fable-5-2" becomes "fable"), which would
     // make an id that was valid a minute ago look unknown.
-    if (!options.model && !options.resumeSessionId) this.noteModels(profile.name, session.availableModels);
+    if (!options.model && !options.resumeSessionId) this.noteModels(profile.name, session.availableModels, false, session.models);
     return session;
   }
 

@@ -1,6 +1,6 @@
 import { client, ndJsonStream, PROTOCOL_VERSION } from "@agentclientprotocol/sdk";
 import type { InitializeRequest, LoadSessionRequest, NewSessionRequest, SessionNotification } from "@agentclientprotocol/sdk";
-import type { WorkerUpdate } from "../core/types.js";
+import type { ModelChoice, WorkerUpdate } from "../core/types.js";
 import type { AgentAdapter, AgentCommand, AgentQuestion, AgentQuestionField, AgentSession, StartSessionOptions } from "./adapter.js";
 
 const CLIENT_INFO = { name: "tacet", version: "0.0.1" };
@@ -50,6 +50,52 @@ export function normalizeUpdate(update: SessionNotification["update"]): WorkerUp
 
 class ModelError extends Error {}
 
+/** How long to wait for an agent that announces its models after the session opens. */
+const MODELS_WAIT_MS = 3000;
+
+/**
+ * Reads an agent's model list out of a new-session response or a later configuration update.
+ * Agents expose model choice in one of two ways: a session config option in the "model" category
+ * (flat, or grouped by provider), or the older `models` list with its own set_model method.
+ * Returns undefined when the message says nothing about models, so a known list is not wiped by it.
+ */
+export function readModels(shape: unknown): { optionId?: string; models: ModelChoice[] } | undefined {
+  const text = (value: unknown): string | undefined => (typeof value === "string" && value.trim() ? value.trim() : undefined);
+  const source = (shape ?? {}) as {
+    models?: { availableModels?: Array<{ modelId?: unknown; name?: unknown; description?: unknown }> } | null;
+    configOptions?: Array<{ id?: unknown; category?: unknown; options?: unknown }> | null;
+  };
+  const option = source.configOptions?.find((o) => o.category === "model" || o.id === "model");
+  if (option) {
+    const models: ModelChoice[] = [];
+    const add = (entry: { value?: unknown; name?: unknown; description?: unknown }, group?: string) => {
+      const id = text(entry.value);
+      if (!id || models.some((m) => m.id === id)) return;
+      const name = text(entry.name);
+      // A name that only repeats the id tells the human nothing.
+      models.push({ id, name: name && name !== id ? name : undefined, description: text(entry.description), group });
+    };
+    for (const entry of Array.isArray(option.options) ? (option.options as Array<Record<string, unknown>>) : []) {
+      // A group has its own list; anything else is a single choice.
+      if (Array.isArray(entry.options)) for (const inner of entry.options as Array<Record<string, unknown>>) add(inner, text(entry.name) ?? text(entry.group));
+      else add(entry);
+    }
+    return { optionId: text(option.id) ?? "model", models };
+  }
+  const listed = source.models?.availableModels;
+  if (Array.isArray(listed)) {
+    const models: ModelChoice[] = [];
+    for (const entry of listed) {
+      const id = text(entry.modelId);
+      if (!id || models.some((m) => m.id === id)) continue;
+      const name = text(entry.name);
+      models.push({ id, name: name && name !== id ? name : undefined, description: text(entry.description) });
+    }
+    return { models };
+  }
+  return undefined;
+}
+
 type SchemaOption = { const?: unknown; title?: unknown; description?: unknown };
 type SchemaProperty = { type?: unknown; title?: unknown; description?: unknown; oneOf?: SchemaOption[]; enum?: unknown[]; items?: { anyOf?: SchemaOption[]; enum?: unknown[] } };
 
@@ -84,7 +130,7 @@ export function readFormQuestion(message: string, schema: unknown): AgentQuestio
 
 /** Drives any agent that speaks the Agent Client Protocol over stdio. */
 export class AcpAdapter implements AgentAdapter {
-  async start({ profile, cwd, runner, hooks, mcpServers = [], model, resumeSessionId }: StartSessionOptions): Promise<AgentSession> {
+  async start({ profile, cwd, runner, hooks, mcpServers = [], model, resumeSessionId, awaitModels }: StartSessionOptions): Promise<AgentSession> {
     const proc = await runner.start({
       command: profile.command,
       args: profile.args ?? [],
@@ -92,6 +138,19 @@ export class AcpAdapter implements AgentAdapter {
       env: profile.env,
     });
     const commands: AgentCommand[] = [];
+    // These two arrays are handed to the caller and updated in place, so a list that arrives late is still seen.
+    const models: ModelChoice[] = [];
+    const availableModels: string[] = [];
+    // Set when the agent uses a config option for its model; unset means the older set_model call.
+    let modelOption: string | undefined;
+    const takeModels = (shape: unknown): boolean => {
+      const found = readModels(shape);
+      if (!found) return false;
+      modelOption = found.optionId;
+      models.splice(0, models.length, ...found.models);
+      availableModels.splice(0, availableModels.length, ...found.models.map((m) => m.id));
+      return true;
+    };
     let replaying = false;
     const stderrTail: string[] = [];
     proc.onStderrLine((line) => {
@@ -102,9 +161,11 @@ export class AcpAdapter implements AgentAdapter {
 
     const app = client({ name: "tacet" })
       .onNotification("session/update", ({ params }) => {
+        const update = params.update as { sessionUpdate: string; availableCommands?: Array<{ name?: unknown; description?: unknown }> };
+        // Kiro, for one, sometimes sends its model list here a moment after the session opens, not with it.
+        if (update.sessionUpdate === "config_option_update" && takeModels(update)) hooks.onModels?.(models.map((m) => ({ ...m })));
         // Loading an earlier session replays its whole history; none of that is news.
         if (replaying) return;
-        const update = params.update as { sessionUpdate: string; availableCommands?: Array<{ name?: unknown; description?: unknown }> };
         if (update.sessionUpdate === "available_commands_update") {
           // Each announcement is the whole list, so it replaces what was known.
           commands.length = 0;
@@ -145,9 +206,11 @@ export class AcpAdapter implements AgentAdapter {
     diedEarly.catch(() => {});
 
     let sessionId: string;
-    let availableModels: string[] = [];
     let resume = false;
-    let selectModel: (id: string) => Promise<unknown> = async () => {};
+    const selectModel = (id: string): Promise<unknown> =>
+      modelOption
+        ? connection.agent.request("session/set_config_option", { sessionId, configId: modelOption, value: id })
+        : connection.agent.request("session/set_model", { sessionId, modelId: id });
     const needsLogin = false;
     try {
       const initRequest: InitializeRequest = {
@@ -184,20 +247,12 @@ export class AcpAdapter implements AgentAdapter {
         sessionId = created.sessionId;
       }
 
-      // Agents expose model choice in one of two ways: a session config option in the "model"
-      // category, or the older `models` list with its own set_model method.
-      const shape = session as {
-        models?: { availableModels?: Array<{ modelId: string }> };
-        configOptions?: Array<{ id: string; category?: string | null; options?: Array<{ value?: string }> }> | null;
-      };
-      const option = shape.configOptions?.find((o) => o.category === "model" || o.id === "model");
-      availableModels = option
-        ? (option.options ?? []).flatMap((o) => (typeof o.value === "string" ? [o.value] : []))
-        : (shape.models?.availableModels?.map((m) => m.modelId) ?? []);
-      selectModel = (id) =>
-        option
-          ? connection.agent.request("session/set_config_option", { sessionId, configId: option.id, value: id })
-          : connection.agent.request("session/set_model", { sessionId, modelId: id });
+      takeModels(session);
+      // The list may still be on its way. Wait for it only when it is needed: to select a model, or to read the list.
+      if (availableModels.length === 0 && (model || awaitModels)) {
+        const deadline = Date.now() + MODELS_WAIT_MS;
+        while (availableModels.length === 0 && Date.now() < deadline) await Promise.race([new Promise((resolve) => setTimeout(resolve, 100)), diedEarly]);
+      }
       if (model) {
         if (!availableModels.includes(model)) {
           const detail = availableModels.length ? `available: ${availableModels.join(", ")}` : "it offers no model choice";
@@ -225,6 +280,7 @@ export class AcpAdapter implements AgentAdapter {
       sessionId,
       capabilities: { resume, needsLogin },
       availableModels,
+      models,
       commands,
       exited: proc.exited,
       async setModel(id) {

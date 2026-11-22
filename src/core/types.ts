@@ -173,6 +173,17 @@ export interface CardOption {
   label: string;
 }
 
+/** One model an agent offers: the id it is selected by, and what the agent calls it. */
+export interface ModelChoice {
+  /** What is sent to the agent to select it. Often an alias: Claude Code's newest Opus is just "opus". */
+  id: string;
+  /** The agent's own name for it, such as "Opus 5.5". This is what tells the human which model it really is. */
+  name?: string;
+  description?: string;
+  /** The heading the agent lists it under, for agents that group models by provider. */
+  group?: string;
+}
+
 /** A prompt the conductor is sent on a timer. */
 /** Which models Tacet runs, and the names the human can use for them. A null model means the agent's own default. */
 export interface ModelSettings {

@@ -1,6 +1,7 @@
 import { createReadStream, existsSync, statSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { extname, join, normalize, sep } from "node:path";
+import type { ModelChoice } from "../core/types.js";
 import type { Gateway } from "../gateway.js";
 import { readJson, sendJson, type RouteHandler } from "./http.js";
 
@@ -178,14 +179,18 @@ async function route(gateway: Gateway, req: IncomingMessage, res: ServerResponse
 
     case "GET /models": {
       const profile = url.searchParams.get("profile");
-      if (profile) return ok({ profile, models: await gateway.listModels(profile) });
+      if (profile) return ok({ profile, models: await gateway.listModels(profile), details: await gateway.listModelChoices(profile) });
       const settings = (await gateway.snapshot()).models;
       const catalogue: Record<string, string[]> = {};
+      // The same lists with the agent's own name for each model, which is what a human recognises.
+      const details: Record<string, ModelChoice[]> = {};
       // An agent that is not installed has no list to show; that is not an error here.
       for (const name of new Set([settings.conductor.profile, settings.worker.profile])) {
-        if (name) catalogue[name] = await gateway.listModels(name).catch(() => []);
+        if (!name) continue;
+        catalogue[name] = await gateway.listModels(name).catch(() => []);
+        details[name] = await gateway.listModelChoices(name).catch(() => []);
       }
-      return ok({ settings, catalogue });
+      return ok({ settings, catalogue, details });
     }
     case "PUT /models": {
       const body = await readJson(req);
