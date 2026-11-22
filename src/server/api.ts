@@ -136,6 +136,7 @@ async function route(gateway: Gateway, req: IncomingMessage, res: ServerResponse
         await gateway.interruptConductor();
         return ok();
       }
+      if (id === "clear") return ok(await gateway.clearConversation());
       break;
     }
 

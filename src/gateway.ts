@@ -4,7 +4,7 @@ import { join } from "node:path";
 import type { AgentAdapter, AgentSession, McpServerSpec } from "./adapters/adapter.js";
 import { detectAvailable } from "./agents/detect.js";
 import { MAX_BLOCKS_PER_TURN, parseBlock, type BlockBody, type BlockRequest } from "./conductor/blocks.js";
-import { composeTurn, followUp, workerBrief, type Inbound } from "./conductor/briefs.js";
+import { composeTurn, followUp, newConversationNote, workerBrief, type Inbound } from "./conductor/briefs.js";
 import { guiDir, nodeScript } from "./config.js";
 import type {
   AgentProfile,
@@ -194,6 +194,12 @@ export class Gateway {
     /** Blocks made during the turn in flight, in call order. They are emitted after the turn's reply. */
     held: undefined as Array<{ block?: ChatBlock }> | undefined,
     state: "off" as ConductorState,
+    /** The turn loop while it runs, so a clear can wait for it to end. */
+    loop: undefined as Promise<void> | undefined,
+    /** True while the human's clear is in progress. The turn loop does not start a turn meanwhile. */
+    clearing: false,
+    /** The human cleared the conversation and the new conductor has not been told yet. */
+    fresh: false,
   };
 
   constructor(private readonly options: GatewayOptions) {
@@ -304,7 +310,7 @@ export class Gateway {
     const { storage } = this.options;
     const stored = await storage.list<StoredWorker>("workers");
     const cards = await storage.list<{ card: Card; action?: CardAction }>("cards");
-    const conductor = await storage.get<{ sessionId?: string; queue: Inbound[] }>("conductor", "state");
+    const conductor = await storage.get<{ sessionId?: string; queue: Inbound[]; fresh?: boolean }>("conductor", "state");
     if (stored.length === 0 && cards.length === 0 && !conductor) return;
 
     for (const entry of await storage.list<LedgerEntry>("ledger")) this.ledger.set(entry.task, entry);
@@ -348,6 +354,7 @@ export class Gateway {
 
     if (conductor && this.options.conductorProfile) {
       this.conductor.resumeId = conductor.sessionId;
+      this.conductor.fresh = conductor.fresh ?? false;
       this.conductor.queue.push(...conductor.queue);
     }
 
@@ -415,6 +422,53 @@ export class Gateway {
     if (!this.options.conductorProfile) throw new Error("this gateway was started without a conductor");
     this.emit({ type: "chat.message", from: "human", text });
     this.toConductor({ from: "human", text, notes: describeTickets(detectTickets(text)) });
+  }
+
+  /**
+   * Starts a new conversation with the conductor: its session is closed and the next item for it starts a fresh one.
+   * Workers, cards, rules, the ledger, the event log and anything queued for the conductor are kept.
+   * Only the human can do this; there is no tool for it.
+   */
+  async clearConversation(): Promise<{ cleared: boolean }> {
+    if (!this.options.conductorProfile) throw new Error("this gateway was started without a conductor");
+    const conductor = this.conductor;
+    if (conductor.clearing) return { cleared: false };
+    conductor.clearing = true;
+    try {
+      if (!conductor.session && !conductor.resumeId && !conductor.busy && !(await this.saidSinceClear())) return { cleared: false };
+      if (conductor.busy) {
+        // The turn loop sees `clearing`, emits the partial reply without its held blocks, and starts no further turn.
+        await conductor.session?.cancel().catch(() => {});
+        await conductor.loop;
+      }
+      await conductor.session?.close().catch(() => {});
+      conductor.session = undefined;
+      conductor.resumeId = undefined;
+      conductor.first = true;
+      conductor.held = undefined;
+      conductor.text = "";
+      conductor.fresh = true;
+      // Saved before returning, so a restart from here on cannot resume the old session.
+      await this.saveConductor();
+      if (conductor.state === "failed") this.setConductorState("idle");
+      this.emit({ type: "chat.cleared" });
+    } finally {
+      conductor.clearing = false;
+    }
+    // Reports and messages that arrived meanwhile start the new conversation.
+    if (conductor.queue.length > 0) void this.pumpConductor();
+    return { cleared: true };
+  }
+
+  /** Whether any chat message was recorded after the last clear. */
+  private async saidSinceClear(): Promise<boolean> {
+    await this.eventChain;
+    const events = await this.options.storage.listEvents();
+    for (let i = events.length - 1; i >= 0; i -= 1) {
+      if (events[i]!.type === "chat.cleared") return false;
+      if (events[i]!.type === "chat.message") return true;
+    }
+    return false;
   }
 
   // ---- cards --------------------------------------------------------------
@@ -1091,6 +1145,7 @@ export class Gateway {
         return { committed_new_changes: committed, ...(await mergeIntoIntegration(this.options.projectRoot, worker.info.taskId, worker.info.branch)) };
       }
       case "chat_block": {
+        if (this.conductor.clearing) throw new Error("the human is starting a new conversation; this block will not be shown");
         const held = this.conductor.held;
         if (held && held.length >= MAX_BLOCKS_PER_TURN) {
           throw new Error(`at most ${MAX_BLOCKS_PER_TURN} blocks can be shown per turn, and this turn already has ${MAX_BLOCKS_PER_TURN}`);
@@ -1178,6 +1233,7 @@ export class Gateway {
     return this.options.storage.put("conductor", "state", {
       sessionId: this.conductor.session?.sessionId ?? this.conductor.resumeId,
       queue: this.conductor.queue,
+      fresh: this.conductor.fresh || undefined,
     });
   }
 
@@ -1422,13 +1478,21 @@ export class Gateway {
   }
 
   /** Delivers everything queued for the conductor, one batched turn at a time. */
-  private async pumpConductor(): Promise<void> {
+  private pumpConductor(): Promise<void> {
     const conductor = this.conductor;
-    if (conductor.busy || this.closing) return;
+    if (conductor.busy || conductor.clearing || this.closing) return Promise.resolve();
     conductor.busy = true;
+    conductor.loop = this.runConductor();
+    return conductor.loop;
+  }
+
+  private async runConductor(): Promise<void> {
+    const conductor = this.conductor;
     try {
-      while (conductor.queue.length > 0) {
+      while (conductor.queue.length > 0 && !conductor.clearing) {
         const session = conductor.session ?? (await this.openConductor());
+        // A clear that began while the session was opening: what is queued waits for the new conversation.
+        if (conductor.clearing) break;
         const died = session.exited.then(({ code, error }) => {
           throw error ?? new Error(`conductor process exited with code ${code}`);
         });
@@ -1436,6 +1500,12 @@ export class Gateway {
 
         // Reports that arrived together are delivered together: one turn, not one per report.
         const items = conductor.queue.splice(0);
+        if (conductor.fresh) {
+          const workers = [...this.live.values()].filter((w) => isOpen(w.info)).length;
+          const cards = [...this.cards.values()].filter((c) => c.status === "open").length;
+          items.unshift({ from: "system", text: newConversationNote(workers, cards) });
+          conductor.fresh = false;
+        }
         const prompt = composeTurn(items, conductor.first);
         conductor.first = false;
         conductor.text = "";
@@ -1445,11 +1515,11 @@ export class Gateway {
         const { stopReason } = await Promise.race([session.prompt(prompt), died]);
         conductor.held = undefined;
         if (this.closing) return;
-        await this.saveConductor();
+        if (!conductor.clearing) await this.saveConductor();
         const reply = conductor.text.trim() || `(the conductor ended its turn with stop reason "${stopReason}" and no reply)`;
         this.emit({ type: "chat.message", from: "conductor", text: reply });
         // Blocks belong under the reply they came with. An interrupted turn keeps its text but not its blocks.
-        if (stopReason !== "cancelled") {
+        if (stopReason !== "cancelled" && !conductor.clearing) {
           for (const { block } of held) if (block) this.emit({ type: "chat.block", block });
         }
       }
@@ -1467,6 +1537,7 @@ export class Gateway {
       this.emit({ type: "chat.message", from: "conductor", text: `The conductor failed: ${message}. Send a message to restart it.` });
     } finally {
       conductor.busy = false;
+      conductor.loop = undefined;
     }
   }
 }
