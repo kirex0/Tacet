@@ -8,6 +8,8 @@ const run = promisify(execFile);
 export interface Workspace {
   cwd: string;
   branch?: string;
+  /** The commit the branch was created from. */
+  baseCommit?: string;
   /** True when the worker has its own worktree and branch. */
   isolated: boolean;
   /** Why isolation was not possible, when it was not. */
@@ -50,7 +52,8 @@ export async function prepareWorkspace(projectRoot: string, taskId: string, work
       () => "HEAD",
     );
     await git(projectRoot, "worktree", "add", "-b", branch, cwd, base);
-    return { cwd, branch, isolated: true };
+    const baseCommit = await git(cwd, "rev-parse", "HEAD").catch(() => undefined);
+    return { cwd, branch, baseCommit, isolated: true };
   } catch (error) {
     const reason = error instanceof Error ? error.message.split("\n")[0] : String(error);
     return { cwd: projectRoot, isolated: false, note: `git worktree add failed: ${reason}` };

@@ -37,6 +37,8 @@ export interface WorkerInfo {
   cwd: string;
   /** Branch of the worker's own git worktree, when it has one. */
   branch?: string;
+  /** The commit the worker's branch was created from, when it has a branch of its own. */
+  baseCommit?: string;
   /** False when the worker shares the main checkout because no worktree could be made. */
   isolated: boolean;
   /** True once a stopped worker's worktree was removed because it held no changes. */
@@ -131,6 +133,15 @@ export interface Card {
   createdAt: string;
 }
 
+/** A structured block the conductor attached to a reply. Data only: front ends render every field as text. */
+export type ChatBlock = { id: string } & (
+  | { type: "workers"; task: string; title: string }
+  | { type: "changes"; title: string; branch: string; files: Array<{ path: string; added: number | null; removed: number | null }>; truncated: boolean }
+  | { type: "plan"; title: string; items: Array<{ text: string; status: "done" | "doing" | "todo" }> }
+  | { type: "link"; title: string; url: string; source?: string; state?: string }
+  | { type: "table"; title?: string; columns: string[]; rows: string[][] }
+);
+
 export type ConductorState = "off" | "starting" | "idle" | "thinking" | "failed";
 
 export type GatewayEventBody =
@@ -146,6 +157,7 @@ export type GatewayEventBody =
   | { type: "gateway.restarted"; workers: number; openCards: number }
   | { type: "chat.message"; from: "human" | "conductor"; text: string }
   | { type: "chat.delta"; text: string }
+  | { type: "chat.block"; block: ChatBlock }
   | { type: "conductor.tool"; title: string; status?: string }
   | { type: "conductor.state"; state: ConductorState; error?: string }
   | { type: "card.raised"; card: Card }

@@ -1,13 +1,16 @@
 import { randomBytes, randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
 import { join } from "node:path";
 import type { AgentAdapter, AgentSession, McpServerSpec } from "./adapters/adapter.js";
 import { detectAvailable } from "./agents/detect.js";
+import { MAX_BLOCKS_PER_TURN, parseBlock, type BlockBody, type BlockRequest } from "./conductor/blocks.js";
 import { composeTurn, followUp, workerBrief, type Inbound } from "./conductor/briefs.js";
 import { guiDir, nodeScript } from "./config.js";
 import type {
   AgentProfile,
   Card,
   CardOption,
+  ChatBlock,
   ConductorState,
   GatewayEvent,
   GatewayEventBody,
@@ -18,6 +21,7 @@ import type {
   WorkerReport,
   WorkerUpdate,
 } from "./core/types.js";
+import { taskChanges, workerChanges } from "./git/changes.js";
 import { commitAll, mergeIntoIntegration } from "./git/merge.js";
 import { prepareWorkspace, removeIfUntouched } from "./git/worktree.js";
 import { defaultBlocklist, evaluatePermission, type TrustMode } from "./policy/trust.js";
@@ -187,6 +191,8 @@ export class Gateway {
     busy: false,
     first: true,
     text: "",
+    /** Blocks made during the turn in flight, in call order. They are emitted after the turn's reply. */
+    held: undefined as Array<{ block?: ChatBlock }> | undefined,
     state: "off" as ConductorState,
   };
 
@@ -633,7 +639,7 @@ export class Gateway {
 
     const id = randomUUID().slice(0, 8);
     const workspace = request.cwd
-      ? { cwd: request.cwd, isolated: false, branch: undefined, note: undefined }
+      ? { cwd: request.cwd, isolated: false, branch: undefined, baseCommit: undefined, note: undefined }
       : await prepareWorkspace(this.options.projectRoot, request.taskId, id);
 
     const info: WorkerInfo = {
@@ -643,6 +649,7 @@ export class Gateway {
       agent: profile.agent,
       cwd: workspace.cwd,
       branch: workspace.branch,
+      baseCommit: workspace.baseCommit,
       isolated: workspace.isolated,
       state: "starting",
       turns: 0,
@@ -1083,9 +1090,54 @@ export class Gateway {
         const committed = await commitAll(worker.info.cwd, `${worker.info.taskId}: work by ${worker.info.agent} worker ${worker.info.id}`);
         return { committed_new_changes: committed, ...(await mergeIntoIntegration(this.options.projectRoot, worker.info.taskId, worker.info.branch)) };
       }
+      case "chat_block": {
+        const held = this.conductor.held;
+        if (held && held.length >= MAX_BLOCKS_PER_TURN) {
+          throw new Error(`at most ${MAX_BLOCKS_PER_TURN} blocks can be shown per turn, and this turn already has ${MAX_BLOCKS_PER_TURN}`);
+        }
+        // The place in line is taken before anything is looked up, so blocks keep the order they were called in.
+        const slot: { block?: ChatBlock } = {};
+        held?.push(slot);
+        try {
+          slot.block = { id: `b-${shortId()}`, ...(await this.resolveBlock(parseBlock(args.type, args.data))) };
+        } catch (error) {
+          held?.splice(held.indexOf(slot), 1);
+          throw error;
+        }
+        if (!held) this.emit({ type: "chat.block", block: slot.block });
+        return { shown: true, block_id: slot.block.id };
+      }
       default:
         throw new Error(`unknown tool "${tool}"`);
     }
+  }
+
+  /** Checks a block against what the gateway knows, and fills in what only the gateway can supply. */
+  private async resolveBlock(request: BlockRequest): Promise<BlockBody> {
+    if (request.type === "workers") {
+      if (![...this.live.values()].some((w) => w.info.taskId === request.task)) {
+        throw new Error(`"task" must be the task of at least one worker; no worker is on "${request.task}"`);
+      }
+      return request;
+    }
+    if (request.type !== "changes") return request;
+
+    if (request.workerId) {
+      const { info } = this.worker(request.workerId);
+      if (!info.isolated || !info.branch) {
+        throw new Error(`"worker_id": worker ${info.id} has no branch of its own, so there are no changes to show for it`);
+      }
+      if (info.workspaceRemoved || !existsSync(info.cwd)) {
+        throw new Error(`"worker_id": the worktree of worker ${info.id} was removed${info.workspaceRemoved ? " because it held no changes" : ""}`);
+      }
+      const changes = await workerChanges(this.options.projectRoot, { ...info, branch: info.branch });
+      return { type: "changes", title: `Changes by ${info.agent} worker ${info.id}`, ...changes };
+    }
+    const changes = await taskChanges(this.options.projectRoot, request.task!);
+    if (!changes) {
+      throw new Error(`"task": task ${request.task} has no integration branch yet; merge a worker's branch with task_merge first, or pass "worker_id"`);
+    }
+    return { type: "changes", title: `Changes on ${request.task}`, ...changes };
   }
 
   // ---- internals ----------------------------------------------------------
@@ -1388,14 +1440,22 @@ export class Gateway {
         conductor.first = false;
         conductor.text = "";
         this.setConductorState("thinking");
+        const held: Array<{ block?: ChatBlock }> = [];
+        conductor.held = held;
         const { stopReason } = await Promise.race([session.prompt(prompt), died]);
+        conductor.held = undefined;
         if (this.closing) return;
         await this.saveConductor();
         const reply = conductor.text.trim() || `(the conductor ended its turn with stop reason "${stopReason}" and no reply)`;
         this.emit({ type: "chat.message", from: "conductor", text: reply });
+        // Blocks belong under the reply they came with. An interrupted turn keeps its text but not its blocks.
+        if (stopReason !== "cancelled") {
+          for (const { block } of held) if (block) this.emit({ type: "chat.block", block });
+        }
       }
       this.setConductorState("idle");
     } catch (error) {
+      conductor.held = undefined;
       if (this.closing) return;
       let message = error instanceof Error ? error.message : String(error);
       if (/authentication required/i.test(message)) message = "the conductor's agent is not logged in";
