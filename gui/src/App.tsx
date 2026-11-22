@@ -1,12 +1,14 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from "react";
-import type { ModelSettings, Rule, WorkerInfo } from "../../src/core/types.ts";
+import { complete, parseCommand, type CompletionItem } from "../../src/core/commands.ts";
+import type { ModelSettings, Rule, ScheduleInfo, WorkerInfo } from "../../src/core/types.ts";
 import { Block } from "./blocks.tsx";
-import { ModelPicker } from "./modelpick.tsx";
+import { accepted, enterAccepts, helpRows, LIST_ID, OPTION_ID, Suggestions, usageLine, useWorkflows } from "./complete.tsx";
+import { ModelPicker, useCatalogue } from "./modelpick.tsx";
 import { clock, DecisionCard, Icon, PHASE_LABEL, PHASE_TONE, phaseOf, Prose, RestMark, StatusDot, Tile, useAction, type IconName, type Phase } from "./parts.tsx";
 
 const REVIEW_LABEL = { running: "in progress", approved: "approved", changes_requested: "changes requested", unclear: "no clear verdict" } as const;
 import { finishedSince, readSeen, Schedules, writeSeen } from "./schedules.tsx";
-import { api, useGateway, type Settings, type State } from "./store.ts";
+import { api, useGateway, type Line, type Settings, type State } from "./store.ts";
 import { ACCENTS, applyAccent, applyTheme, storedAccent, storedTheme, type Theme } from "./theme.ts";
 
 type View = "conversation" | "board" | "rules" | "schedules" | "settings";
@@ -17,6 +19,8 @@ export function App() {
   const { state, settings, connection } = useGateway();
   const [view, setView] = useState<View>("conversation");
   const [selected, setSelected] = useState<string | null>(null);
+  /** A schedule to show open when the Schedules screen is reached through a /schedules command. */
+  const [expand, setExpand] = useState<string | undefined>();
   const [theme, setTheme] = useState<Theme>(storedTheme);
   const waiting = state.cards.length;
   const [seen, setSeen] = useState(readSeen);
@@ -66,8 +70,9 @@ export function App() {
   const workers = Object.values(state.workers);
   const open = workers.filter((w) => w.state !== "stopped" && w.state !== "failed");
   const inspecting = selected ? state.workers[selected] : undefined;
-  const go = (next: View) => {
+  const go = (next: View, schedule?: string) => {
     setView(next);
+    setExpand(schedule);
     if (next !== "conversation") setSelected(null);
   };
   const nav: Array<[View, string, IconName, number]> = [
@@ -134,7 +139,7 @@ export function App() {
       </aside>
 
       <main className="stage">
-        {view === "conversation" && <Conversation state={state} models={state.models ?? settings.models} workers={workers} onOpenWorker={setSelected} />}
+        {view === "conversation" && <Conversation state={state} models={state.models ?? settings.models} workers={workers} schedules={state.schedules} onView={go} onOpenWorker={setSelected} />}
         {view === "board" && (
           <Board
             workers={workers}
@@ -151,6 +156,7 @@ export function App() {
             schedules={state.schedules}
             runs={state.runs}
             workers={state.workers}
+            expand={expand}
             onOpenWorker={(id) => {
               setSelected(id);
               setView("conversation");
@@ -209,8 +215,32 @@ function WorkerList({ workers, selected, onSelect }: { workers: WorkerInfo[]; se
   );
 }
 
-function Conversation({ state, models, workers, onOpenWorker }: { state: State; models: ModelSettings; workers: WorkerInfo[]; onOpenWorker: (workerId: string) => void }) {
+/** What a command said. Kept only on this screen and never sent to the conductor, so it is gone after a reload. */
+type Local = { id: number; after: number } & ({ kind: "info"; text: string } | { kind: "help" });
+
+function Conversation({
+  state,
+  models,
+  workers,
+  schedules,
+  onView,
+  onOpenWorker,
+}: {
+  state: State;
+  models: ModelSettings;
+  workers: WorkerInfo[];
+  schedules: ScheduleInfo[];
+  onView: (view: View, schedule?: string) => void;
+  onOpenWorker: (workerId: string) => void;
+}) {
   const [text, setText] = useState("");
+  const [local, setLocal] = useState<Local[]>([]);
+  const [pick, setPick] = useState({ forInput: "", hi: 0 });
+  /** The text Esc closed the list for; it stays closed until the text changes. */
+  const [dismissed, setDismissed] = useState<string | null>(null);
+  const lastSeq = useRef(0);
+  const localId = useRef(0);
+  lastSeq.current = state.lastSeq;
   const [confirming, setConfirming] = useState(false);
   const [showEarlier, setShowEarlier] = useState(false);
   const { error, run } = useAction();
@@ -238,14 +268,168 @@ function Conversation({ state, models, workers, onOpenWorker }: { state: State; 
     return () => window.removeEventListener("keydown", onKey);
   }, [first]);
 
+  const thinking = state.conductor === "thinking" || state.conductor === "starting";
+  const slash = text.startsWith("/");
+  const flows = useWorkflows(slash);
+  const conductorProfile = models.conductor.profile;
+  const catalogue = useCatalogue(/^\/models?\s/i.test(text) && Boolean(conductorProfile));
+  const completion = useMemo(
+    () =>
+      complete(text, {
+        surface: "gui",
+        workflows: flows.workflows,
+        workflowAgent: flows.agent ?? undefined,
+        models: catalogue && catalogue !== "failed" && conductorProfile ? (catalogue[conductorProfile] ?? []) : [],
+        schedules: schedules.map((s) => ({ name: s.name, paused: s.paused })),
+        workers: workers.filter((w) => w.state !== "stopped" && w.state !== "failed").map((w) => ({ id: w.id, taskId: w.taskId, state: w.state })),
+        hasTextCard: state.cards.some((card) => card.allowText),
+      }),
+    [text, flows, catalogue, conductorProfile, schedules, workers, state.cards],
+  );
+  // Esc closes the list for this text only: any change to the text opens it again, even back to the same words.
+  useEffect(() => {
+    setDismissed(null);
+  }, [text]);
+  const closed = dismissed === text;
+  const items = closed ? [] : (completion?.items ?? []);
+  const open = items.length > 0;
+  const hi = open && pick.forInput === text ? Math.min(pick.hi, items.length - 1) : 0;
+  const usage = completion && !closed && items.length === 0 ? usageLine(text, flows.workflows) : undefined;
+
+  const tell = (line: string) => setLocal((all) => [...all, { id: localId.current++, after: lastSeq.current, kind: "info", text: line }]);
+  const choose = (item: CompletionItem) => {
+    if (completion) setText(accepted(text, completion, item));
+    field.current?.focus();
+  };
+
+  /** Runs a Tacet command. False when the text is not one, and then it goes to the conductor as it is (workflows included). */
+  const command = (message: string): boolean => {
+    const parsed = parseCommand(message, "gui");
+    if (!parsed) return false;
+    const { args } = parsed;
+    const fail = (problem: Error) => tell(problem.message);
+    switch (parsed.command.name) {
+      case "clear":
+        if (args) return false;
+        clear();
+        return true;
+      case "help":
+      case "board":
+      case "rules":
+      case "settings": {
+        if (args) return false;
+        const name = parsed.command.name;
+        if (name === "help") setLocal((all) => [...all, { id: localId.current++, after: lastSeq.current, kind: "help" }]);
+        else onView(name);
+        return true;
+      }
+      case "model": {
+        const [who, ...words] = args.split(/\s+/).filter(Boolean);
+        const model = words.join(" ");
+        if (!who) {
+          const { profile, model: current } = models.conductor;
+          tell(profile ? `The conductor runs on ${profile}, ${current ?? "the agent's default model"}.` : "The conductor asks which agent to use each time.");
+        } else if (who.toLowerCase() !== "conductor" || !model) {
+          tell("Usage: /model conductor <name>. Use default to go back to the agent's own model.");
+        } else {
+          const standard = model.toLowerCase() === "default";
+          api("PUT", "/models", { conductorModel: standard ? null : model })
+            .then(() => tell(`The conductor now uses ${standard ? "the agent's default model" : model}.${thinking ? " It applies after the current turn." : ""}`))
+            .catch(fail);
+        }
+        return true;
+      }
+      case "schedules": {
+        const [first, ...rest] = args.split(/\s+/).filter(Boolean);
+        const action = first === "run" || first === "pause" || first === "resume" ? first : undefined;
+        const target = (action ? rest : first ? [first, ...rest] : []).join(" ");
+        if (!action && !target) {
+          onView("schedules");
+          return true;
+        }
+        if (action && !target) {
+          tell(`Usage: /schedules ${action} <name>`);
+          return true;
+        }
+        const found = schedules.find((s) => s.name.toLowerCase() === target.toLowerCase());
+        if (!found) {
+          tell(`No schedule named "${target}".`);
+          return true;
+        }
+        if (!action) {
+          onView("schedules", found.name);
+          return true;
+        }
+        api("POST", `/schedules/${encodeURIComponent(found.name)}/${action}`)
+          .then(() => tell(action === "run" ? `Schedule "${found.name}" is running now. See it with /schedules ${found.name}.` : `Schedule "${found.name}" ${action === "pause" ? "paused" : "resumed"}.`))
+          .catch(fail);
+        return true;
+      }
+      case "stop": {
+        const [id, option] = args.split(/\s+/);
+        const worker = id ? workers.find((w) => w.id.toLowerCase() === id.toLowerCase()) : undefined;
+        if (!id) tell("Usage: /stop <worker> [now]");
+        else if (!worker) tell(`No worker "${id}".`);
+        else if (worker.state === "stopped" || worker.state === "failed") tell(`Worker ${worker.id} is already closed.`);
+        else {
+          const now = option === "now";
+          api("POST", `/workers/${worker.id}/stop`, now ? { now: true } : {})
+            .then(() => tell(now ? `Worker ${worker.id} is stopping now.` : `Stopping worker ${worker.id}. It writes a summary first; /stop ${worker.id} now skips it.`))
+            .catch(fail);
+        }
+        return true;
+      }
+      case "a": {
+        const card = state.cards.findLast((c) => c.allowText);
+        if (!args) tell("Usage: /a <text>");
+        else if (!card) tell("There is no open card that takes a typed answer.");
+        else {
+          api("POST", `/cards/${card.id}/answer`, { text: args })
+            .then(() => tell(`Answered: ${card.title}`))
+            .catch(fail);
+        }
+        return true;
+      }
+      default:
+        return false;
+    }
+  };
+
   const send = (message: string) => {
     if (!message.trim()) return;
     setText("");
     if (field.current) field.current.style.height = "";
+    if (command(message.trim())) return;
     run(api("POST", "/chat/messages", { text: message.trim() }));
   };
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+    if (event.nativeEvent.isComposing) return;
+    if (open && completion) {
+      const step = event.key === "ArrowDown" ? 1 : event.key === "ArrowUp" ? -1 : 0;
+      if (step) {
+        event.preventDefault();
+        setPick({ forInput: text, hi: (hi + step + items.length) % items.length });
+        return;
+      }
+      if (event.key === "Tab" && !event.shiftKey) {
+        event.preventDefault();
+        choose(items[hi]!);
+        return;
+      }
+      if (event.key === "Escape") {
+        // Closes the list only; the worker panel also listens for Escape on the window.
+        event.preventDefault();
+        event.stopPropagation();
+        setDismissed(text);
+        return;
+      }
+      if (event.key === "Enter" && !event.shiftKey && enterAccepts(text, completion, items[hi]!)) {
+        event.preventDefault();
+        choose(items[hi]!);
+        return;
+      }
+    }
+    if (event.key === "Enter" && !event.shiftKey) {
       event.preventDefault();
       send(text);
     }
@@ -254,18 +438,26 @@ function Conversation({ state, models, workers, onOpenWorker }: { state: State; 
     element.style.height = "";
     element.style.height = `${Math.min(element.scrollHeight, 180)}px`;
   };
-  const thinking = state.conductor === "thinking" || state.conductor === "starting";
   // Everything up to the latest divider is from a conversation the conductor no longer remembers.
   // It is hidden, so a new conversation looks new, and one click brings it back.
   const divider = state.lines.findLastIndex((line) => line.who === "divider");
   const earlierCount = state.lines.slice(0, divider + 1).filter((line) => line.who === "you" || line.who === "conductor").length;
   const hidden = showEarlier ? 0 : divider + 1;
-  const empty = state.lines.length - hidden === 0 && !state.streaming.trim() && state.cards.length === 0;
+  const empty = state.lines.length - hidden === 0 && !state.streaming.trim() && state.cards.length === 0 && local.length === 0;
+  // What commands said sits after the last event that had happened when it was shown.
+  const merged: Array<{ line: Line; index: number } | { local: Local }> = [];
+  let next = 0;
+  state.lines.forEach((line, index) => {
+    while (next < local.length && local[next]!.after < line.seq) merged.push({ local: local[next++]! });
+    merged.push({ line, index });
+  });
+  while (next < local.length) merged.push({ local: local[next++]! });
   const current = state.lines.slice(divider + 1).some((line) => line.who === "you" || line.who === "conductor");
   const canClear = current || thinking || Boolean(state.streaming.trim());
   const clear = () => {
     setConfirming(false);
     setShowEarlier(false);
+    setLocal([]);
     run(api("POST", "/chat/clear"));
   };
 
@@ -321,8 +513,33 @@ function Conversation({ state, models, workers, onOpenWorker }: { state: State; 
             </div>
           ) : (
             <ol className="thread">
-              {state.lines.map((line, index) =>
-                index < hidden ? null : line.who === "block" ? (
+              {merged.map((entry) => {
+                if ("local" in entry) {
+                  const item = entry.local;
+                  return item.kind === "help" ? (
+                    <li key={`local-${item.id}`} className="card local-help">
+                      <div className="local-help-head">
+                        <h3 className="label">Commands you can type here</h3>
+                        <span className="local-tag">Not sent</span>
+                      </div>
+                      <ul>
+                        {helpRows().map((row) => (
+                          <li key={row.usage}>
+                            <code>{row.usage}</code>
+                            <span>{row.description}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    </li>
+                  ) : (
+                    <li key={`local-${item.id}`} className="note local">
+                      <span>{item.text}</span>
+                      <span className="local-tag">Not sent</span>
+                    </li>
+                  );
+                }
+                const { line, index } = entry;
+                return index < hidden ? null : line.who === "block" ? (
                   <Block key={line.seq} block={line.block} workers={workers} onOpen={onOpenWorker} />
                 ) : line.who === "divider" ? (
                   <li key={line.seq} className="divider">
@@ -355,8 +572,8 @@ function Conversation({ state, models, workers, onOpenWorker }: { state: State; 
                       <Prose text={line.text} />
                     </div>
                   </li>
-                ),
-              )}
+                );
+              })}
               {state.streaming.trim() ? (
                 <li className="msg conductor live">
                   <Tile tone="accent" size="sm">
@@ -392,6 +609,15 @@ function Conversation({ state, models, workers, onOpenWorker }: { state: State; 
       </div>
 
       <div className="composer-wrap">
+        {(open || usage) && (
+          <div className="suggest-anchor">
+            {open ? (
+              <Suggestions items={items} highlighted={hi} agent={flows.agent} onPick={choose} />
+            ) : (
+              <p className="suggest-usage card quiet">{usage}</p>
+            )}
+          </div>
+        )}
         <form
           className="composer main"
           onSubmit={(event: FormEvent) => {
@@ -410,6 +636,12 @@ function Conversation({ state, models, workers, onOpenWorker }: { state: State; 
             onKeyDown={onKeyDown}
             placeholder="Tell the conductor what you want done"
             aria-label="Message the conductor"
+            role="combobox"
+            aria-autocomplete="list"
+            aria-haspopup="listbox"
+            aria-expanded={open}
+            aria-controls={open ? LIST_ID : undefined}
+            aria-activedescendant={open ? OPTION_ID(hi) : undefined}
             autoFocus
           />
           {state.conductor === "thinking" && (
@@ -422,7 +654,7 @@ function Conversation({ state, models, workers, onOpenWorker }: { state: State; 
           </button>
         </form>
         <div className="composer-hint">
-          {error ? <span className="error">{error}</span> : <span>Enter to send · Shift+Enter for a new line{first ? " · number keys answer the decision above" : ""}</span>}
+          {error ? <span className="error">{error}</span> : <span>Enter to send · Shift+Enter for a new line · / for commands{first ? " · number keys answer the decision above" : ""}</span>}
           <ModelPicker models={models} busy={state.conductor === "thinking" || state.conductor === "starting"} />
         </div>
       </div>

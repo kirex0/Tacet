@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { ScheduleInfo, ScheduleRun, WorkerInfo } from "../../src/core/types.ts";
 import { clock, Icon, phaseOf, Prose, StatusDot, Tile, useAction, type Phase } from "./parts.tsx";
 import { api } from "./store.ts";
@@ -60,7 +60,7 @@ function took(run: ScheduleRun, now: number): string {
   return `${Math.floor(minutes / 60)} h ${minutes % 60} min`;
 }
 
-export function Schedules({ schedules, runs, workers, onOpenWorker }: { schedules: ScheduleInfo[]; runs: Record<string, ScheduleRun[]>; workers: Record<string, WorkerInfo>; onOpenWorker: (workerId: string) => void }) {
+export function Schedules({ schedules, runs, workers, expand, onOpenWorker }: { schedules: ScheduleInfo[]; runs: Record<string, ScheduleRun[]>; workers: Record<string, WorkerInfo>; expand?: string; onOpenWorker: (workerId: string) => void }) {
   const [now, setNow] = useState(Date.now());
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), 30_000);
@@ -81,7 +81,7 @@ export function Schedules({ schedules, runs, workers, onOpenWorker }: { schedule
       ) : (
         <ul className="rows">
           {schedules.map((schedule) => (
-            <ScheduleCard key={schedule.name} schedule={schedule} runs={runs[schedule.name] ?? []} workers={workers} now={now} onOpenWorker={onOpenWorker} />
+            <ScheduleCard key={schedule.name} schedule={schedule} runs={runs[schedule.name] ?? []} workers={workers} now={now} expanded={schedule.name === expand} onOpenWorker={onOpenWorker} />
           ))}
         </ul>
       )}
@@ -89,8 +89,13 @@ export function Schedules({ schedules, runs, workers, onOpenWorker }: { schedule
   );
 }
 
-function ScheduleCard({ schedule, runs, workers, now, onOpenWorker }: { schedule: ScheduleInfo; runs: ScheduleRun[]; workers: Record<string, WorkerInfo>; now: number; onOpenWorker: (workerId: string) => void }) {
-  const [open, setOpen] = useState(false);
+function ScheduleCard({ schedule, runs, workers, now, expanded, onOpenWorker }: { schedule: ScheduleInfo; runs: ScheduleRun[]; workers: Record<string, WorkerInfo>; now: number; expanded: boolean; onOpenWorker: (workerId: string) => void }) {
+  // Opened from a /schedules <name> command, the card starts with its runs showing and is brought into view.
+  const [open, setOpen] = useState(expanded);
+  const card = useRef<HTMLLIElement>(null);
+  useEffect(() => {
+    if (expanded) card.current?.scrollIntoView({ block: "nearest" });
+  }, [expanded]);
   const [confirming, setConfirming] = useState(false);
   const { error, busy, run } = useAction();
   const base = `/schedules/${encodeURIComponent(schedule.name)}`;
@@ -98,7 +103,7 @@ function ScheduleCard({ schedule, runs, workers, now, onOpenWorker }: { schedule
   const next = schedule.paused ? "Paused" : schedule.nextDue ? relative(schedule.nextDue, now).replace(/^./, (c) => c.toUpperCase()) : "Not scheduled";
 
   return (
-    <li className="card sched" data-paused={schedule.paused}>
+    <li className="card sched" data-paused={schedule.paused} ref={card}>
       <div className="row">
         <Tile tone={schedule.paused ? "neutral" : last ? RUN_TONE[last] : "accent"}>
           <Icon name="clock" size={22} />
