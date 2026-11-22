@@ -81,6 +81,8 @@ export interface Flags {
   port?: string;
   /** Keep nothing on disk. For tests and throwaway runs. */
   memory?: boolean;
+  /** Set on the process `tacet start` leaves running. */
+  detached?: boolean;
 }
 
 /** Pulls `--name value` pairs and bare `--memory` out of argv, leaving the positional arguments. */
@@ -90,6 +92,7 @@ export function parseFlags(argv: string[]): { flags: Flags; rest: string[] } {
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]!;
     if (arg === "--memory") flags.memory = true;
+    else if (arg === "--detached") flags.detached = true;
     else if (/^--(conductor|worker|trust|cwd|port)$/.test(arg) && argv[i + 1] !== undefined) flags[arg.slice(2)] = argv[++i]!;
     else rest.push(arg);
   }
@@ -124,12 +127,13 @@ export function resolveSettings(flags: Flags): Resolved {
 }
 
 /** Builds the gateway the way every command line entry point does: local providers, project config, then flags. */
-export function createGateway(flags: Flags): { gateway: Gateway; settings: Resolved } {
+export function createGateway(flags: Flags): { gateway: Gateway; settings: Resolved; token: string } {
   const settings = resolveSettings(flags);
   const { config } = settings;
   const storage: StorageProvider = flags.memory ? new MemoryStorage() : new SqliteStorage(databasePath(settings.projectRoot));
+  const auth = new LocalTokenAuth();
   const gateway = new Gateway({
-    auth: new LocalTokenAuth(),
+    auth,
     storage,
     runner: new LocalProcessRunner(),
     adapter: new AcpAdapter(),
@@ -149,5 +153,5 @@ export function createGateway(flags: Flags): { gateway: Gateway; settings: Resol
     review: config.review,
     pr: config.pullRequests,
   });
-  return { gateway, settings };
+  return { gateway, settings, token: auth.token };
 }

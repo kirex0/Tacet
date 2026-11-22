@@ -1,46 +1,68 @@
 {
   "name": "tacet",
   "version": "0.0.1",
-  "description": "One conductor chat over any ACP coding agent",
+  "description": "One conductor chat over any coding agent: parallel workers, standing rules, and questions only when you are needed",
   "private": true,
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/kirex0/Tacet.git"
+  },
+  "keywords": [
+    "agent",
+    "acp",
+    "orchestration",
+    "claude-code",
+    "kiro",
+    "codex",
+    "cli",
+    "tui"
+  ],
   "type": "module",
   "engines": {
     "node": ">=22.13"
   },
+  "bin": {
+    "tacet": "bin/tacet.mjs"
+  },
+  "files": [
+    "bin",
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
   "scripts": {
     "spike": "tsx scripts/spike.ts",
     "typecheck": "tsc --noEmit && tsc --noEmit -p gui",
     "chat": "tsx scripts/chat.ts",
-    "test": "node --import tsx --test test/m1.test.ts test/m2.test.ts test/m3.test.ts test/m4.test.ts test/blocks.test.ts test/clear.test.ts test/workflow.test.ts test/stop.test.ts test/verify.test.ts test/watch.test.ts test/review.test.ts test/overlap.test.ts test/pr.test.ts",
+    "test": "node --import tsx --test test/m1.test.ts test/m2.test.ts test/m3.test.ts test/m4.test.ts test/blocks.test.ts test/clear.test.ts test/workflow.test.ts test/stop.test.ts test/verify.test.ts test/watch.test.ts test/review.test.ts test/overlap.test.ts test/pr.test.ts test/background.test.ts",
     "start": "tsx src/cli.ts",
     "serve": "tsx src/cli.ts serve",
     "build:gui": "vite build --config gui/vite.config.ts",
     "dev:gui": "vite --config gui/vite.config.ts",
     "doctor": "tsx src/cli.ts doctor",
-    "init": "tsx src/cli.ts init"
+    "init": "tsx src/cli.ts init",
+    "build": "npm run build:gui && tsc -p tsconfig.build.json",
+    "prepack": "npm run build"
   },
   "dependencies": {
     "@agentclientprotocol/claude-agent-acp": "^0.109.1",
     "@agentclientprotocol/sdk": "^2.9.1",
-    "@fontsource-variable/geist": "^5.3.0",
-    "@fontsource-variable/geist-mono": "^5.3.0",
     "@modelcontextprotocol/sdk": "^1.32.2",
     "ink": "^8.0.0",
     "react": "^19.3.1",
-    "react-dom": "^19.3.1",
     "zod": "^4.6.7"
   },
   "devDependencies": {
+    "@fontsource-variable/geist": "^5.3.0",
+    "@fontsource-variable/geist-mono": "^5.3.0",
     "@types/node": "^26.6.6",
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.3.0",
+    "react-dom": "^19.3.1",
     "tsx": "^4.23.15",
     "typescript": "^7.0.2",
     "vite": "^8.3.8"
-  },
-  "bin": {
-    "tacet": "bin/tacet.mjs"
-  },
-  "license": "MIT"
+  }
 }

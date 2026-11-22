@@ -198,6 +198,9 @@ interface LiveWorker {
   /** The files it has changed, as last read from git, and when that was. */
   files?: string[];
   filesAt?: number;
+  /** The reading of its changed files in flight, and whether another was asked for meanwhile. */
+  noting?: Promise<void>;
+  noteAgain?: boolean;
 }
 
 interface StoredWorker {
@@ -286,6 +289,8 @@ export class Gateway {
   private prPolling = false;
   /** Files each pair of workers is already known to share, so the conductor is told once per file. */
   private readonly overlaps = new Map<string, Set<string>>();
+  /** Readings of workers' changed files in flight, so a shutdown can wait for their git processes to finish. */
+  private readonly reading = new Set<Promise<void>>();
   /** Per task: the agent the human chose on a card. */
   private readonly agentChoice = new Map<string, string>();
   /** Extra turns the human granted today, per limit. */
@@ -375,6 +380,16 @@ export class Gateway {
     this.loginCodes.delete(code);
     if (!expires || expires < Date.now()) return undefined;
     return this.options.auth.sessionToken?.();
+  }
+
+  /** Set by the process that owns this gateway, so `tacet stop` can ask it to exit cleanly. */
+  onShutdownRequest?: () => void;
+
+  requestShutdown(): boolean {
+    if (!this.onShutdownRequest) return false;
+    // Answer the request first; the caller is waiting on this response.
+    setTimeout(() => this.onShutdownRequest?.(), 50);
+    return true;
   }
 
   /** Settings and other state that does not arrive through the event stream. */
@@ -1097,6 +1112,7 @@ export class Gateway {
     this.conductor.session = undefined;
     await this.toolServer?.close();
     this.toolServer = undefined;
+    await Promise.allSettled([...this.reading]);
     await this.eventChain;
     await this.options.storage.close?.();
   }
@@ -1855,7 +1871,27 @@ export class Gateway {
    * Reads what a worker has changed and compares it with every other worker's unmerged changes.
    * Two workers in the same file is cheap to sort out now and expensive at merge.
    */
-  private async noteChanges(worker: LiveWorker): Promise<void> {
+  private noteChanges(worker: LiveWorker): Promise<void> {
+    // One reading at a time per worker: two in flight could finish out of order and leave the older answer standing.
+    if (worker.noting) {
+      worker.noteAgain = true;
+      return worker.noting;
+    }
+    const run: Promise<void> = (async () => {
+      do {
+        worker.noteAgain = false;
+        await this.compareChanges(worker);
+      } while (worker.noteAgain && !this.closing);
+    })().finally(() => {
+      worker.noting = undefined;
+      this.reading.delete(run);
+    });
+    worker.noting = run;
+    this.reading.add(run);
+    return run;
+  }
+
+  private async compareChanges(worker: LiveWorker): Promise<void> {
     const { info } = worker;
     if (!this.holdsUnmergedWork(worker) || !existsSync(info.cwd) || this.closing) return;
     worker.filesAt = Date.now();

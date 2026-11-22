@@ -111,6 +111,12 @@ async function route(gateway: Gateway, req: IncomingMessage, res: ServerResponse
     case "GET /state":
       return ok(await gateway.snapshot());
 
+    // For other `tacet` commands on this machine, which hold the local token: a fresh sign-in link, and a clean exit.
+    case "POST /login-link":
+      return ok({ url: gateway.loginLink() });
+    case "POST /shutdown":
+      return ok({ stopping: gateway.requestShutdown() });
+
     case "GET /events": {
       const after = Number(req.headers["last-event-id"] ?? url.searchParams.get("after") ?? 0) || 0;
       res.writeHead(200, {
