@@ -1,3 +1,7 @@
 node_modules/
 dist/
-.tacet/local/
+
+# Personal and local: not part of the project
+.claude/
+docs/
+.tacet/
