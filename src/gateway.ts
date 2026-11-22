@@ -1,10 +1,10 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import type { AgentAdapter, AgentSession, McpServerSpec } from "./adapters/adapter.js";
+import type { AgentAdapter, AgentAnswer, AgentCommand, AgentQuestion, AgentSession, McpServerSpec } from "./adapters/adapter.js";
 import { detectAvailable } from "./agents/detect.js";
 import { MAX_BLOCKS_PER_TURN, parseBlock, type BlockBody, type BlockRequest } from "./conductor/blocks.js";
-import { composeTurn, followUp, newConversationNote, workerBrief, type Inbound } from "./conductor/briefs.js";
+import { composeTurn, followUp, newConversationNote, workerBrief, workflowBrief, type Inbound } from "./conductor/briefs.js";
 import { guiDir, nodeScript } from "./config.js";
 import type {
   AgentProfile,
@@ -77,6 +77,8 @@ export interface StartWorkerRequest {
   cwd?: string;
   /** Send the brief exactly as given, without the worker contract. */
   rawBrief?: boolean;
+  /** Run one of the agent's own workflows: a slash command, with the brief as its arguments. */
+  command?: string;
 }
 
 type Caller = { role: "conductor" } | { role: "worker"; workerId: string };
@@ -90,6 +92,8 @@ type CardAction =
   | { type: "agent_choice"; taskId: string; scope: string; waiting: StartWorkerRequest[] }
   | { type: "conductor"; title: string }
   | { type: "budget"; limit: "task" | "day"; taskId?: string; extra: number }
+  /** A workflow worker ended its turn without reporting: the human's reply is its next turn. */
+  | { type: "workflow_input"; workerId: string }
   /** Answered through a live callback; cannot outlive the agent process that is waiting. */
   | { type: "permission" };
 
@@ -157,6 +161,16 @@ const stringList = (value: unknown): string[] =>
   Array.isArray(value) ? value.filter((v): v is string => typeof v === "string" && v.trim() !== "").map((v) => v.trim()) : [];
 const isOpen = (info: WorkerInfo) => info.state !== "failed" && info.state !== "stopped";
 
+/** A workflow command is one line that starts with a slash. Anything else is refused, not repaired. */
+function workflowCommand(value: string | undefined): string | undefined {
+  const command = value?.trim();
+  if (!command) return undefined;
+  if (!/^\/[^\s/][^\r\n]{0,198}$/.test(command)) {
+    throw new Error(`"command" must be a single line starting with "/", such as "/review" (got "${command.slice(0, 40)}")`);
+  }
+  return command;
+}
+
 /** Owns every agent session. Front ends only send commands here and render the event stream. */
 export class Gateway {
   private readonly live = new Map<string, LiveWorker>();
@@ -169,6 +183,7 @@ export class Gateway {
   private readonly questionTimers = new Map<string, NodeJS.Timeout>();
   private readonly ledger = new Map<string, LedgerEntry>();
   private readonly loginCodes = new Map<string, number>();
+  private readonly workflows = new Map<string, { at: number; commands: AgentCommand[] }>();
   /** Per task: the agent the human chose on a card. */
   private readonly agentChoice = new Map<string, string>();
   /** Extra turns the human granted today, per limit. */
@@ -559,6 +574,22 @@ export class Gateway {
         });
         for (const worker of this.live.values()) void this.pumpWorker(worker);
         return;
+      case "workflow_input": {
+        const worker = this.live.get(action.workerId);
+        if (!answer || !worker || !isOpen(worker.info)) return;
+        if (worker.info.waitingOn === card.id) worker.info.waitingOn = undefined;
+        if (answer.optionId === "finished") {
+          this.emit({ type: "question.answered", workerId: worker.info.id, questionId: card.id, by: "human", answer: "Marked as finished" });
+          this.recordReport(worker, { status: "done", summary: card.body, structured: false, at: now() });
+          await this.saveWorker(worker);
+          return;
+        }
+        const reply = this.answerLabel(card, answer);
+        this.emit({ type: "question.answered", workerId: worker.info.id, questionId: card.id, by: "human", answer: reply });
+        // Sent as the human wrote it: the workflow is expecting their words, not a message about them.
+        this.enqueue(worker, reply);
+        return;
+      }
       case "agent_choice": {
         if (!answer?.optionId) return;
         const [mode, name] = answer.optionId.split(":") as [string, string];
@@ -687,6 +718,7 @@ export class Gateway {
       throw new Error(`worker limit reached (${max} open); stop a finished worker before starting another`);
     }
 
+    const command = workflowCommand(request.command ?? profile.entry);
     const target = { agent: profile.agent, tags, phase: request.phase };
     const model = this.rules.matching(target, "routing").find((r) => r.model && (!r.agent || r.agent === profile.name))?.model;
     const instructions = this.rules.matching(target, "instruction").map((r) => r.text);
@@ -711,10 +743,14 @@ export class Gateway {
       tags,
       phase: request.phase,
       model,
+      command,
     };
+    const extras = { rules: instructions, contract: this.ledger.get(request.taskId)?.contract };
     const brief = request.rawBrief
       ? request.brief
-      : workerBrief(request.taskId, request.brief, { rules: instructions, contract: this.ledger.get(request.taskId)?.contract });
+      : command
+        ? workflowBrief(command, request.taskId, request.brief, extras)
+        : workerBrief(request.taskId, request.brief, extras);
     const worker: LiveWorker = { info, opening: true, queue: [brief], pumping: false, transcript: "", turnText: "", handedOff: false, tools: new Map() };
     this.live.set(id, worker);
     // Stored before the caller is told it started, so an acknowledged start survives a crash.
@@ -936,6 +972,95 @@ export class Gateway {
 
   // ---- permissions --------------------------------------------------------
 
+  /**
+   * An agent's own workflow is asking the human something mid-turn, for example through Claude Code's
+   * question prompt. Each question becomes a card; the turn waits; the answers go back in the agent's own format.
+   * These never go to the conductor: a workflow's questions are the human's to answer.
+   */
+  private async askForAgent(worker: LiveWorker | undefined, question: AgentQuestion): Promise<AgentAnswer> {
+    const content: Record<string, string | string[]> = {};
+    for (const field of question.fields) {
+      const asked = (question.fields.length === 1 ? question.message : undefined) || field.description || field.title || question.message || "The agent is asking for input";
+      const details = field.options.filter((o) => o.description).map((o) => `${o.label}: ${o.description}`);
+      let cardId = "";
+      const answer = await new Promise<CardAnswer | undefined>((resolve) => {
+        const card = this.raiseCard(
+          {
+            kind: "question",
+            title: worker ? `Worker ${worker.info.id} on ${worker.info.taskId} asks` : "The conductor asks",
+            body: details.length ? `${asked}\n\n${details.join("\n")}` : asked,
+            options: field.options.map((option, index) => ({ id: `o${index + 1}`, label: option.label })),
+            allowText: true,
+            workerId: worker?.info.id,
+            taskId: worker?.info.taskId,
+          },
+          { type: "permission" },
+        );
+        cardId = card.id;
+        this.permissionWaiters.set(card.id, resolve);
+        if (worker) {
+          worker.info.waitingOn = card.id;
+          this.emit({ type: "question.asked", workerId: worker.info.id, questionId: card.id, text: asked, category: "workflow", route: "card" });
+        }
+      });
+      if (worker?.info.waitingOn === cardId) worker.info.waitingOn = undefined;
+      if (!answer) return { action: "cancel" };
+
+      let shown = answer.text ?? "";
+      if (answer.optionId) {
+        const option = field.options[Number(answer.optionId.slice(1)) - 1]!;
+        content[field.key] = field.multiple ? [option.value] : option.value;
+        shown = option.label;
+      } else if (answer.text) {
+        // A typed answer goes in the question's own free-text slot when it has one beside its options.
+        if (field.options.length > 0 && field.customKey) content[field.customKey] = answer.text;
+        else content[field.key] = field.multiple ? [answer.text] : answer.text;
+      }
+      if (worker) this.emit({ type: "question.answered", workerId: worker.info.id, questionId: cardId, by: "human", answer: shown });
+    }
+    return { action: "accept", content };
+  }
+
+  /** A workflow worker stopped without reporting. It is waiting on the human, or it is finished; only they can say. */
+  private workflowWaits(worker: LiveWorker, said: string): void {
+    const { info } = worker;
+    const card = this.raiseCard(
+      {
+        kind: "workflow",
+        title: `${info.command} on ${info.taskId} is waiting for you`,
+        body: said ? said.slice(-1500) : "The workflow stopped without saying anything.",
+        options: [{ id: "finished", label: "Mark as finished" }],
+        allowText: true,
+        workerId: info.id,
+        taskId: info.taskId,
+      },
+      { type: "workflow_input", workerId: info.id },
+    );
+    info.waitingOn = card.id;
+    this.emit({ type: "question.asked", workerId: info.id, questionId: card.id, text: said.slice(-200) || "waiting for a reply", category: "workflow", route: "card" });
+  }
+
+  /** The slash commands an agent offers, found by opening a session and sending nothing. Cached for five minutes. */
+  async listWorkflows(profileName: string): Promise<AgentCommand[]> {
+    const cached = this.workflows.get(profileName);
+    if (cached && Date.now() - cached.at < 5 * 60_000) return cached.commands;
+    const session = await this.options.adapter.start({
+      profile: this.profile(profileName),
+      cwd: this.options.projectRoot,
+      runner: this.options.runner,
+      hooks: { onUpdate: () => {}, onLog: () => {}, onPermission: async () => ({ outcome: "cancelled", reason: "listing workflows" }), onQuestion: async () => ({ action: "cancel" }) },
+    });
+    try {
+      // Agents announce their commands shortly after the session opens.
+      for (let waited = 0; waited < 5000 && !(session.commands?.length); waited += 250) await new Promise((resolve) => setTimeout(resolve, 250));
+      const commands = (session.commands ?? []).slice(0, 200).map((c) => ({ name: c.name, description: c.description?.slice(0, 160) }));
+      this.workflows.set(profileName, { at: Date.now(), commands });
+      return commands;
+    } finally {
+      await session.close().catch(() => {});
+    }
+  }
+
   private decidePermission(worker: LiveWorker, request: PermissionRequest): Promise<PermissionDecision> {
     const record = (decision: PermissionDecision) => {
       this.emit({ type: "worker.permission", workerId: worker.info.id, request, decision });
@@ -1014,12 +1139,23 @@ export class Gateway {
           profile: optionalString(args.profile),
           tags: stringList(args.tags),
           phase: optionalString(args.phase)?.toLowerCase(),
+          command: optionalString(args.command),
         });
         if ("card" in outcome) {
           return { pending_card: outcome.card.id, message: "The human is being asked which agent to use. The worker starts when they answer." };
         }
         const { worker } = outcome;
-        return { worker_id: worker.id, state: worker.state, agent: worker.agent, model: worker.model ?? null, branch: worker.branch ?? null };
+        return { worker_id: worker.id, state: worker.state, agent: worker.agent, model: worker.model ?? null, branch: worker.branch ?? null, workflow: worker.command ?? null };
+      }
+      case "workflow_list": {
+        const profile = optionalString(args.profile) ?? this.options.defaultWorkerProfile ?? this.available[0] ?? this.options.conductorProfile;
+        if (!profile) throw new Error('no agent profile to list workflows for; pass "profile"');
+        const commands = await this.listWorkflows(profile);
+        return {
+          profile,
+          workflows: commands.map((c) => ({ command: `/${c.name.replace(/^\//, "")}`, description: c.description ?? null })),
+          note: commands.length ? "Pass one to worker_start as command." : "This agent did not announce any commands.",
+        };
       }
       case "worker_send":
         await this.sendToWorker(asString(args.worker_id, "worker_id"), asString(args.message, "message"));
@@ -1277,6 +1413,7 @@ export class Gateway {
         onUpdate: (update) => this.onWorkerUpdate(worker, update),
         onLog: (line) => this.emit({ type: "worker.log", workerId: info.id, line }),
         onPermission: (request) => this.decidePermission(worker, request),
+        onQuestion: (question) => this.askForAgent(worker, question),
       },
     });
   }
@@ -1334,7 +1471,10 @@ export class Gateway {
         info.stopReason = stopReason;
         worker.current = undefined;
 
-        if (!worker.handedOff) {
+        if (!worker.handedOff && info.command && stopReason === "end_turn") {
+          // A workflow that stops without reporting is usually asking something. The human decides which.
+          this.workflowWaits(worker, worker.turnText.trim());
+        } else if (!worker.handedOff) {
           const said = worker.turnText.trim();
           this.recordReport(worker, {
             status: stopReason === "end_turn" ? "done" : "blocked",
@@ -1447,6 +1587,7 @@ export class Gateway {
             }
           },
           onLog: () => {},
+          onQuestion: (question) => this.askForAgent(undefined, question),
           // The conductor must be able to call its own tools, so "ask" is treated as "standard" for it.
           onPermission: async (request) => {
             const mode = this.trustMode === "ask" ? "standard" : this.trustMode;

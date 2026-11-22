@@ -8,6 +8,8 @@ export interface AgentProfile {
   env?: Record<string, string>;
   /** Shown by `tacet doctor` when the command is not installed. */
   installHint?: string;
+  /** A workflow command, such as "/sdlc", that every worker on this profile is started with. */
+  entry?: string;
   /** Capability tags used for routing, e.g. "frontend", "backend". */
   tags?: string[];
 }
@@ -56,6 +58,8 @@ export interface WorkerInfo {
   model?: string;
   /** Set while the worker is waiting for an answer to a question it asked. */
   waitingOn?: string;
+  /** The workflow command this worker was started on, when it runs one of the agent's own workflows. */
+  command?: string;
   /** What the agent last reported about its own consumption, when it reports any. */
   usage?: WorkerUsage;
 }
@@ -119,7 +123,7 @@ export interface CardOption {
 /** A question or approval put to the human. Cards never block the chat. */
 export interface Card {
   id: string;
-  kind: "question" | "rule" | "permission" | "agent_choice" | "conductor" | "budget";
+  kind: "question" | "rule" | "permission" | "agent_choice" | "conductor" | "budget" | "workflow";
   title: string;
   body: string;
   options: CardOption[];

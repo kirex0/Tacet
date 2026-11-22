@@ -449,6 +449,12 @@ function Inspector({ worker, tools, onClose }: { worker: WorkerInfo; tools: Stat
             {worker.agent}
             {worker.model ? ` · ${worker.model}` : ""}
           </dd>
+          {worker.command && (
+            <>
+              <dt>Workflow</dt>
+              <dd className="mono">{worker.command}</dd>
+            </>
+          )}
           <dt>Branch</dt>
           <dd className="mono">{worker.workspaceRemoved ? "removed, no changes" : (worker.branch ?? "main checkout")}</dd>
           {worker.tags.length > 0 && (

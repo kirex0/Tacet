@@ -34,7 +34,7 @@ Early and moving fast. It works end to end with **Kiro CLI on Windows**, which i
 - **Several agents on one task.** A shared contract goes into each worker's brief, and finished work merges into a per-task integration branch. Conflicts are reported, never forced.
 - **Survives restarts.** State is kept in a local SQLite file. Stop Tacet mid-task and it picks the work up again on the next start.
 - **Two front ends, one gateway.** A terminal UI and a web GUI show the same state and can be open together.
-- **Your existing workflows run unchanged.** A worker is a normal agent session in your repo, so it loads that agent's own subagents, skills and steering files.
+- **Your existing workflows run unchanged.** A worker is a normal agent session in your repo, so it loads that agent's own subagents, skills and steering files. Ask the conductor to run one of your slash commands and the worker is started on it. When the workflow asks you something, the question arrives as a card and your answer goes straight back to it.
 
 ## Requirements
 
@@ -154,6 +154,20 @@ Profiles are built in for these agents. Add your own in the config file.
 | `.tacet/config.json` | Settings and custom agent profiles | Yes, to share with a team |
 | `.tacet/rules.json` | Standing rules | Yes |
 | `.tacet/local/` | SQLite database and worker worktrees | No. `tacet init` adds it to `.gitignore`. |
+
+### Running your own workflows
+
+Tell the conductor which workflow to use, for example "run /review on the payments change". It starts a worker on that command, with your request as its arguments. Ask "which workflows are available?" to see what your agent offers.
+
+- A question the workflow asks through the agent's own prompt (Claude Code's question prompt, for example) becomes a card. The worker waits for your answer.
+- A workflow that stops without finishing is shown as waiting. Its last message is on a card: type a reply to continue, or mark it as finished.
+- These questions never go to the conductor. A workflow's questions are yours to answer.
+
+To start every worker of a profile on a workflow, give the profile an `entry`:
+
+```json
+{ "name": "sdlc", "agent": "claude-code", "command": "node", "args": ["..."], "entry": "/ai-sdlc" }
+```
 
 ### Trust modes
 

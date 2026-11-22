@@ -43,6 +43,7 @@ export async function checkAgent(profile: AgentProfile, timeoutMs = 30_000): Pro
         onUpdate: () => {},
         onLog: (line) => (stderr = `${stderr}\n${line}`.slice(-600)),
         onPermission: async () => ({ outcome: "cancelled", reason: "doctor" }),
+        onQuestion: async () => ({ action: "cancel" }),
       },
     });
     // Most agents refuse a session without a login. Claude Code does not, so its login is checked separately.

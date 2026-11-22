@@ -51,9 +51,21 @@ if (role === "conductor") {
         profile: z.string().optional().describe("Agent profile to use; omit to let rules or the human decide"),
         tags: z.array(z.string()).optional().describe('What kind of work this is, e.g. ["frontend", "angular"]'),
         phase: z.string().optional().describe('"analysis", "implementation" or "review"'),
+        command: z
+          .string()
+          .optional()
+          .describe('A workflow command of the agent to run, such as "/review". The brief becomes its arguments. See workflow_list.'),
       },
     },
     (args) => call("worker_start", args),
+  );
+  server.registerTool(
+    "workflow_list",
+    {
+      description: "List the workflow commands (slash commands, skills) an agent profile offers, so one can be passed to worker_start as command.",
+      inputSchema: { profile: z.string().optional().describe("Agent profile; omit for the default worker agent") },
+    },
+    (args) => call("workflow_list", args),
   );
   server.registerTool(
     "worker_list",

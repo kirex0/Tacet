@@ -6,10 +6,38 @@ import type {
 } from "../core/types.js";
 import type { RunnerProvider } from "../providers/runner.js";
 
+/** One thing an agent wants the human to answer: a choice, several choices, or free text. */
+export interface AgentQuestionField {
+  key: string;
+  title?: string;
+  description?: string;
+  /** Empty for a free-text question. */
+  options: Array<{ value: string; label: string; description?: string }>;
+  multiple: boolean;
+  /** Where a typed answer goes when the field also offers options. */
+  customKey?: string;
+}
+
+/** A question an agent's own workflow puts to the human mid-turn, such as Claude Code's question prompt. */
+export interface AgentQuestion {
+  message: string;
+  fields: AgentQuestionField[];
+}
+
+export type AgentAnswer = { action: "accept"; content: Record<string, string | string[]> } | { action: "cancel" };
+
 export interface AdapterHooks {
   onUpdate(update: WorkerUpdate): void;
   onPermission(request: PermissionRequest): Promise<PermissionDecision>;
+  /** Called when the agent asks the human a question of its own. The turn waits for the answer. */
+  onQuestion(question: AgentQuestion): Promise<AgentAnswer>;
   onLog(line: string): void;
+}
+
+/** A slash command or workflow the agent offers. */
+export interface AgentCommand {
+  name: string;
+  description?: string;
 }
 
 /** A stdio MCP server the agent should start and connect to for this session. */
@@ -45,6 +73,8 @@ export interface AgentSession {
   readonly capabilities: AgentCapabilities;
   /** Models the agent offers for this session; empty when it offers no choice. */
   readonly availableModels: string[];
+  /** Slash commands the agent offers. Agents announce these after the session opens, so the list fills in over time. */
+  readonly commands?: AgentCommand[];
   /** Runs one turn and resolves with the agent's stop reason. */
   prompt(text: string): Promise<{ stopReason: string }>;
   /** Asks the agent to stop the current turn. */

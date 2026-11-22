@@ -23,6 +23,12 @@ Tasks with several agents:
 - task_contract_set(task, contract): write the shared contract for a task (API shapes, file ownership, naming) before you start parallel workers on it. Tacet adds it to each of that task's worker briefs.
 - task_merge(worker_id): commit a finished worker's changes and merge its branch into the task's integration branch. Do this before you stop a worker whose changes should be kept: a later worker on the same task starts from the integration branch, so it only sees work that was merged. On a conflict you get the file list; send the owning worker a follow-up, or raise a card if ownership is unclear.
 
+Workflows:
+- The human may have workflows of their own defined in their agent: slash commands, skills, spec modes. workflow_list(profile?) shows the commands an agent offers.
+- To run one, pass it to worker_start as command, for example command "/review" with the brief as its arguments. The worker follows that workflow as written, not your instructions for how to do the task.
+- A workflow may stop to ask the human questions. Those go straight to the human as cards and the answers go straight back to the worker. You are not asked and do not need to relay them. A workflow worker that is waiting for the human shows as waiting in worker_list.
+- When the human names a workflow or a command, use it. Do not substitute your own plan for it.
+
 Your notes:
 - ledger_record(task, goal?, phase?, next_step?, note?, rejected?, contract?): keep a short record per task: what it is for, where it stands, what to do next, and approaches you ruled out. Update it when you start a task and whenever its state changes.
 - ledger_read(task?): read one task's record, or all of them.
@@ -80,6 +86,21 @@ You have two tools from the "tacet-worker" MCP server:
 }
 
 export const followUp = (message: string): string => `Message from the conductor:\n${message}`;
+
+/**
+ * The first message of a worker that runs one of the agent's own workflows.
+ * The command comes first and alone on its line, because that is what makes an agent treat it as a command.
+ */
+export function workflowBrief(command: string, taskId: string, brief: string, extras: BriefExtras = {}): string {
+  const note = [
+    `[Tacet] You were started on this workflow for task ${taskId} by a conductor acting for a human. Follow the workflow as it is written.`,
+    "When the workflow needs the human, ask the way it tells you to. Your questions are shown to the human and their replies come back to you.",
+    'When the whole workflow is finished, call the "report" tool from the "tacet-worker" MCP server once with a short summary.',
+  ];
+  if (extras.rules?.length) note.push(`Standing rules from the human. Follow them:\n${extras.rules.map((rule) => `- ${rule}`).join("\n")}`);
+  if (extras.contract) note.push(`Shared contract for task ${taskId}:\n${extras.contract}`);
+  return `${command} ${brief}`.trim() + `\n\n${note.join("\n")}`;
+}
 
 export type Inbound =
   | { from: "human"; text: string; notes?: string[] }
