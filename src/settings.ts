@@ -10,6 +10,7 @@ import { Gateway, type Budget, type PullRequestOptions, type ReviewPolicy, type 
 import type { TrustMode } from "./policy/trust.js";
 import { LocalTokenAuth } from "./providers/auth.js";
 import { LocalProcessRunner } from "./providers/runner.js";
+import { appearancePath, ThemeStore } from "./theme/store.js";
 import { SqliteStorage } from "./providers/sqlite.js";
 import { MemoryStorage, type StorageProvider } from "./providers/storage.js";
 
@@ -152,7 +153,14 @@ export function createGateway(flags: Flags): { gateway: Gateway; settings: Resol
   const { config } = settings;
   const storage: StorageProvider = flags.memory ? new MemoryStorage() : new SqliteStorage(databasePath(settings.projectRoot));
   const auth = new LocalTokenAuth();
+  const themes = new ThemeStore({
+    projectDir: join(settings.projectRoot, ".tacet", "themes"),
+    // A throwaway run must not write the human's saved choices.
+    ...(flags.memory ? {} : { appearanceFile: appearancePath() }),
+    watch: true,
+  });
   const gateway = new Gateway({
+    themes,
     auth,
     storage,
     runner: new LocalProcessRunner(),

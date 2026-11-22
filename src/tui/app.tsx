@@ -1,6 +1,8 @@
 import { Box, Text, useApp, useInput } from "ink";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { Card, ChatBlock, ConductorState, GatewayEvent, ModelChoice, ModelSettings, ScheduleInfo, ScheduleRun, WorkerInfo } from "../core/types.js";
+import type { Appearance, AppearanceState } from "../theme/appearance.js";
+import type { ThemeEntry } from "../theme/store.js";
 import { complete, parseCommand } from "../core/commands.js";
 import { blockLines, wrap } from "./blocks.js";
 import { accepted, enterAccepts, fresh, helpText, move, Popup, popupLines, type Pick } from "./complete.js";
@@ -21,6 +23,10 @@ export interface TuiGateway {
   setSchedulePaused(name: string, paused: boolean): Promise<ScheduleInfo>;
   workflowCommands(): Promise<{ workflows: Array<{ name: string; description?: string }>; agent: string | null }>;
   stopWorker(workerId: string, options?: { now?: boolean }): Promise<void>;
+  listThemes(): ThemeEntry[];
+  getAppearance(): AppearanceState;
+  setAppearance(change: Partial<Appearance>): AppearanceState;
+  onAppearance(listener: (state: AppearanceState, note?: string) => void): () => void;
   loginLink(): string;
   shutdown(): Promise<void>;
 }

@@ -25,6 +25,9 @@ export const COMMANDS: CommandSpec[] = [
   { name: "clear", description: "Start a new conversation with the conductor", usage: "/clear", surfaces: both },
   { name: "model", description: "Show the conductor's model, or change it", usage: "/model conductor <name>", surfaces: both, aliases: ["models"] },
   { name: "schedules", description: "Show your schedules, or run, pause or resume one", usage: "/schedules [run|pause|resume] <name>", surfaces: both, aliases: ["schedule"] },
+  { name: "theme", description: "Show the themes, or switch to one", usage: "/theme [name]", surfaces: both },
+  { name: "motion", description: "Set how much moves: off, calm or full", usage: "/motion off|calm|full", surfaces: both },
+  { name: "scene", description: "Set the scene strip: off, small or tall", usage: "/scene off|small|tall", surfaces: both },
   { name: "stop", description: "Stop a worker; add now to skip its summary", usage: "/stop <worker> [now]", surfaces: both },
   { name: "a", description: "Answer the open card in your own words", usage: "/a <text>", surfaces: both, aliases: ["answer"] },
   { name: "ui", description: "Open the web GUI", usage: "/ui", surfaces: ["tui"] },
@@ -44,6 +47,8 @@ export interface CompletionContext {
   /** What the agent calls each model, by id: "opus" is "Opus 5.5". Shown beside the id and matched when typing. */
   modelNames?: Record<string, string>;
   schedules: Array<{ name: string; paused: boolean }>;
+  /** The themes that can be switched to; without them only "mode" is offered. */
+  themes?: Array<{ id: string; name: string }>;
   /** Open workers only. */
   workers: Array<{ id: string; taskId: string; state: string }>;
   /** An open card that accepts typed text. Not used by complete() yet; here so the UIs pass one context. */
@@ -163,6 +168,19 @@ export function complete(input: string, context: CompletionContext): Completion 
       const items = [...verbs, ...context.schedules.map((s) => item(s.name, s.name, "Values", s.paused ? "paused" : undefined))];
       return { from: argStart, items: narrow(items, args, (i) => [i.label]).slice(0, MAX_COMPLETIONS) };
     }
+    case "theme": {
+      const afterMode = /^mode\s+/i.exec(args);
+      if (afterMode) {
+        const modes = ["auto", "dark", "light"].map((m) => item(m, m, "Values"));
+        return { from: argStart + afterMode[0].length, items: narrow(modes, args.slice(afterMode[0].length), (i) => [i.label]) };
+      }
+      const items = [...(context.themes ?? []).map((t) => item(t.id, t.id, "Values", t.name, [t.name])), item("mode", "mode ", "Values", "auto, dark or light")];
+      return { from: argStart, items: narrow(items, args, (i) => [i.label, ...(i.keys ?? [])]).slice(0, MAX_COMPLETIONS).map(stripKeys) };
+    }
+    case "motion":
+      return { from: argStart, items: narrow(["off", "calm", "full"].map((v) => item(v, v, "Values")), args, (i) => [i.label]) };
+    case "scene":
+      return { from: argStart, items: narrow(["off", "small", "tall"].map((v) => item(v, v, "Values")), args, (i) => [i.label]) };
     case "stop": {
       const chosen = /^(\S+)\s+/.exec(args);
       if (chosen) {

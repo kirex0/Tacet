@@ -31,12 +31,12 @@ test("a bare slash lists the commands for the surface, then the workflows", () =
   assert.equal(tui.from, 0);
   assert.deepEqual(
     tui.items.map((i) => i.label),
-    ["/help", "/clear", "/model", "/schedules", "/stop", "/a", "/ui", "/review", "/ship"],
+    ["/help", "/clear", "/model", "/schedules", "/theme", "/motion", "/scene", "/stop", "/a", "/ui", "/review", "/ship"],
   );
   assert.deepEqual(tui.items.filter((i) => i.group === "Workflows").map((i) => i.detail), ["Review a change", undefined]);
   assert.ok(!labels("/", { surface: "gui" })!.includes("/ui"), "/ui is terminal only");
   assert.ok(!labels("/", { surface: "tui" })!.includes("/board"), "/board is web only");
-  assert.deepEqual(labels("/", { surface: "gui" }), ["/help", "/clear", "/model", "/schedules", "/stop", "/a", "/board", "/rules", "/settings"]);
+  assert.deepEqual(labels("/", { surface: "gui" }), ["/help", "/clear", "/model", "/schedules", "/theme", "/motion", "/scene", "/stop", "/a", "/board", "/rules", "/settings"]);
 });
 
 test("insert has a trailing space only for commands that take an argument", () => {
@@ -52,7 +52,7 @@ test("insert has a trailing space only for commands that take an argument", () =
 
 test("names that start with the text come before names that contain it, case-insensitively", () => {
   // "s" starts schedules, stop and settings (gui); "help" has no s; "rules" contains one.
-  assert.deepEqual(labels("/S", { surface: "gui" }), ["/schedules", "/stop", "/settings", "/rules"]);
+  assert.deepEqual(labels("/S", { surface: "gui" }), ["/schedules", "/scene", "/stop", "/settings", "/rules"]);
   assert.deepEqual(labels("/cl"), ["/clear"]);
   assert.deepEqual(labels("/zzz"), []);
   const mixed = labels("/re", { workflows: [{ name: "resume-work" }, { name: "prereview" }] });
@@ -106,6 +106,26 @@ test("/schedules offers the actions, then names, and filters pause and resume", 
   const bare = complete("/schedules daily c", context({ schedules }))!;
   assert.equal(bare.from, "/schedules ".length);
   assert.deepEqual(bare.items.map((i) => i.insert), ["daily check"]);
+});
+
+test("/theme offers each theme and mode, then the modes; /motion and /scene offer their values", () => {
+  const themes = [{ id: "tacet", name: "Tacet" }, { id: "forest", name: "Forest" }];
+  const list = complete("/theme ", context({ themes }))!;
+  assert.equal(list.from, "/theme ".length);
+  assert.deepEqual(list.items.map((i) => [i.label, i.insert, i.detail]), [["tacet", "tacet", "Tacet"], ["forest", "forest", "Forest"], ["mode", "mode ", "auto, dark or light"]]);
+  assert.deepEqual(labels("/theme fo", { themes }), ["forest"]);
+  assert.deepEqual(labels("/theme "), ["mode"], "no themes known yet");
+  const modes = complete("/theme mode ", context({ themes }))!;
+  assert.equal(modes.from, "/theme mode ".length);
+  assert.deepEqual(modes.items.map((i) => i.label), ["auto", "dark", "light"]);
+  assert.deepEqual(labels("/theme mode d", { themes }), ["dark"]);
+  assert.deepEqual(labels("/motion "), ["off", "calm", "full"]);
+  assert.deepEqual(labels("/scene "), ["off", "small", "tall"]);
+  assert.deepEqual(labels("/scene t"), ["tall"]);
+  for (const surface of ["tui", "gui"] as const) {
+    const names = labels("/", { surface })!;
+    for (const name of ["/theme", "/motion", "/scene"]) assert.ok(names.includes(name), `${name} on ${surface}`);
+  }
 });
 
 test("/stop offers open workers, then now after one", () => {
