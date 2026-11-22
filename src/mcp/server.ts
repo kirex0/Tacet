@@ -164,6 +164,22 @@ if (role === "conductor") {
     },
     (args) => call("task_merge", args),
   );
+  server.registerTool(
+    "chat_block",
+    {
+      description:
+        "Attach a structured block to your reply: a live worker list, a plan checklist, a summary of changed files, a link or a small table. It is shown under the reply of the turn you call it in. At most 4 per turn.",
+      inputSchema: {
+        type: z.enum(["workers", "plan", "changes", "link", "table"]),
+        data: z
+          .record(z.string(), z.unknown())
+          .describe(
+            'workers: { task, title? }. changes: { worker_id } or { task }. plan: { title?, items: [{ text, status: "done" | "doing" | "todo" }] }, 1 to 12 items. link: { title, url, source?, state? }. table: { title?, columns: string[], rows: string[][] }, 2 to 6 columns and 1 to 20 rows.',
+          ),
+      },
+    },
+    (args) => call("chat_block", args),
+  );
 } else {
   server.registerTool(
     "ask",

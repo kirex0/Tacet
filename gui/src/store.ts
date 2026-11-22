@@ -1,5 +1,5 @@
 import { useEffect, useReducer, useState } from "react";
-import type { Card, ConductorState, GatewayEvent, Rule, WorkerInfo } from "../../src/core/types.ts";
+import type { Card, ChatBlock, ConductorState, GatewayEvent, Rule, WorkerInfo } from "../../src/core/types.ts";
 
 export interface Settings {
   projectRoot: string;
@@ -15,12 +15,8 @@ export interface Settings {
   rules: Rule[];
 }
 
-export interface Line {
-  seq: number;
-  at: string;
-  who: "you" | "conductor" | "info";
-  text: string;
-}
+/** One entry in the conversation: a message, a note, or a structured block from the conductor. */
+export type Line = { seq: number; at: string } & ({ who: "you" | "conductor" | "info"; text: string } | { who: "block"; block: ChatBlock });
 
 export interface State {
   lines: Line[];
@@ -67,6 +63,8 @@ export function reduce(state: State, action: Action): State {
       };
     case "chat.delta":
       return { ...next, streaming: state.streaming + event.text };
+    case "chat.block":
+      return { ...next, lines: [...state.lines, { seq: event.seq, at: event.at, who: "block" as const, block: event.block }].slice(-1000) };
     case "conductor.state":
       return { ...next, conductor: event.state, conductorTool: event.state === "thinking" ? state.conductorTool : "" };
     case "conductor.tool":
