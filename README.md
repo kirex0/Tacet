@@ -23,7 +23,7 @@ The name is the musical marking for "stays silent".
 
 ## Status
 
-Early and moving fast. It works end to end with **Kiro CLI and Claude Code on Windows**, which are the only agents and platform it has been run on so far. Everything else below is marked as untested where that is the case. It is not published to npm yet; it installs from GitHub.
+Early and moving fast. It works end to end with **Kiro CLI and Claude Code on Windows**, which are the only agents and platform it has been run on so far. Everything else below is marked as untested where that is the case. It is not published to npm yet; it installs from a clone.
 
 ## What it does
 
@@ -44,18 +44,21 @@ Early and moving fast. It works end to end with **Kiro CLI and Claude Code on Wi
 
 ## Getting started
 
-Install it from GitHub. This builds the package and puts the `tacet` command on your PATH:
-
-```bash
-npm install -g github:kirex0/Tacet
-```
-
-To work on Tacet itself, use a clone instead. A clone runs the TypeScript source directly, so changes take effect without a build:
+Tacet is not on npm yet, so it is installed from a clone. Build the package and install it:
 
 ```bash
 git clone https://github.com/kirex0/Tacet.git
 cd Tacet
 npm install
+npm pack
+npm install -g ./tacet-0.0.1.tgz
+```
+
+That puts the `tacet` command on your PATH. The installed copy is self-contained: you can delete the clone afterwards.
+
+To work on Tacet itself, link the clone instead of installing it. A linked clone runs the TypeScript source directly, so changes take effect without a build:
+
+```bash
 npm run build:gui
 npm link
 ```
@@ -285,7 +288,7 @@ To start every worker of a profile on a workflow, give the profile an `entry`:
 npm test             # all tests; no real agent needed
 npm run typecheck    # gateway and GUI
 npm run build:gui    # build the web GUI into dist/gui
-npm run build        # the GUI and the compiled package, as `npm pack` and a GitHub install produce it
+npm run build        # the GUI and the compiled package, as `npm pack` produces it
 npm run dev:gui      # GUI dev server, proxying to a gateway on port 4747
 npm run chat -- "message" "next message"    # scripted conductor chat, no UI
 npm run spike        # two mock workers through the gateway
