@@ -1,0 +1,179 @@
+import { useEffect, useReducer, useState } from "react";
+import type { Card, ConductorState, GatewayEvent, Rule, WorkerInfo } from "../../src/core/types.ts";
+
+export interface Settings {
+  projectRoot: string;
+  trustMode: string;
+  conductorProfile: string | null;
+  conductorState: ConductorState;
+  defaultWorkerProfile: string | null;
+  maxWorkers: number;
+  alwaysHuman: string[];
+  profiles: Array<{ name: string; agent: string; tags: string[]; available: boolean }>;
+  rules: Rule[];
+}
+
+export interface Line {
+  seq: number;
+  who: "you" | "conductor" | "info";
+  text: string;
+}
+
+export interface State {
+  lines: Line[];
+  streaming: string;
+  conductor: ConductorState;
+  conductorTool: string;
+  workers: Record<string, WorkerInfo>;
+  tools: Record<string, Array<{ id: string; title: string; status: string }>>;
+  cards: Card[];
+  rules: Rule[];
+  lastSeq: number;
+}
+
+export const initial: State = {
+  lines: [],
+  streaming: "",
+  conductor: "idle",
+  conductorTool: "",
+  workers: {},
+  tools: {},
+  cards: [],
+  rules: [],
+  lastSeq: 0,
+};
+
+type Action = { type: "event"; event: GatewayEvent } | { type: "rules"; rules: Rule[] };
+
+/** Rebuilds everything the GUI shows from the gateway's event stream. */
+export function reduce(state: State, action: Action): State {
+  if (action.type === "rules") return { ...state, rules: action.rules };
+  const event = action.event;
+  if (event.seq <= state.lastSeq) return state;
+  const next = { ...state, lastSeq: event.seq };
+  const info = (text: string): Line[] => [...state.lines, { seq: event.seq, who: "info" as const, text }].slice(-1000);
+  const put = (worker: WorkerInfo) => ({ ...state.workers, [worker.id]: worker });
+
+  switch (event.type) {
+    case "chat.message":
+      return {
+        ...next,
+        streaming: event.from === "conductor" ? "" : state.streaming,
+        conductorTool: "",
+        lines: [...state.lines, { seq: event.seq, who: event.from === "human" ? ("you" as const) : ("conductor" as const), text: event.text }].slice(-1000),
+      };
+    case "chat.delta":
+      return { ...next, streaming: state.streaming + event.text };
+    case "conductor.state":
+      return { ...next, conductor: event.state, conductorTool: event.state === "thinking" ? state.conductorTool : "" };
+    case "conductor.tool":
+      return { ...next, conductorTool: event.title.replace(/^@tacet-conductor\//, "") };
+    case "worker.started":
+      return { ...next, workers: put(event.worker), lines: info(`Worker ${event.worker.id} started on ${event.worker.taskId} (${event.worker.agent}${event.worker.model ? `, ${event.worker.model}` : ""})`) };
+    case "worker.turn_started":
+    case "worker.turn_ended":
+      return { ...next, workers: put(event.worker) };
+    case "worker.ended":
+      return {
+        ...next,
+        workers: put(event.worker),
+        lines: event.worker.state === "failed" ? info(`Worker ${event.worker.id} failed: ${event.worker.error}`) : state.lines,
+      };
+    case "worker.report": {
+      const worker = state.workers[event.workerId];
+      return {
+        ...next,
+        workers: worker ? put({ ...worker, lastReport: event.report }) : state.workers,
+        lines: info(`Worker ${event.workerId} reported ${event.report.status}`),
+      };
+    }
+    case "worker.update": {
+      if (event.update.kind !== "tool") return next;
+      // One entry per tool call, updated in place: later updates often carry only the new status.
+      const update = event.update;
+      const known = state.tools[event.workerId] ?? [];
+      const before = known.find((t) => t.id === update.toolCallId);
+      if (!before && !update.title) return next;
+      const entry = { id: update.toolCallId, title: update.title ?? before!.title, status: update.status ?? before?.status ?? "?" };
+      const list = before ? known.map((t) => (t === before ? entry : t)) : [...known, entry];
+      return { ...next, tools: { ...state.tools, [event.workerId]: list.slice(-12) } };
+    }
+    case "question.asked": {
+      const worker = state.workers[event.workerId];
+      return {
+        ...next,
+        workers: worker ? put({ ...worker, waitingOn: event.questionId }) : state.workers,
+        lines: info(`Worker ${event.workerId} asked: ${event.text} (${event.route === "card" ? "card for you" : "sent to the conductor"})`),
+      };
+    }
+    case "question.answered": {
+      const worker = state.workers[event.workerId];
+      return {
+        ...next,
+        workers: worker ? put({ ...worker, waitingOn: undefined }) : state.workers,
+        lines: info(`Question answered by ${event.by === "human" ? "you" : "the conductor"}: ${event.answer}`),
+      };
+    }
+    case "card.raised":
+      return { ...next, cards: [...state.cards.filter((c) => c.id !== event.card.id), event.card] };
+    case "card.resolved":
+      return { ...next, cards: state.cards.filter((c) => c.id !== event.card.id) };
+    case "rule.changed":
+      return { ...next, rules: event.rules, lines: info(`Standing rules updated (${event.rules.length} active)`) };
+    default:
+      return next;
+  }
+}
+
+export async function api<T = unknown>(method: string, path: string, body?: unknown): Promise<T> {
+  const response = await fetch(`/v1${path}`, {
+    method,
+    headers: body === undefined ? undefined : { "content-type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const parsed = (await response.json()) as { ok: boolean; result?: T; error?: string };
+  if (!parsed.ok) throw Object.assign(new Error(parsed.error ?? `request failed (${response.status})`), { status: response.status });
+  return parsed.result as T;
+}
+
+export type Connection = "loading" | "signed-out" | "live" | "reconnecting";
+
+export function useGateway() {
+  const [state, dispatch] = useReducer(reduce, initial);
+  const [settings, setSettings] = useState<Settings | null>(null);
+  const [connection, setConnection] = useState<Connection>("loading");
+
+  useEffect(() => {
+    let source: EventSource | undefined;
+    let closed = false;
+    api<Settings>("GET", "/state")
+      .then((snapshot) => {
+        if (closed) return;
+        setSettings(snapshot);
+        dispatch({ type: "rules", rules: snapshot.rules });
+        // EventSource resends the last event id on reconnect, so nothing is missed or repeated.
+        source = new EventSource("/v1/events?after=0");
+        source.onopen = () => setConnection("live");
+        source.onerror = () => setConnection("reconnecting");
+        source.onmessage = (message) => {
+          const event = JSON.parse(message.data) as GatewayEvent;
+          dispatch({ type: "event", event });
+          if (event.type === "card.raised") notify(event);
+        };
+      })
+      .catch((error: { status?: number }) => setConnection(error.status === 401 ? "signed-out" : "reconnecting"));
+    return () => {
+      closed = true;
+      source?.close();
+    };
+  }, []);
+
+  return { state, settings, connection };
+}
+
+/** A desktop notification for a new card, when the tab is in the background and the user allowed it. */
+function notify(event: Extract<GatewayEvent, { type: "card.raised" }>): void {
+  const fresh = Date.now() - Date.parse(event.at) < 10_000;
+  if (!fresh || !document.hidden || typeof Notification === "undefined" || Notification.permission !== "granted") return;
+  new Notification(event.card.title, { body: event.card.body, tag: event.card.id });
+}

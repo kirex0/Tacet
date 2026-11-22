@@ -5,6 +5,7 @@
  *   npm start -- --conductor kiro --worker mock
  *   npm start -- "first message"                send a message on start
  */
+import { spawn } from "node:child_process";
 import { render } from "ink";
 import { createElement } from "react";
 import { AcpAdapter } from "./adapters/acp.js";
@@ -27,6 +28,17 @@ const conductorProfile = flag("conductor") ?? "kiro";
 const defaultWorkerProfile = flag("worker") ?? conductorProfile;
 const trustMode = (flag("trust") ?? "standard") as TrustMode;
 const projectRoot = flag("cwd") ?? process.cwd();
+const port = Number(flag("port") ?? process.env.TACET_PORT ?? 4747);
+
+function openUrl(url: string): void {
+  const [command, args] =
+    process.platform === "win32"
+      ? ["cmd", ["/c", "start", "", url]]
+      : process.platform === "darwin"
+        ? ["open", [url]]
+        : ["xdg-open", [url]];
+  spawn(command as string, args as string[], { stdio: "ignore", detached: true, windowsHide: true }).on("error", () => {}).unref();
+}
 
 if (!process.stdin.isTTY) {
   console.error("tacet: the terminal UI needs an interactive terminal. For scripted use, run: npm run chat -- \"message\"");
@@ -43,6 +55,7 @@ const gateway = new Gateway({
   trustMode,
   conductorProfile,
   defaultWorkerProfile: defaultWorkerProfile === "ask" ? undefined : defaultWorkerProfile,
+  port,
 });
 await gateway.listen();
 
@@ -51,6 +64,7 @@ const app = render(
     gateway,
     title: `Tacet · conductor ${conductorProfile} · workers ${defaultWorkerProfile} · ${projectRoot}`,
     initialMessages: argv,
+    openUrl,
   }),
   { exitOnCtrlC: false },
 );

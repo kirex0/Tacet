@@ -1,57 +1,96 @@
-import { createServer } from "node:http";
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 
 export type ToolHandler = (token: string, tool: string, args: Record<string, unknown>) => Promise<unknown>;
+/** Handles a request and returns true, or returns false to let it fall through to a 404. */
+export type RouteHandler = (req: IncomingMessage, res: ServerResponse, url: URL) => Promise<boolean>;
 
 export interface ToolServer {
   url: string;
+  port: number;
   close(): Promise<void>;
+}
+
+export interface ServerOptions {
+  /** Preferred port. If it is taken, a free one is used instead. Default: any free port. */
+  port?: number;
+  /** Everything other than the internal tool endpoint: the public API and the GUI. */
+  routes?: RouteHandler;
 }
 
 const MAX_BODY_BYTES = 1_000_000;
 
+export function sendJson(res: ServerResponse, status: number, body: unknown, headers: Record<string, string> = {}): void {
+  res.writeHead(status, { "content-type": "application/json", "cache-control": "no-store", ...headers });
+  res.end(JSON.stringify(body));
+}
+
+export async function readJson(req: IncomingMessage): Promise<Record<string, unknown>> {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of req) {
+    size += (chunk as Buffer).length;
+    if (size > MAX_BODY_BYTES) throw new Error("request too large");
+    chunks.push(chunk as Buffer);
+  }
+  if (size === 0) return {};
+  const parsed: unknown = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("the request body must be a JSON object");
+  return parsed as Record<string, unknown>;
+}
+
 /**
- * Loopback-only endpoint that the injected MCP servers call back into.
- * The bearer token identifies the caller; the request body never does.
+ * The gateway's one HTTP server, bound to loopback only.
+ * `/internal/tool` is what the injected MCP servers call back into: the bearer token
+ * identifies the caller; the request body never does. Other paths go to `routes`.
  */
-export async function startToolServer(handle: ToolHandler): Promise<ToolServer> {
+export async function startToolServer(handle: ToolHandler, options: ServerOptions = {}): Promise<ToolServer> {
   const server = createServer(async (req, res) => {
-    const reply = (status: number, body: unknown) => {
-      res.writeHead(status, { "content-type": "application/json" });
-      res.end(JSON.stringify(body));
-    };
     try {
-      // Browsers always send Origin on cross-site requests; nothing legitimate here does.
-      if (req.headers.origin) return reply(403, { ok: false, error: "browser requests are not accepted" });
-      if (req.method !== "POST" || req.url !== "/internal/tool") return reply(404, { ok: false, error: "not found" });
-      const token = /^Bearer (.+)$/.exec(req.headers.authorization ?? "")?.[1];
-      if (!token) return reply(401, { ok: false, error: "missing token" });
-
-      const chunks: Buffer[] = [];
-      let size = 0;
-      for await (const chunk of req) {
-        size += (chunk as Buffer).length;
-        if (size > MAX_BODY_BYTES) return reply(413, { ok: false, error: "request too large" });
-        chunks.push(chunk as Buffer);
+      const url = new URL(req.url ?? "/", "http://127.0.0.1");
+      if (url.pathname === "/internal/tool") {
+        // Browsers always send Origin on cross-site requests; nothing legitimate here does.
+        if (req.headers.origin) return sendJson(res, 403, { ok: false, error: "browser requests are not accepted" });
+        if (req.method !== "POST") return sendJson(res, 404, { ok: false, error: "not found" });
+        const token = /^Bearer (.+)$/.exec(req.headers.authorization ?? "")?.[1];
+        if (!token) return sendJson(res, 401, { ok: false, error: "missing token" });
+        try {
+          const body = await readJson(req);
+          if (typeof body.tool !== "string") return sendJson(res, 400, { ok: false, error: "tool must be a string" });
+          const args = body.args && typeof body.args === "object" ? (body.args as Record<string, unknown>) : {};
+          return sendJson(res, 200, { ok: true, result: await handle(token, body.tool, args) });
+        } catch (error) {
+          return sendJson(res, 200, { ok: false, error: error instanceof Error ? error.message : String(error) });
+        }
       }
-      const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as { tool?: unknown; args?: unknown };
-      if (typeof body.tool !== "string") return reply(400, { ok: false, error: "tool must be a string" });
-      const args = body.args && typeof body.args === "object" ? (body.args as Record<string, unknown>) : {};
-
-      reply(200, { ok: true, result: await handle(token, body.tool, args) });
+      if (options.routes && (await options.routes(req, res, url))) return;
+      sendJson(res, 404, { ok: false, error: "not found" });
     } catch (error) {
-      reply(200, { ok: false, error: error instanceof Error ? error.message : String(error) });
+      if (!res.headersSent) sendJson(res, 500, { ok: false, error: error instanceof Error ? error.message : String(error) });
+      else res.end();
     }
   });
 
-  await new Promise<void>((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(0, "127.0.0.1", resolve);
-  });
+  const listen = (port: number) =>
+    new Promise<void>((resolve, reject) => {
+      const onError = (error: Error) => reject(error);
+      server.once("error", onError);
+      server.listen(port, "127.0.0.1", () => {
+        server.off("error", onError);
+        resolve();
+      });
+    });
+  try {
+    await listen(options.port ?? 0);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EADDRINUSE" || !options.port) throw error;
+    await listen(0);
+  }
   const { port } = server.address() as AddressInfo;
 
   return {
     url: `http://127.0.0.1:${port}`,
+    port,
     close: () =>
       new Promise((resolve) => {
         server.closeAllConnections();
