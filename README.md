@@ -180,6 +180,12 @@ Checks are listed in `.tacet/config.json`. If you list none, Tacet uses the `typ
 
 Check runs are done one at a time across workers, since test suites often share ports and caches.
 
+### Overlapping work
+
+When several workers run in parallel, Tacet watches which files each one changes. If two workers change the same file before either is merged, the conductor is told at once, while it is still cheap to sort out: merge one and bring the other up to date, or tell one to leave the file to the other. Both workers show the shared files in their panel.
+
+Running workers are compared once a minute and at the end of every turn. Work that is already merged into the task's integration branch is not counted.
+
 ### Independent review
 
 Checks show that work runs. A review asks whether it is right. The conductor can have a second agent review a worker's finished changes before they are merged.

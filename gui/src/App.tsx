@@ -492,6 +492,19 @@ function Inspector({ worker, tools, onClose }: { worker: WorkerInfo; tools: Stat
           </section>
         )}
 
+        {worker.overlaps?.map((overlap) => (
+          <section key={overlap.with}>
+            <h3 className="label">Also changed by worker {overlap.with}</h3>
+            <ul className="card steps">
+              {overlap.files.map((file) => (
+                <li key={file} data-status="failed">
+                  <span className="mono">{file}</span>
+                </li>
+              ))}
+            </ul>
+          </section>
+        ))}
+
         {worker.reviewOf && (
           <section>
             <h3 className="label">Reviewer</h3>

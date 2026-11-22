@@ -100,6 +100,10 @@ export interface WorkerInfo {
   review?: Review;
   /** Set on a reviewer: the worker whose changes it is reviewing. */
   reviewOf?: string;
+  /** Files this worker has changed that another worker has changed too, before either was merged. */
+  overlaps?: Array<{ with: string; files: string[] }>;
+  /** Its changes are in the task's integration branch as of its last turn. */
+  merged?: boolean;
   /** Set while the gateway thinks this worker is no longer getting anywhere. */
   stuck?: Stuck;
   /** What the agent last reported about its own consumption, when it reports any. */
@@ -216,6 +220,7 @@ export type GatewayEventBody =
   | { type: "worker.checks"; workerId: string; verification: Verification }
   | { type: "worker.stuck"; workerId: string; stuck?: Stuck }
   | { type: "worker.review"; workerId: string; review?: Review }
+  | { type: "worker.overlap"; workerId: string; overlaps: Array<{ with: string; files: string[] }>; fresh: string[] }
   | { type: "worker.turn_started"; worker: WorkerInfo }
   | { type: "worker.turn_ended"; worker: WorkerInfo }
   | { type: "worker.ended"; worker: WorkerInfo }
