@@ -1,0 +1,216 @@
+# Tacet
+
+**One chat that runs your coding agents in parallel.**
+
+Tacet is a conductor layer over coding agents such as Kiro, Claude Code and Codex. You talk to one conductor. It hands work to worker agents, each in its own git worktree, and reports back. Your chat stays free while they work, and you are interrupted only when a decision is yours to make.
+
+The name is the musical marking for "stays silent".
+
+```
+┌─ Tacet · conductor kiro · workers kiro ─────────────────┐┌─ Workers ───────────────┐
+│ you: Start on PROJ-142 and look into BUG-77             ││ running  PROJ-142 kiro  │
+│ worker 4044be57 started on PROJ-142 (kiro)              ││ waiting  BUG-77   kiro  │
+│ worker 9c1d22aa started on BUG-77 (kiro)                ││                         │
+│ conductor: Started both. I'll report as they finish.    ││                         │
+└─────────────────────────────────────────────────────────┘└─────────────────────────┘
+╭─────────────────────────────────────────────────────────────────────────────────────╮
+│ Worker 9c1d22aa on BUG-77 asks (acceptance criteria)                                │
+│ Should an expired session redirect to login or show a banner?                       │
+│ 1. Redirect   2. Banner                       press a number or type /a <answer>    │
+╰─────────────────────────────────────────────────────────────────────────────────────╯
+ > _                                              conductor idle · 1 running · 1 card
+```
+
+## Status
+
+Early and moving fast. It works end to end with **Kiro CLI on Windows**, which is the only agent and platform it has been run on so far. Everything else below is marked as untested where that is the case. It is not published to npm yet.
+
+## What it does
+
+- **Parallel work from one chat.** Ask for several things; each becomes a worker in its own git worktree and branch.
+- **Standing rules.** Say "from now on, only use Angular Material for UI" once. After you confirm it, Tacet adds it to the brief of every matching worker. Rules can also route work to a particular agent or model.
+- **Questions reach you as cards.** A worker that needs a decision asks instead of guessing. Questions about acceptance criteria, scope, destructive actions and spending always come to you; others the conductor may answer.
+- **A trust policy answers permission prompts.** Routine tool approvals never reach you. A blocklist (force-push, `npm publish` and similar) is refused in every mode.
+- **Several agents on one task.** A shared contract goes into each worker's brief, and finished work merges into a per-task integration branch. Conflicts are reported, never forced.
+- **Survives restarts.** State is kept in a local SQLite file. Stop Tacet mid-task and it picks the work up again on the next start.
+- **Two front ends, one gateway.** A terminal UI and a web GUI show the same state and can be open together.
+- **Your existing workflows run unchanged.** A worker is a normal agent session in your repo, so it loads that agent's own subagents, skills and steering files.
+
+## Requirements
+
+- Node.js 22.13 or later
+- git
+- At least one supported coding agent, installed and logged in (see [Agents](#agents))
+
+## Getting started
+
+Tacet runs from a clone for now.
+
+```bash
+git clone https://github.com/kirex0/Tacet.git
+cd Tacet
+npm install
+npm run build:gui
+npm link
+```
+
+`npm link` puts the `tacet` command on your PATH. Then, in the project you want to work on:
+
+```bash
+tacet doctor     # checks each agent starts and can open a session; sends no prompts
+tacet init       # writes .tacet/config.json; asks which agent to use if several are ready
+tacet            # opens the terminal UI
+```
+
+In the terminal UI, type a message and press Enter. Type `/ui` to open the web GUI in your browser.
+
+The project should be a git repository with at least one commit. Without one, workers share your working folder instead of getting their own worktrees, and Tacet says so.
+
+## Commands
+
+| Command | What it does |
+| --- | --- |
+| `tacet` | Terminal UI. The web GUI is available through `/ui`. |
+| `tacet serve` | Gateway and web GUI with no terminal UI. Prints a one-time sign-in link. |
+| `tacet init` | Detects agents and writes `.tacet/config.json`. `--force` overwrites. |
+| `tacet doctor` | Checks every agent profile: installed, starts, opens a session. |
+| `tacet status` | Shows open workers and cards left by the last run, without starting anything. |
+
+Flags, which override the config file:
+
+| Flag | Meaning |
+| --- | --- |
+| `--conductor <profile>` | Agent the conductor runs on |
+| `--worker <profile\|ask>` | Default agent for workers; `ask` puts the choice on a card |
+| `--trust <ask\|standard\|trust>` | How permission prompts are answered |
+| `--cwd <dir>` | Project to work on (default: current folder) |
+| `--port <n>` | Port for the API and GUI (default 4747) |
+| `--memory` | Keep nothing on disk |
+
+In the terminal UI:
+
+| Input | Effect |
+| --- | --- |
+| a number, on an empty line | Picks that option on the card shown |
+| `/a <text>` | Answers the card in your own words |
+| `/ui` | Opens the web GUI, signed in |
+| Ctrl+C | Quits. Workers are suspended, not lost. |
+
+## How it works
+
+```
+   Terminal UI        Web GUI
+        \               /
+         \   HTTP API  /
+        ┌───────────────┐
+        │    Gateway    │   owns every session, the event log and all state
+        └───────────────┘
+         /      |       \        Agent Client Protocol over stdio
+   Conductor  Worker   Worker    each an ordinary agent process
+```
+
+- The **gateway** is the only thing that holds state. Front ends send commands and render its event stream.
+- The **conductor** is an ordinary agent session given a set of tools (start a worker, read one, message one, propose a rule, keep notes) through an MCP server the gateway injects.
+- Each **worker** is another agent session with two tools: `report` and `ask`.
+- Agents are driven through the [Agent Client Protocol](https://agentclientprotocol.com), so any ACP agent can be a conductor or a worker.
+
+Rules are applied by the gateway, not left to the conductor's memory: when a worker starts, matching rules are written into its brief.
+
+## Agents
+
+Profiles are built in for these agents. Add your own in the config file.
+
+| Profile | Started with | State |
+| --- | --- | --- |
+| `kiro` | `kiro-cli acp` | Works. Used for all end-to-end testing. |
+| `claude-code` | bundled `claude-agent-acp` adapter | Handshake works; not run with a logged-in account. |
+| `codex` | `codex-acp` (`npm i -g @agentclientprotocol/codex-acp`) | Untested |
+| `opencode` | `opencode acp` | Untested |
+| `goose` | `goose acp` | Untested |
+| `gemini` | `gemini --acp` | Untested |
+
+`tacet doctor` tells you which of these are ready on your machine and what the others need.
+
+## Configuration
+
+`tacet init` writes `.tacet/config.json`. Every field is optional.
+
+```json
+{
+  "conductor": "kiro",
+  "worker": "kiro",
+  "trust": "standard",
+  "maxWorkers": 8,
+  "budget": { "maxTurnsPerDay": 200, "maxTurnsPerTask": 30 },
+  "profiles": [
+    { "name": "my-agent", "agent": "my-agent", "command": "my-agent", "args": ["acp"], "tags": ["backend"] }
+  ]
+}
+```
+
+| Path | Contents | Commit it? |
+| --- | --- | --- |
+| `.tacet/config.json` | Settings and custom agent profiles | Yes, to share with a team |
+| `.tacet/rules.json` | Standing rules | Yes |
+| `.tacet/local/` | SQLite database and worker worktrees | No. `tacet init` adds it to `.gitignore`. |
+
+### Trust modes
+
+| Mode | Reads | Other tool calls |
+| --- | --- | --- |
+| `ask` | Allowed | A card for each |
+| `standard` (default) | Allowed | Allowed once, never as a standing grant |
+| `trust` | Allowed | Allowed, including standing grants |
+
+### Rule scopes
+
+`all`, `tag:<name>`, `agent:<name>` or `phase:<name>`. The conductor tags each worker when it starts one. Manage rules by asking the conductor, or on the Rules screen of the web GUI.
+
+## Limitations
+
+- **Worktrees are not a sandbox.** They stop workers overwriting each other. They do not stop an agent running any command it is allowed to.
+- **Budgets count turns, not money.** Cost is shown per worker only when the agent reports it.
+- **The event log is never trimmed.**
+- **Local and single-user only.** The auth, storage and runner layers are pluggable interfaces, but only the local implementations exist.
+- **macOS and Linux are untested.**
+- The web GUI's settings screen is read-only, and it shows the conductor's Markdown as plain text.
+
+## Development
+
+```bash
+npm test             # all tests; no real agent needed
+npm run typecheck    # gateway and GUI
+npm run build:gui    # build the web GUI into dist/gui
+npm run dev:gui      # GUI dev server, proxying to a gateway on port 4747
+npm run chat -- "message" "next message"    # scripted conductor chat, no UI
+npm run spike        # two mock workers through the gateway
+```
+
+The source runs through `tsx`; there is no compile step yet. A scripted mock agent in `test/fixtures` lets the whole gateway run without credentials: `tacet --conductor kiro --worker mock`.
+
+```
+src/
+  gateway.ts        sessions, workers, conductor, cards, rules, recovery
+  adapters/         AgentAdapter interface and the ACP implementation
+  providers/        auth, storage (memory, SQLite) and runner interfaces
+  server/           HTTP server, public API, sign-in
+  mcp/              the MCP server injected into every agent session
+  conductor/        briefs for the conductor and workers
+  policy/           trust modes and the blocklist
+  git/              worktrees and integration-branch merges
+  commands/         init and doctor
+  tui/              terminal UI (Ink)
+gui/                web GUI (React, Vite)
+test/               tests by milestone
+```
+
+## Security notes
+
+- The gateway listens on loopback only.
+- The API needs a session cookie from a one-time sign-in link, or a bearer token. Requests from other origins, or with a non-loopback `Host` header, are refused.
+- Each agent session gets its own token for calling back into the gateway. A worker's token cannot use conductor tools.
+- A new rule always needs your confirmation, so text in a ticket or a worker's report cannot install a standing instruction.
+
+## Licence
+
+[MIT](LICENSE)
