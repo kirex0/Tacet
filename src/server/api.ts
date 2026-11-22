@@ -4,7 +4,11 @@ import { extname, join, normalize, sep } from "node:path";
 import type { Gateway } from "../gateway.js";
 import { readJson, sendJson, type RouteHandler } from "./http.js";
 
-const COOKIE = "tacet_session";
+/**
+ * Browsers scope cookies by host, not port, so two gateways on one machine would overwrite
+ * each other's session cookie. Naming the cookie after the port keeps them apart.
+ */
+const cookieName = (req: IncomingMessage) => `tacet_session_${/:(\d+)$/.exec(req.headers.host ?? "")?.[1] ?? "0"}`;
 const MIME: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
   ".js": "text/javascript; charset=utf-8",
@@ -33,7 +37,7 @@ function tokenFrom(req: IncomingMessage): string | undefined {
   if (bearer) return bearer;
   for (const part of (req.headers.cookie ?? "").split(";")) {
     const [name, ...rest] = part.trim().split("=");
-    if (name === COOKIE) return decodeURIComponent(rest.join("="));
+    if (name === cookieName(req)) return decodeURIComponent(rest.join("="));
   }
   return undefined;
 }
@@ -72,7 +76,7 @@ export function createApi(gateway: Gateway, staticDir: string): RouteHandler {
       }
       res.writeHead(302, {
         location: "/",
-        "set-cookie": `${COOKIE}=${encodeURIComponent(token)}; HttpOnly; SameSite=Strict; Path=/`,
+        "set-cookie": `${cookieName(req)}=${encodeURIComponent(token)}; HttpOnly; SameSite=Strict; Path=/`,
         "cache-control": "no-store",
       });
       res.end();
