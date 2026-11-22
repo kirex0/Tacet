@@ -35,7 +35,7 @@
     "spike": "tsx scripts/spike.ts",
     "typecheck": "tsc --noEmit && tsc --noEmit -p gui",
     "chat": "tsx scripts/chat.ts",
-    "test": "node --import tsx --test test/m1.test.ts test/m2.test.ts test/m3.test.ts test/m4.test.ts test/blocks.test.ts test/clear.test.ts test/workflow.test.ts test/stop.test.ts test/verify.test.ts test/watch.test.ts test/review.test.ts test/overlap.test.ts test/pr.test.ts test/background.test.ts test/lessons.test.ts",
+    "test": "node --import tsx --test test/m1.test.ts test/m2.test.ts test/m3.test.ts test/m4.test.ts test/blocks.test.ts test/clear.test.ts test/workflow.test.ts test/stop.test.ts test/verify.test.ts test/watch.test.ts test/review.test.ts test/overlap.test.ts test/pr.test.ts test/background.test.ts test/lessons.test.ts test/schedules.test.ts",
     "start": "tsx src/cli.ts",
     "serve": "tsx src/cli.ts serve",
     "build:gui": "vite build --config gui/vite.config.ts",

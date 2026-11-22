@@ -167,6 +167,15 @@ export interface CardOption {
   label: string;
 }
 
+/** A prompt the conductor is sent on a timer. */
+export interface ScheduleInfo {
+  name: string;
+  prompt: string;
+  /** In words: "every 2 hours", "at 09:00 on mon, tue". */
+  when: string;
+  lastRun?: string;
+}
+
 /** A pull request Tacet opened for a task and is watching. */
 export interface PullRequest {
   task: string;
@@ -200,7 +209,7 @@ export interface Stuck {
 /** A question or approval put to the human. Cards never block the chat. */
 export interface Card {
   id: string;
-  kind: "question" | "rule" | "permission" | "agent_choice" | "conductor" | "budget" | "workflow" | "stuck" | "pull_request";
+  kind: "question" | "rule" | "permission" | "agent_choice" | "conductor" | "budget" | "workflow" | "stuck" | "pull_request" | "schedule";
   title: string;
   body: string;
   options: CardOption[];
@@ -235,6 +244,8 @@ export type GatewayEventBody =
   | { type: "worker.stuck"; workerId: string; stuck?: Stuck }
   | { type: "worker.review"; workerId: string; review?: Review }
   | { type: "pr.changed"; pr: PullRequest; note: string }
+  | { type: "schedule.changed"; schedules: ScheduleInfo[] }
+  | { type: "schedule.ran"; name: string }
   | { type: "worker.overlap"; workerId: string; overlaps: Array<{ with: string; files: string[] }>; fresh: string[] }
   | { type: "worker.turn_started"; worker: WorkerInfo }
   | { type: "worker.turn_ended"; worker: WorkerInfo }

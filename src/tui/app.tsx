@@ -97,6 +97,9 @@ export function App({ gateway, title, initialMessages = [], openUrl }: AppProps)
             add({ who: "info", text: `worker ${event.worker.id} failed: ${event.worker.error}` });
           }
           break;
+        case "schedule.ran":
+          add({ who: "info", text: `schedule "${event.name}" is due; the conductor has been sent it` });
+          break;
         case "pr.changed":
           add({ who: "info", text: `pull request #${event.pr.number} for ${event.pr.task}: ${event.note} (${event.pr.url})` });
           break;

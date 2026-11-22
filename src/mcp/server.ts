@@ -181,6 +181,27 @@ if (role === "conductor") {
     (args) => call("checks_run", args),
   );
   server.registerTool(
+    "schedule_set",
+    {
+      description:
+        "Have Tacet send you a prompt on a timer, for work the human wants done regularly. The human confirms it on a card. A schedule with the same name is replaced.",
+      inputSchema: {
+        name: z.string().describe("A short name, such as \"morning PR check\""),
+        prompt: z.string().describe("What you should do each time. It must stand alone: you will not remember this conversation."),
+        every: z.string().optional().describe('An interval: "30m", "2h", "1d". At least 5 minutes. Give this or "at".'),
+        at: z.string().optional().describe('A time of day in local time, "HH:MM". Give this or "every".'),
+        days: z.array(z.string()).optional().describe('With "at": the days it runs, from mon, tue, wed, thu, fri, sat, sun. Left out: every day.'),
+      },
+    },
+    (args) => call("schedule_set", args),
+  );
+  server.registerTool("schedule_list", { description: "List the schedules, with when each last ran.", inputSchema: {} }, (args) => call("schedule_list", args));
+  server.registerTool(
+    "schedule_remove",
+    { description: "Remove a schedule by name. Takes effect at once.", inputSchema: { name: z.string() } },
+    (args) => call("schedule_remove", args),
+  );
+  server.registerTool(
     "pr_open",
     {
       description:

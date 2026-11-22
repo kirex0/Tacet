@@ -13,6 +13,7 @@ export interface Settings {
   checks: Array<{ name: string; command: string }>;
   watch: { repeatLimit: number; silentMinutes: number; maxTurnMinutes: number };
   review: "optional" | "required" | "off";
+  schedules: Array<{ name: string; prompt: string; when: string; lastRun?: string }>;
   turnsToday: number;
   profiles: Array<{ name: string; agent: string; tags: string[]; available: boolean }>;
   rules: Rule[];
@@ -83,6 +84,10 @@ export function reduce(state: State, action: Action): State {
     case "worker.turn_started":
     case "worker.turn_ended":
       return { ...next, workers: put(event.worker) };
+    case "schedule.ran":
+      return { ...next, lines: info(`Schedule "${event.name}" is due; the conductor has been sent it`) };
+    case "schedule.changed":
+      return { ...next, lines: info(event.schedules.length ? `Schedules: ${event.schedules.map((s) => `${s.name} (${s.when})`).join(", ")}` : "No schedules are set") };
     case "pr.changed":
       return { ...next, lines: info(`Pull request #${event.pr.number} for ${event.pr.task}: ${event.note}`) };
     case "worker.overlap": {

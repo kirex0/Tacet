@@ -20,6 +20,7 @@ import type {
   Rule,
   PullRequest,
   Review,
+  ScheduleInfo,
   Stuck,
   Verification,
   WorkerInfo,
@@ -35,6 +36,7 @@ import type { AuthProvider, Principal } from "./providers/auth.js";
 import type { RunnerProvider } from "./providers/runner.js";
 import type { StorageProvider } from "./providers/storage.js";
 import { parseScope, RuleStore } from "./rules/store.js";
+import { describeSchedule, isDue, parseSchedule, ScheduleStore, type Schedule } from "./schedules.js";
 import { createApi } from "./server/api.js";
 import { startToolServer, type ToolServer } from "./server/http.js";
 import { describeTickets, detectTickets } from "./tickets.js";
@@ -108,6 +110,9 @@ export interface GatewayOptions {
   stopSummaryTimeoutMs?: number;
   blocklist?: RegExp[];
   rulesFile?: string;
+  schedulesFile?: string;
+  /** How often schedules are checked. Default 30 seconds. */
+  scheduleTickMs?: number;
   /** Preferred port for the API and GUI. Default: any free port. */
   port?: number;
   budget?: Budget;
@@ -152,6 +157,7 @@ type CardAction =
   | { type: "budget"; limit: "task" | "day"; taskId?: string; extra: number }
   /** A workflow worker ended its turn without reporting: the human's reply is its next turn. */
   | { type: "workflow_input"; workerId: string }
+  | { type: "schedule_add"; schedule: Omit<Schedule, "createdAt"> }
   /** The conductor wants to publish a task's branch as a pull request. */
   | { type: "pr_open"; task: string; title: string; body: string; base?: string }
   /** A worker looks stuck: keep waiting, interrupt it, or stop it. */
@@ -287,6 +293,9 @@ export class Gateway {
   private checkChain: Promise<unknown> = Promise.resolve();
   private watchTimer?: NodeJS.Timeout;
   private prTimer?: NodeJS.Timeout;
+  private scheduleTimer?: NodeJS.Timeout;
+  private readonly schedules: ScheduleStore;
+  private readonly scheduleRuns = new Map<string, string>();
   private readonly prs = new Map<string, WatchedPr>();
   private prPolling = false;
   /** Files each pair of workers is already known to share, so the conductor is told once per file. */
@@ -330,6 +339,7 @@ export class Gateway {
     this.trustMode = options.trustMode ?? "standard";
     this.alwaysHuman = new Set(options.alwaysHuman ?? DEFAULT_ALWAYS_HUMAN);
     this.rules = new RuleStore(options.rulesFile ?? join(options.projectRoot, ".tacet", "rules.json"));
+    this.schedules = new ScheduleStore(options.schedulesFile ?? join(options.projectRoot, ".tacet", "schedules.json"));
     if (options.conductorProfile) {
       this.profile(options.conductorProfile);
       this.conductor.state = "idle";
@@ -352,6 +362,10 @@ export class Gateway {
     await this.recover();
     for (const pr of await this.options.storage.list<WatchedPr>("prs")) this.prs.set(pr.task, pr);
     this.watchPrs();
+    await this.schedules.load();
+    for (const [name, at] of Object.entries((await this.options.storage.get<Record<string, string>>("state", "scheduleRuns")) ?? {})) this.scheduleRuns.set(name, at);
+    this.scheduleTimer ??= setInterval(() => this.runSchedules(), this.options.scheduleTickMs ?? 30_000);
+    this.scheduleTimer.unref();
     this.watchTimer ??= setInterval(() => this.watchWorkers(), this.options.watch?.intervalMs ?? 15_000);
     this.watchTimer.unref();
   }
@@ -408,6 +422,7 @@ export class Gateway {
       checks: (this.options.checks ?? []).map((c) => ({ name: c.name, command: c.command })),
       review: this.options.review?.mode ?? "optional",
       pullRequests: this.listPullRequests(),
+      schedules: this.listSchedules(),
       watch: {
         repeatLimit: this.options.watch?.repeatLimit ?? 6,
         silentMinutes: this.options.watch?.silentMinutes ?? 15,
@@ -733,6 +748,13 @@ export class Gateway {
         this.enqueue(worker, reply);
         return;
       }
+      case "schedule_add":
+        if (answer?.optionId !== "accept") return;
+        await this.schedules.set(action.schedule);
+        this.scheduleRuns.delete(action.schedule.name);
+        this.emit({ type: "schedule.changed", schedules: this.listSchedules() });
+        this.toConductor({ from: "system", text: `The human accepted the schedule "${action.schedule.name}" (${describeSchedule(action.schedule)}).` });
+        return;
       case "pr_open":
         if (answer?.optionId === "open" || answer?.optionId === "draft") {
           await this.openPr(action, answer.optionId === "draft");
@@ -1106,6 +1128,8 @@ export class Gateway {
     this.watchTimer = undefined;
     clearInterval(this.prTimer);
     this.prTimer = undefined;
+    clearInterval(this.scheduleTimer);
+    this.scheduleTimer = undefined;
     for (const timer of this.questionTimers.values()) clearTimeout(timer);
     await Promise.all(
       [...this.live.values()].map(async (worker) => {
@@ -1560,6 +1584,35 @@ export class Gateway {
         const task = optionalString(args.task);
         if (task) return this.ledger.get(task) ?? { task, note: "nothing recorded for this task yet" };
         return { tasks: [...this.ledger.values()] };
+      }
+      case "schedule_set": {
+        const schedule = parseSchedule({
+          name: asString(args.name, "name"),
+          prompt: asString(args.prompt, "prompt"),
+          every: optionalString(args.every),
+          at: optionalString(args.at),
+          days: stringList(args.days),
+        });
+        const replaces = this.schedules.list().some((s) => s.name.toLowerCase() === schedule.name.toLowerCase());
+        // Work that starts by itself, again and again, is the human's to approve.
+        const card = this.raiseCard(
+          {
+            kind: "schedule",
+            title: replaces ? `Change the schedule "${schedule.name}"?` : "Run this on a schedule?",
+            body: `**${schedule.name}** · ${describeSchedule(schedule)}\n\nEach time, the conductor is sent:\n\n${schedule.prompt.slice(0, 1500)}\n\nIt runs only while Tacet is running. Use \`tacet start\` to keep it running in the background.`,
+            options: [{ id: "accept", label: replaces ? "Change it" : "Schedule it" }, { id: "reject", label: "Don't" }],
+            allowText: false,
+          },
+          { type: "schedule_add", schedule },
+        );
+        return { pending_card: card.id, message: "The human has been asked to confirm this schedule. It does not run until they accept." };
+      }
+      case "schedule_list":
+        return { schedules: this.listSchedules().map((s) => ({ name: s.name, when: s.when, prompt: s.prompt, last_run: s.lastRun ?? null })) };
+      case "schedule_remove": {
+        const name = asString(args.name, "name");
+        if (!(await this.removeSchedule(name))) throw new Error(`no schedule named "${name}"`);
+        return { removed: true };
       }
       case "pr_open": {
         const task = asString(args.task, "task");
@@ -2109,6 +2162,34 @@ export class Gateway {
       return;
     }
     this.deliverReport(worker, report);
+  }
+
+  // ---- schedules ----------------------------------------------------------
+
+  listSchedules(): ScheduleInfo[] {
+    return this.schedules.list().map((s) => ({ name: s.name, prompt: s.prompt, when: describeSchedule(s), lastRun: this.scheduleRuns.get(s.name) }));
+  }
+
+  async removeSchedule(name: string): Promise<boolean> {
+    const removed = await this.schedules.remove(name);
+    if (removed) this.emit({ type: "schedule.changed", schedules: this.listSchedules() });
+    return removed;
+  }
+
+  /** Sends the conductor every schedule that has come due. `at` is only ever passed by tests. */
+  runSchedules(at: Date = new Date()): void {
+    if (this.closing || !this.options.conductorProfile) return;
+    for (const schedule of this.schedules.list()) {
+      if (!isDue(schedule, this.scheduleRuns.get(schedule.name), at)) continue;
+      // Recorded before it is sent, so a slow conductor is not sent the same thing on the next pass.
+      this.scheduleRuns.set(schedule.name, at.toISOString());
+      void this.options.storage.put("state", "scheduleRuns", Object.fromEntries(this.scheduleRuns));
+      this.emit({ type: "schedule.ran", name: schedule.name });
+      this.toConductor({
+        from: "system",
+        text: `The schedule "${schedule.name}" (${describeSchedule(schedule)}) is due. The human set this up in advance and is probably not watching. Do it as you would if they had just asked:\n${schedule.prompt}`,
+      });
+    }
   }
 
   // ---- lessons ------------------------------------------------------------
