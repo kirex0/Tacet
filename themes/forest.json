@@ -1,0 +1,329 @@
+{
+  "tacetTheme": 1,
+  "name": "Forest",
+  "description": "Dark greens. Workers are birds, and an owl waits for you.",
+  "author": "Tacet",
+  "colors": {
+    "dark": {
+      "bg": "#0c130d",
+      "surface": "#141f15",
+      "raised": "#1c2a1d",
+      "border": "#2a3d2b",
+      "borderStrong": "#3f5a40",
+      "text": "#e8f0e2",
+      "textMuted": "#a5b89f",
+      "textFaint": "#71856c",
+      "accent": "#7fc45a",
+      "success": "#58d68d",
+      "warning": "#e8b84a",
+      "danger": "#ef7f6b",
+      "accent2": "#e6a0ff"
+    },
+    "light": {
+      "bg": "#f6f8f0",
+      "surface": "#e9eedf",
+      "raised": "#ffffff",
+      "border": "#d0d9c2",
+      "borderStrong": "#aebb9c",
+      "text": "#1b2618",
+      "textMuted": "#4f6049",
+      "textFaint": "#7b8a74",
+      "accent": "#3f8a24",
+      "success": "#1f8a50",
+      "warning": "#a2690a",
+      "danger": "#c4452f",
+      "accent2": "#9340c4"
+    }
+  },
+  "ansi16": {
+    "accent": "green",
+    "border": "green",
+    "borderStrong": "brightGreen",
+    "textFaint": "brightBlack"
+  },
+  "borders": "single",
+  "glyphs": {
+    "prompt": "> ",
+    "bullet": "*",
+    "separator": "·"
+  },
+  "glyphsAscii": {
+    "separator": "-"
+  },
+  "motion": {
+    "thinking": {
+      "frames": [
+        "*  ",
+        " . ",
+        "  *",
+        ".  ",
+        " * ",
+        "  ."
+      ],
+      "interval": 300
+    },
+    "worker": {
+      "starting": {
+        "frames": [
+          "  .  ",
+          "  o  ",
+          " (o) "
+        ],
+        "interval": 300
+      },
+      "running": {
+        "frames": [
+          " \\v/ ",
+          " -v- ",
+          " /v\\ ",
+          " -v- "
+        ],
+        "interval": 200
+      },
+      "waiting": {
+        "frames": [
+          "(o,o)",
+          "(-,-)"
+        ],
+        "interval": 1000
+      },
+      "stopping": {
+        "frames": [
+          " -v- ",
+          " ._. "
+        ],
+        "interval": 400
+      },
+      "idle": {
+        "frames": [
+          " ._. "
+        ]
+      },
+      "done": {
+        "frames": [
+          "  ✓  "
+        ],
+        "asciiFrames": [
+          "  v  "
+        ]
+      },
+      "failed": {
+        "frames": [
+          "  x  "
+        ]
+      },
+      "stopped": {
+        "frames": [
+          "  -  "
+        ]
+      }
+    },
+    "finish": {
+      "done": {
+        "frames": [
+          " \\v/ ",
+          "\\ v /",
+          "  ^  ",
+          "  '  ",
+          "  ✓  "
+        ],
+        "asciiFrames": [
+          " \\v/ ",
+          "\\ v /",
+          "  ^  ",
+          "  '  ",
+          "  v  "
+        ],
+        "interval": 160
+      },
+      "failed": {
+        "frames": [
+          "  &  ",
+          "  ,  ",
+          "  .  ",
+          "  x  "
+        ],
+        "interval": 220
+      }
+    }
+  },
+  "scene": {
+    "palette": {
+      "g": "success",
+      "a": "accent",
+      "t": {
+        "dark": "#3f5a40",
+        "light": "#aebb9c"
+      },
+      "y": "warning",
+      "b": {
+        "dark": "#8a6a4a",
+        "light": "#7a5a3a"
+      }
+    },
+    "layers": [
+      {
+        "art": [
+          ".,;.',.,;'.,"
+        ],
+        "color": "t",
+        "place": "bottom",
+        "repeat": "tile"
+      },
+      {
+        "art": [
+          "   ^   ",
+          "  /|\\  ",
+          " //|\\\\ ",
+          "///|\\\\\\",
+          "   |   "
+        ],
+        "mask": [
+          "   g   ",
+          "  ggg  ",
+          " ggggg ",
+          "ggggggg",
+          "   b   "
+        ],
+        "color": "g",
+        "place": "bottom",
+        "repeat": "scatter",
+        "gap": [
+          9,
+          24
+        ],
+        "minHeight": 6
+      },
+      {
+        "art": [
+          " /\\ ",
+          "/__\\",
+          " || "
+        ],
+        "mask": [
+          " aa ",
+          "aaaa",
+          " bb "
+        ],
+        "color": "a",
+        "place": "bottom",
+        "repeat": "scatter",
+        "gap": [
+          14,
+          33
+        ]
+      }
+    ],
+    "effects": [
+      {
+        "type": "fall",
+        "glyphs": ",'",
+        "density": 0.04,
+        "speed": 1.5,
+        "slant": 1,
+        "color": "y"
+      },
+      {
+        "type": "twinkle",
+        "glyphs": ".*. ",
+        "density": 0.03,
+        "drift": true,
+        "color": "y",
+        "area": [
+          0,
+          0.7
+        ]
+      }
+    ],
+    "actors": {
+      "path": "swim",
+      "label": true,
+      "sprites": [
+        {
+          "frames": [
+            [
+              "\\v/"
+            ],
+            [
+              "-v-"
+            ],
+            [
+              "/v\\"
+            ],
+            [
+              "-v-"
+            ]
+          ],
+          "interval": 180,
+          "color": "y"
+        },
+        {
+          "frames": [
+            [
+              "\\o/"
+            ],
+            [
+              "-o-"
+            ],
+            [
+              "/o\\"
+            ],
+            [
+              "-o-"
+            ]
+          ],
+          "interval": 200,
+          "color": "a"
+        },
+        {
+          "frames": [
+            [
+              "~v~"
+            ],
+            [
+              "^v^"
+            ]
+          ],
+          "interval": 260,
+          "color": "text"
+        }
+      ],
+      "leave": {
+        "done": "fly",
+        "failed": "fall"
+      }
+    },
+    "visitors": [
+      {
+        "sprite": {
+          "art": [
+            "(\\_/)",
+            "(o.o)"
+          ],
+          "color": "text"
+        },
+        "path": "cross",
+        "every": [
+          100,
+          260
+        ]
+      }
+    ],
+    "celebrate": {
+      "sprite": {
+        "frames": [
+          [
+            "\\v/"
+          ],
+          [
+            "/v\\"
+          ]
+        ],
+        "interval": 150,
+        "color": "y"
+      },
+      "path": "cross",
+      "count": 9
+    }
+  }
+}

@@ -1,0 +1,312 @@
+{
+  "tacetTheme": 1,
+  "name": "Campfire",
+  "description": "Warm browns and an orange accent. Workers are lanterns drifting above the fire.",
+  "author": "Tacet",
+  "colors": {
+    "dark": {
+      "bg": "#140c08",
+      "surface": "#20140d",
+      "raised": "#2c1c12",
+      "border": "#40291a",
+      "borderStrong": "#5e3e28",
+      "text": "#f6eadc",
+      "textMuted": "#c4ab93",
+      "textFaint": "#8d7662",
+      "accent": "#ff8a3d",
+      "success": "#9bd36b",
+      "warning": "#ffcf5c",
+      "danger": "#ff6b5e",
+      "accent2": "#ffb0d0"
+    },
+    "light": {
+      "bg": "#fbf5ee",
+      "surface": "#f1e7da",
+      "raised": "#ffffff",
+      "border": "#dfcfbb",
+      "borderStrong": "#c2ab90",
+      "text": "#2a1a0e",
+      "textMuted": "#65503d",
+      "textFaint": "#8f7a66",
+      "accent": "#c9590f",
+      "success": "#3d8a25",
+      "warning": "#a16400",
+      "danger": "#c63a2c",
+      "accent2": "#b8437f"
+    }
+  },
+  "ansi16": {
+    "accent": "yellow",
+    "border": "brightBlack",
+    "borderStrong": "yellow",
+    "textFaint": "brightBlack",
+    "warning": "brightYellow"
+  },
+  "borders": "single",
+  "glyphs": {
+    "prompt": "> ",
+    "bullet": "*",
+    "separator": "·"
+  },
+  "glyphsAscii": {
+    "separator": "-"
+  },
+  "motion": {
+    "thinking": {
+      "frames": [
+        ".  ",
+        " . ",
+        "  '",
+        "  *",
+        " ' ",
+        ".  "
+      ],
+      "interval": 200
+    },
+    "worker": {
+      "starting": {
+        "frames": [
+          "  .  ",
+          "  ,  ",
+          "  )  "
+        ],
+        "interval": 300
+      },
+      "running": {
+        "frames": [
+          "  )  ",
+          " ( ) ",
+          "  (  ",
+          " ) ( "
+        ],
+        "interval": 150
+      },
+      "waiting": {
+        "frames": [
+          "  o  ",
+          "  O  "
+        ],
+        "interval": 900
+      },
+      "stopping": {
+        "frames": [
+          "  )  ",
+          "  ,  ",
+          "  .  "
+        ],
+        "interval": 300
+      },
+      "idle": {
+        "frames": [
+          "  .  "
+        ]
+      },
+      "done": {
+        "frames": [
+          "  ✓  "
+        ],
+        "asciiFrames": [
+          "  v  "
+        ]
+      },
+      "failed": {
+        "frames": [
+          "  x  "
+        ]
+      },
+      "stopped": {
+        "frames": [
+          "  _  "
+        ]
+      }
+    },
+    "finish": {
+      "done": {
+        "frames": [
+          "  *  ",
+          " * * ",
+          "*   *",
+          "     ",
+          "  ✓  "
+        ],
+        "asciiFrames": [
+          "  *  ",
+          " * * ",
+          "*   *",
+          "     ",
+          "  v  "
+        ],
+        "interval": 150
+      },
+      "failed": {
+        "frames": [
+          "  )  ",
+          "  ~  ",
+          "  .  ",
+          "  x  "
+        ],
+        "interval": 220
+      }
+    }
+  },
+  "scene": {
+    "palette": {
+      "r": "danger",
+      "y": "warning",
+      "b": {
+        "dark": "#8a6a4a",
+        "light": "#7a5a3a"
+      },
+      "g": "success",
+      "a": "accent",
+      "s": "textFaint",
+      "p": "accent2"
+    },
+    "layers": [
+      {
+        "art": [
+          "   ^   ",
+          "  /|\\  ",
+          " //|\\\\ ",
+          "///|\\\\\\",
+          "   |   "
+        ],
+        "mask": [
+          "   g   ",
+          "  ggg  ",
+          " ggggg ",
+          "ggggggg",
+          "   b   "
+        ],
+        "color": "g",
+        "place": "bottom",
+        "repeat": "scatter",
+        "gap": [
+          16,
+          34
+        ],
+        "minHeight": 6
+      },
+      {
+        "frames": [
+          [
+            "   (   ",
+            "  ) )  ",
+            " ( ( ) ",
+            "===#==="
+          ],
+          [
+            "    )  ",
+            "  ( (  ",
+            " ) ) ( ",
+            "===#==="
+          ],
+          [
+            "   )   ",
+            "  ( )  ",
+            " ( ) ) ",
+            "===#==="
+          ]
+        ],
+        "interval": 180,
+        "mask": [
+          "   r   ",
+          "  r r  ",
+          " y y y ",
+          "bbbbbbb"
+        ],
+        "color": "a",
+        "place": "bottom",
+        "repeat": "once",
+        "align": "center"
+      }
+    ],
+    "effects": [
+      {
+        "type": "rise",
+        "glyphs": "*'.",
+        "density": 0.5,
+        "speed": 3,
+        "color": "y",
+        "span": [
+          0.46,
+          0.54
+        ]
+      },
+      {
+        "type": "twinkle",
+        "glyphs": ".+. ",
+        "density": 0.04,
+        "color": "s",
+        "area": [
+          0,
+          0.4
+        ]
+      }
+    ],
+    "actors": {
+      "path": "float",
+      "label": true,
+      "sprites": [
+        {
+          "art": [
+            "(o)"
+          ],
+          "color": "a"
+        },
+        {
+          "art": [
+            "[*]"
+          ],
+          "color": "y"
+        },
+        {
+          "art": [
+            "{o}"
+          ],
+          "color": "p"
+        },
+        {
+          "art": [
+            "<*>"
+          ],
+          "color": "g"
+        }
+      ],
+      "leave": {
+        "done": "fly",
+        "failed": "fall"
+      }
+    },
+    "visitors": [
+      {
+        "sprite": {
+          "art": [
+            "---*"
+          ],
+          "left": {
+            "art": [
+              "*---"
+            ]
+          },
+          "color": "s"
+        },
+        "path": "cross",
+        "every": [
+          90,
+          240
+        ]
+      }
+    ],
+    "celebrate": {
+      "sprite": {
+        "art": [
+          "*"
+        ],
+        "color": "y"
+      },
+      "path": "rise",
+      "count": 12
+    }
+  }
+}
