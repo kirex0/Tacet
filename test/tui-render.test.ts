@@ -91,7 +91,8 @@ async function mount(replay: GatewayEvent[]) {
   const stdin = new FakeStdin();
   const app = render(
     createElement(App, { gateway: stub.gateway, title: "test", caps: { depth: "truecolor", ascii: false }, background: "dark", signals: { reduced: false, ssh: false } }),
-    { stdout: out as never, stdin: stdin as never, patchConsole: false, exitOnCtrlC: false, incrementalRendering: true, maxFps: 15 },
+    // Said outright: under CI Ink assumes nobody is watching and writes only the last frame, and these tests count frames.
+    { stdout: out as never, stdin: stdin as never, patchConsole: false, exitOnCtrlC: false, incrementalRendering: true, maxFps: 15, interactive: true },
   );
   // Let the first frames and the replay settle before anything is counted.
   await sleep(400);
