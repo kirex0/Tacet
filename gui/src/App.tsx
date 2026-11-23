@@ -11,7 +11,8 @@ const REVIEW_LABEL = { running: "in progress", approved: "approved", changes_req
 import { finishedSince, readSeen, Schedules, writeSeen } from "./schedules.tsx";
 import { api, useGateway, type Line, type Settings, type State, type ThemeEntry } from "./store.ts";
 import { AppearanceSection, brokenNote, NO_PREVIEW, useAppearance, type Preview } from "./appearance.tsx";
-import { Mascot, MotionContext, SceneBand, ThinkingGlyph, WorkerGlyph } from "./scene.tsx";
+import { Mascot } from "./mascot.tsx";
+import { MotionContext, SceneBand, ThinkingGlyph, WorkerGlyph } from "./scene.tsx";
 import type { AppearanceState, Appearance } from "../../src/theme/appearance.ts";
 import { calmActive } from "../../src/theme/motion.ts";
 

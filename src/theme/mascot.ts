@@ -42,7 +42,8 @@ export const DEFAULT_MASCOT: Record<MascotAnimation, Required<Animation>> = {
   asleep: { frames: [asleep("┣━-━-━┫", "zZ"), asleep("┣━-━-━┫", "z")], asciiFrames: [asleep("|-_-_-|", "zZ"), asleep("|-_-_-|", "z")], interval: 800 },
 };
 
-export interface ResolvedMascot { frames: Record<MascotAnimation, Frames>; width: number; role?: Role; bowMs: number }
+/** `custom` is true when the theme draws at least one animation itself; the GUI then shows that text, not its vector figure. */
+export interface ResolvedMascot { frames: Record<MascotAnimation, Frames>; width: number; role?: Role; bowMs: number; custom: boolean }
 
 const cells = (s: string) => [...s].length;
 
@@ -61,7 +62,7 @@ export function resolveMascot(file: MascotFile | undefined, ascii: boolean): Res
   const width = Math.max(...MASCOT_ANIMATIONS.flatMap((n) => picked[n].frames.map(cells)));
   const frames = {} as Record<MascotAnimation, Frames>;
   for (const name of MASCOT_ANIMATIONS) frames[name] = { frames: picked[name].frames.map((f) => f.padEnd(width + f.length - cells(f))), interval: picked[name].interval };
-  const result: ResolvedMascot = { frames, width, bowMs: frames.bow.frames.length * frames.bow.interval };
+  const result: ResolvedMascot = { frames, width, bowMs: frames.bow.frames.length * frames.bow.interval, custom: MASCOT_ANIMATIONS.some((n) => file?.[n] !== undefined) };
   if (file?.color) result.role = file.color;
   return result;
 }

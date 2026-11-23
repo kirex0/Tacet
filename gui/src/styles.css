@@ -427,6 +427,85 @@ select {
   gap: 12px;
   padding: 0 6px;
 }
+/* The built-in vector mascot. The box is fixed so the baton and z's never shift the brand row; --bg is what .side sits on,
+   so the eyes read as holes in both themes. Animations are declared only under the state and motion that want them:
+   waiting and asleep at calm, and everything at off, have none. */
+.mascot-svg {
+  width: 53px;
+  height: 20px;
+  flex: none;
+  overflow: visible;
+  color: var(--text-2);
+}
+/* Origins in viewBox units: the baton turns on its cap, the body dips about its feet, an eye squashes about its centre. */
+.mascot-svg .m-body {
+  transform-box: view-box;
+  transform-origin: 29px 21px;
+}
+.mascot-svg .m-baton {
+  transform-box: view-box;
+  transform-origin: 54px 12px;
+}
+.mascot-svg .m-eye {
+  transform-box: fill-box;
+  transform-origin: center;
+}
+@keyframes m-blink {
+  0%, 3.75%, 100% { transform: scaleY(1); }
+  1.9% { transform: scaleY(0.1); }
+}
+@keyframes m-swing {
+  0%, 100% { transform: rotate(-32deg); }
+  50% { transform: rotate(30deg); }
+}
+@keyframes m-bob {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(0.7px); }
+}
+@keyframes m-pace {
+  0%, 100% { transform: translateX(-5px); }
+  50% { transform: translateX(5px); }
+}
+@keyframes m-bow {
+  0% { transform: none; }
+  35%, 65% { transform: translateY(1.5px) rotate(7deg); }
+  100% { transform: none; }
+}
+@keyframes m-drift {
+  0% { opacity: 0; transform: translate(0, 2px); }
+  30% { opacity: 1; }
+  100% { opacity: 0; transform: translate(2px, -4px); }
+}
+.mascot-svg[data-motion="full"][data-state="waiting"] .m-eye {
+  animation: m-blink 4s infinite;
+}
+.mascot-svg[data-motion="calm"][data-state="conducting"] .m-body,
+.mascot-svg[data-motion="full"][data-state="conducting"] .m-body {
+  animation: m-bob 1s ease-in-out infinite;
+}
+.mascot-svg[data-motion="calm"][data-state="conducting"] .m-baton,
+.mascot-svg[data-motion="full"][data-state="conducting"] .m-baton {
+  animation: m-swing 1s ease-in-out infinite;
+}
+.mascot-svg[data-motion="calm"][data-state="thinking"] .m-eyes,
+.mascot-svg[data-motion="full"][data-state="thinking"] .m-eyes {
+  animation: m-pace 1.2s ease-in-out infinite;
+}
+.mascot-svg[data-motion="calm"][data-state="bow"] .m-body,
+.mascot-svg[data-motion="full"][data-state="bow"] .m-body {
+  animation: m-bow var(--bow-ms, 1s) ease-in-out 1;
+}
+.mascot-svg[data-motion="full"][data-state="asleep"] .m-z {
+  animation: m-drift 3s ease-out infinite;
+}
+.mascot-svg[data-motion="full"][data-state="asleep"] .m-z2 {
+  animation-delay: 1.5s;
+}
+@media (prefers-reduced-motion: reduce) {
+  .mascot-svg * {
+    animation: none !important;
+  }
+}
 .wordmark {
   font-size: 19px;
   font-weight: 650;

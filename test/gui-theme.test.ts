@@ -6,6 +6,10 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { resolveTheme } from "../src/theme/resolve.js";
 import { parseTheme } from "../src/theme/schema.js";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { resolveMascot, type MascotState } from "../src/theme/mascot.js";
+import { MascotFigure, mascotIsText, mascotPose } from "../gui/src/mascot-figure.js";
 import { cssVariables, parsePaint, THEME_VARIABLES } from "../gui/src/theme.js";
 
 const resolve = (id: string, mode: "dark" | "light", accent: string | null = null) => {
@@ -189,4 +193,47 @@ test("bowAt is set only when the last active worker ends done on a live event af
   // A later event that is not a worker ending leaves an earlier bow in place.
   const later = reduce(bowed, { type: "event", event: { type: "rule.changed", seq: ++seq, at: at(), rules: [] } as never });
   assert.equal(later.bowAt, bowed.bowAt);
+});
+
+// The vector mascot: which poses hold at each motion level, and what the static markup contains.
+const POSES: MascotState[] = ["waiting", "conducting", "thinking", "bow", "asleep"];
+const svg = (state: MascotState, motion: "off" | "calm" | "full") => renderToStaticMarkup(createElement(MascotFigure, { state, motion, bowMs: 1000 }));
+const count = (s: string, re: RegExp) => (s.match(re) ?? []).length;
+
+test("the mascot is text only when the theme drew its own frames", () => {
+  assert.equal(mascotIsText(resolveMascot(undefined, false).custom), false);
+  assert.equal(mascotIsText(resolveMascot({ color: "accent2" }, false).custom), false);
+  assert.equal(mascotIsText(resolveMascot({ waiting: { frames: ["x"] } }, false).custom), true);
+});
+
+test("mascotPose: baton only while conducting, z's only asleep, off holds a still pose, a bow at off is waiting", () => {
+  for (const s of POSES) for (const m of ["off", "calm", "full"] as const) {
+    const p = mascotPose(s, m);
+    assert.equal(p.baton !== null, s === "conducting", `${s} ${m}`);
+    assert.equal(p.zs, s === "asleep", `${s} ${m}`);
+  }
+  assert.ok((mascotPose("conducting", "off").baton ?? 0) < 0);
+  assert.equal(mascotPose("conducting", "calm").baton, 0);
+  assert.notEqual(mascotPose("thinking", "off").eyeShift, 0);
+  assert.equal(mascotPose("thinking", "full").eyeShift, 0);
+  assert.deepEqual(mascotPose("bow", "off"), mascotPose("waiting", "off"));
+  assert.equal(mascotPose("bow", "calm").eyes, "smile");
+  assert.equal(mascotPose("asleep", "calm").eyes, "shut");
+});
+
+test("the figure's markup: two eyes in every state, a baton, z's and smiles only where the pose has them", () => {
+  for (const s of POSES) for (const m of ["off", "calm", "full"] as const) {
+    const out = svg(s, m);
+    assert.ok(out.includes(`data-state="${s}"`) && out.includes(`data-motion="${m}"`) && out.includes('aria-hidden="true"'), `${s} ${m}`);
+    assert.ok(!out.includes("<animate") && !out.includes("<script"), `${s} ${m}`);
+    const pose = mascotPose(s, m);
+    const eyes = pose.eyes === "open" ? count(out, /class="m-eye"/g) : count(out, /<path d="M/g);
+    assert.equal(eyes, 2, `${s} ${m} eyes`);
+    assert.equal(out.includes("m-baton"), s === "conducting", `${s} ${m} baton`);
+    assert.equal(out.includes("m-zs"), s === "asleep", `${s} ${m} z`);
+  }
+  assert.ok(svg("bow", "calm").includes("--bow-ms:1000ms"));
+  assert.ok(svg("conducting", "off").includes('transform="rotate(-35)"'));
+  assert.ok(svg("thinking", "off").includes('transform="translate(-5 0)"'));
+  assert.ok(renderToStaticMarkup(createElement(MascotFigure, { state: "waiting", motion: "calm", bowMs: 1000, color: "#ff0000" })).includes("color:#ff0000"));
 });

@@ -262,3 +262,10 @@ test("a long bow warns and an unknown key warns, neither fails", () => {
   assert.ok(unknown.warnings.some((w) => w.path === "mascot.waiting.extra"));
   assert.equal("cheer" in (unknown.theme?.mascot ?? {}), false);
 });
+
+test("custom is true only when the theme defines an animation; a colour alone does not count", () => {
+  assert.equal(plain.custom, false);
+  assert.equal(resolveMascot({ color: "accent2" }, false).custom, false);
+  assert.equal(resolveMascot({ waiting: { frames: ["a"] } }, false).custom, true);
+  assert.equal(resolveMascot({ color: "accent2", asleep: { frames: ["zz"] } }, true).custom, true);
+});
