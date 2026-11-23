@@ -432,6 +432,14 @@ select {
   font-weight: 650;
   letter-spacing: -0.01em;
 }
+.mascot {
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 1;
+  color: var(--text-2);
+  white-space: pre;
+  flex: none;
+}
 
 nav {
   display: flex;

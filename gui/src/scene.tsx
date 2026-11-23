@@ -1,6 +1,7 @@
 import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type RefObject } from "react";
-import type { WorkerInfo } from "../../src/core/types.ts";
+import type { ConductorState, WorkerInfo } from "../../src/core/types.ts";
 import type { Motion } from "../../src/theme/appearance.ts";
+import { mascotFrame, mascotMoving, mascotState, SLEEP_AFTER_MS } from "../../src/theme/mascot.ts";
 import { frameAt, workerGlyph } from "../../src/theme/motion.ts";
 import type { ResolvedTheme } from "../../src/theme/resolve.ts";
 import { createScene, runs, type Grid, type Scene, type SceneWorker } from "../../src/theme/scene.ts";
@@ -292,6 +293,63 @@ export function ThinkingGlyph() {
   return (
     <span className="glyph" aria-hidden="true">
       {glyph}
+    </span>
+  );
+}
+
+/**
+ * The conductor mascot beside the wordmark: one line of text. A redraw clock runs only while he moves; falling asleep
+ * costs one timeout set while he rests awake, never an interval, and nothing runs at rest at calm.
+ */
+export function Mascot({ workers, conductor, bowAt, live, lines, cards, streaming }: { workers: Record<string, WorkerInfo>; conductor: ConductorState; bowAt: number | null; live: boolean; lines: unknown; cards: unknown; streaming: string }) {
+  const { theme, motion } = useContext(MotionContext);
+  const [, setNudge] = useState(0);
+  // Activity is any change to what the gateway shows (chat, cards, conductor, workers) or the person's own key or pointer.
+  const lastActive = useRef(Date.now());
+  const seen = useRef({ workers, conductor, lines, cards, streaming });
+  const was = seen.current;
+  if (was.workers !== workers || was.conductor !== conductor || was.lines !== lines || was.cards !== cards || was.streaming !== streaming) {
+    seen.current = { workers, conductor, lines, cards, streaming };
+    lastActive.current = Date.now();
+  }
+  const bowMs = theme?.mascot.bowMs ?? 0;
+  const elapsed = bowAt === null ? Infinity : Math.max(0, Date.now() - bowAt);
+  const bowing = live && motion !== "off" && elapsed < bowMs;
+  const shown = Object.values(workers).map(displayState);
+  // Quiet counts from the last activity or from when he last stopped working, whichever is later.
+  const restful = mascotState({ workers: shown, conductor, bowing, msSinceActivity: -1 }) === "waiting";
+  const restSince = useRef({ restful: true, at: Date.now() });
+  if (restSince.current.restful !== restful) restSince.current = { restful, at: Date.now() };
+  const quietSince = Math.max(lastActive.current, restSince.current.at);
+  const state = live ? mascotState({ workers: shown, conductor, bowing, msSinceActivity: Date.now() - quietSince }) : "waiting";
+  const asleep = useRef(false);
+  asleep.current = state === "asleep";
+  useEffect(() => {
+    const wake = () => {
+      lastActive.current = Date.now();
+      if (asleep.current) setNudge((n) => n + 1);
+    };
+    window.addEventListener("keydown", wake);
+    window.addEventListener("pointerdown", wake);
+    return () => {
+      window.removeEventListener("keydown", wake);
+      window.removeEventListener("pointerdown", wake);
+    };
+  }, []);
+  const resting = live && state === "waiting";
+  useEffect(() => {
+    if (!resting) return;
+    const timer = setTimeout(() => setNudge((n) => n + 1), Math.max(0, quietSince + SLEEP_AFTER_MS - Date.now()));
+    return () => clearTimeout(timer);
+  }, [resting, quietSince]);
+  const time = useClock(live && Boolean(theme) && mascotMoving(state, motion));
+  if (!theme) return null;
+  const { mascot } = theme;
+  const frame = live ? mascotFrame(mascot, state, time, motion, bowing ? time - elapsed : undefined) : mascotFrame(mascot, "waiting", 0, "calm");
+  const role = mascot.role;
+  return (
+    <span className="mascot" aria-hidden="true" style={{ minWidth: `${mascot.width}ch`, ...(role && theme.colors[role] ? { color: theme.colors[role] } : {}) }}>
+      {frame}
     </span>
   );
 }

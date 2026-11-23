@@ -123,3 +123,16 @@ test("only an event later than the mount animates; an unreadable time does not",
   assert.equal(isFresh("2026-01-01T00:00:00Z", Date.parse("2026-01-01T00:00:01Z")), false);
   assert.equal(isFresh("not a date", 0), false);
 });
+
+test("the mascot is the same width in every state, motion and terminal, so the status never shifts", async () => {
+  const { mascotFrame, mascotState } = await import("../src/theme/mascot.js");
+  for (const ascii of [false, true]) {
+    const { mascot } = make({ depth: "truecolor", ascii });
+    for (const state of ["waiting", "conducting", "thinking", "bow", "asleep"] as const) {
+      for (const motion of ["off", "calm", "full"] as const) {
+        for (let t = 0; t < 5000; t += 90) assert.equal([...mascotFrame(mascot, state, t, motion, 0)].length, mascot.width, `${state} ${motion} ${t}`);
+      }
+    }
+  }
+  assert.equal(mascotState({ workers: [], conductor: "idle", bowing: false, msSinceActivity: 0 }), "waiting");
+});

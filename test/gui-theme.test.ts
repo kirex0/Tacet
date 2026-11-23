@@ -159,3 +159,34 @@ test("a note about a theme file becomes an info line with its own key, after the
   const after = reduce(state, { type: "event", event: { type: "rule.changed", seq: 8, at: "2026-01-01T00:00:03Z", rules: [] } as never });
   assert.equal(after.lines.length, state.lines.length + 1);
 });
+
+// The mascot bows when the last active worker ends done, with the same guards as the finish flourish.
+test("bowAt is set only when the last active worker ends done on a live event after ready", async () => {
+  const { initial, reduce } = await import("../gui/src/reducer.js");
+  const worker = (id: string, state: string, extra: object = {}) => ({ id, taskId: `T-${id}`, agent: "claude", state, turns: 1, ...extra }) as never;
+  const done = { lastReport: { status: "done", summary: "", structured: true, at: "x" } };
+  const at = () => new Date(Date.now() + 5000).toISOString();
+  let seq = 0;
+  const send = (state: typeof initial, type: string, w: never, when = at()) => reduce(state, { type: "event", event: { type, seq: ++seq, at: when, worker: w } as never });
+  const ready = reduce(initial, { type: "ready", ready: true });
+  const running = (...ids: string[]) => ids.reduce((state, id) => send(state, "worker.started", worker(id, "running")), ready);
+
+  assert.equal(initial.bowAt, null);
+  const bowed = send(running("a"), "worker.ended", worker("a", "idle", done));
+  assert.ok(bowed.bowAt !== null && bowed.bowAt > Date.now(), "the bow starts at the event's time");
+  assert.equal(send(running("a"), "worker.turn_ended", worker("a", "idle", done)).bowAt !== null, true, "a turn that ends the work counts too");
+  assert.equal(send(running("a"), "worker.ended", worker("a", "failed")).bowAt, null, "failed does not bow");
+  assert.equal(send(running("a"), "worker.ended", worker("a", "stopped")).bowAt, null, "stopped does not bow");
+  assert.equal(send(running("a", "b"), "worker.ended", worker("a", "idle", done)).bowAt, null, "another worker is still active");
+  const last = send(send(running("a", "b"), "worker.ended", worker("b", "failed")), "worker.ended", worker("a", "idle", done));
+  assert.notEqual(last.bowAt, null, "the last one standing bows once the other has ended");
+  assert.equal(send(ready, "worker.ended", worker("a", "idle", done)).bowAt, null, "a worker never seen active does not bow");
+  assert.equal(send(running("a"), "worker.ended", worker("a", "idle", done), "2000-01-01T00:00:00Z").bowAt, null, "an old event does not");
+  assert.equal(send(running("a"), "worker.ended", worker("a", "idle", done), "not a time").bowAt, null, "an unreadable time does not");
+  // Before ready the stream is replaying history: a live-looking event still does not bow.
+  const early = send(send(initial, "worker.started", worker("a", "running")), "worker.ended", worker("a", "idle", done));
+  assert.equal(early.bowAt, null);
+  // A later event that is not a worker ending leaves an earlier bow in place.
+  const later = reduce(bowed, { type: "event", event: { type: "rule.changed", seq: ++seq, at: at(), rules: [] } as never });
+  assert.equal(later.bowAt, bowed.bowAt);
+});

@@ -4,7 +4,8 @@ import type { Card, ChatBlock, ConductorState, GatewayEvent, ModelChoice, ModelS
 import { effectiveMotion, sceneRows, type Appearance, type AppearanceState } from "../theme/appearance.js";
 import { isTerminalReply } from "../theme/detect.js";
 import { resolveTheme, type Capabilities } from "../theme/resolve.js";
-import { calmActive, frameAt, workerGlyph } from "../theme/motion.js";
+import { calmActive, workerGlyph } from "../theme/motion.js";
+import { bowsOn, mascotFrame, mascotMoving, mascotState, SLEEP_AFTER_MS } from "../theme/mascot.js";
 import type { DisplayState } from "../theme/schema.js";
 import { createScene, type Scene } from "../theme/scene.js";
 import type { ResolvedScene } from "../theme/resolve.js";
@@ -56,6 +57,8 @@ export interface AppProps {
   /** The terminal's own background, when it answered the query. */
   background: "dark" | "light" | undefined;
   signals: { reduced: boolean; ssh: boolean };
+  /** How long without activity before the mascot sleeps. For tests. */
+  sleepAfterMs?: number;
 }
 
 const WORKER_PANE = 34;
@@ -85,7 +88,7 @@ function brokenLine(t: ThemeEntry): string {
 const modelLine = (who: string, slot: { profile: string | null; model: string | null }) =>
   `${who}: ${slot.profile ? `${slot.profile}, ${slot.model ?? "the agent's default model"}` : "asks which agent each time"}`;
 
-export function App({ gateway, title, initialMessages = [], openUrl, caps, background, signals }: AppProps) {
+export function App({ gateway, title, initialMessages = [], openUrl, caps, background, signals, sleepAfterMs = SLEEP_AFTER_MS }: AppProps) {
   const { exit } = useApp();
   const stdout = process.stdout;
   const [size, setSize] = useState({ columns: stdout.columns ?? 100, rows: stdout.rows ?? 30 });
@@ -108,6 +111,10 @@ export function App({ gateway, title, initialMessages = [], openUrl, caps, backg
   const [thinkingSince, setThinkingSince] = useState(0);
   /** Workers whose finish flourish is playing now. */
   const [finishes, setFinishes] = useState<Map<string, { kind: "done" | "failed"; startedMs: number }>>(new Map());
+  /** When the mascot's bow began, while it plays. */
+  const [bowAt, setBowAt] = useState<number | undefined>();
+  /** The theme's bow length, read by the timer that ends it. */
+  const bowMs = useRef(FINISH_MS);
   /** Anything the gateway replays on start is older than this and gets no flourish. */
   const mountedAt = useRef(Date.now());
   const lastShown = useRef(new Map<string, DisplayState>());
@@ -148,7 +155,14 @@ export function App({ gateway, title, initialMessages = [], openUrl, caps, backg
       setWorkers((all) => new Map(all).set(worker.id, worker));
       const next = displayState(worker);
       const before = lastShown.current.get(worker.id);
+      const others = [...lastShown.current].filter(([id]) => id !== worker.id).map(([, shown]) => shown);
+      const bow = bowsOn(before, next, others) && isFresh(at, mountedAt.current);
       lastShown.current.set(worker.id, next);
+      if (bow) {
+        const startedMs = Date.now();
+        setBowAt(startedMs);
+        setTimeout(() => setBowAt((started) => (started === startedMs ? undefined : started)), bowMs.current).unref();
+      }
       if (next !== "done" && next !== "failed") {
         // A new turn ends the finish; its flourish must not play on over the new state.
         setFinishes((all) => {
@@ -472,6 +486,7 @@ export function App({ gateway, title, initialMessages = [], openUrl, caps, backg
     [shownTheme.id, shownTheme.file, mode, caps, appearance.accent],
   );
   const motion = effectiveMotion(appearance.motion, { ...signals, explicit: explicitMotion });
+  bowMs.current = theme.mascot.bowMs;
   const stripRows = theme.scene ? sceneRows(appearance, motion, size) : 0;
   const idle = isIdle({ motion, idleMinutes: appearance.idleMinutes, hasScene: Boolean(theme.scene), msSinceActivity: clock - lastActivity, openCards: cards.length, conductor });
   const painted = appearance.paintBackground && caps.depth !== "none";
@@ -562,10 +577,47 @@ export function App({ gateway, title, initialMessages = [], openUrl, caps, backg
     return all.slice(-chatHeight);
   }, [entries, streaming, workers, chatWidth, chatHeight, theme]);
 
-  // Ink's one shared timer redraws only while something is moving, so a quiet screen is never repainted.
-  useAnimation({ interval: 80, isActive: motion !== "off" && !idle && calmActive(workers.values(), conductor, finishes.size > 0) });
   const now = Date.now();
   const list = [...workers.values()];
+  const running = list.filter((w) => w.state === "running" || w.state === "starting").length;
+  const thinking = motion !== "off" && (conductor === "thinking" || conductor === "starting");
+  const bowing = motion !== "off" && bowAt !== undefined;
+  const shownStates = list.map(displayState);
+  // He counts quiet from the last activity or from when he last stopped working, whichever is later; the state flips are seen during render.
+  const restful = mascotState({ workers: shownStates, conductor, bowing, msSinceActivity: -1, sleepAfterMs }) === "waiting";
+  const restSince = useRef({ restful: true, at: Date.now() });
+  if (restSince.current.restful !== restful) restSince.current = { restful, at: Date.now() };
+  const quietSince = Math.max(lastActivity, restSince.current.at);
+  const mascotNow = mascotState({ workers: shownStates, conductor, bowing, msSinceActivity: now - quietSince, sleepAfterMs });
+  // Nothing redraws a quiet screen, so one timer, set once while he rests awake, repaints him asleep. It is not an interval.
+  const [, setNudge] = useState(0);
+  const resting = mascotNow === "waiting";
+  useEffect(() => {
+    if (!resting) return;
+    const timer = setTimeout(() => setNudge((n) => n + 1), Math.max(0, quietSince + sleepAfterMs - Date.now()));
+    timer.unref();
+    return () => clearTimeout(timer);
+  }, [resting, quietSince, sleepAfterMs]);
+  // The longest line that fits beside what is typed. The README lists everything either way; the shorter ones drop the status and with it the mascot.
+  const dot = ` ${theme.glyphs.separator} `;
+  const conductorText = thinking ? `conductor ${conductor} ${Math.max(0, Math.floor((now - thinkingSince) / 1000))}s` : `conductor ${conductor}`;
+  const status = `${conductorText}${dot}${running} running${dot}${cards.length} card${cards.length === 1 ? "" : "s"}`;
+  const hints = [
+    { mascot: true, text: [status, "/ lists commands, Tab completes", "Ctrl+C quits"].join(dot) },
+    { mascot: true, text: [status, "/ lists commands", "Ctrl+C quits"].join(dot) },
+    { mascot: false, text: ["/ lists commands", "Ctrl+C quits"].join(dot) },
+    { mascot: false, text: "/ for commands" },
+  ];
+  // The mascot is a fixed width, so fitting does not depend on which frame is showing.
+  const hint = hints.find((h) => (h.mascot ? theme.mascot.width + 1 : 0) + h.text.length + input.length + [...theme.glyphs.prompt].length + 4 <= size.columns) ?? { mascot: false, text: "" };
+  const mascotMoves = hint.mascot && mascotMoving(mascotNow, motion);
+  const mascotBusy = mascotMoves && (mascotNow === "conducting" || mascotNow === "thinking" || mascotNow === "bow");
+  // Ink's one shared timer redraws only while something is moving, so a quiet screen is never repainted.
+  useAnimation({ interval: 80, isActive: motion !== "off" && !idle && (calmActive(workers.values(), conductor, finishes.size > 0) || mascotBusy) });
+  // At full the blink and the z's need a redraw even at rest, but a slow one.
+  useAnimation({ interval: 200, isActive: mascotMoves && !mascotBusy });
+  const mascot = mascotFrame(theme.mascot, mascotNow, now, motion, bowAt);
+  const mascotPaint = theme.mascot.role ? paint(theme, theme.mascot.role) : {};
   const sceneShown = Boolean(theme.scene) && (stripRows > 0 || idle);
   const sceneSize = { columns: size.columns, rows: idle ? Math.max(1, size.rows - 2) : stripRows };
   const { time } = useAnimation({ interval: 125, isActive: sceneShown });
@@ -597,14 +649,6 @@ export function App({ gateway, title, initialMessages = [], openUrl, caps, backg
     held.scene.tick(delta, list.map((w) => ({ id: w.id, taskId: w.taskId, state: displayState(w) })), celebrate.current ? { celebrate: true } : undefined);
     celebrate.current = false;
   }, [time, sceneShown]);
-  const running = list.filter((w) => w.state === "running" || w.state === "starting").length;
-  const thinking = motion !== "off" && (conductor === "thinking" || conductor === "starting");
-  const conductorText = thinking ? `${frameAt(theme.thinking, now)} conductor ${conductor} ${Math.max(0, Math.floor((now - thinkingSince) / 1000))}s` : `conductor ${conductor}`;
-  const status = `${conductorText} · ${running} running · ${cards.length} card${cards.length === 1 ? "" : "s"}`;
-  // The longest line that fits beside what is typed. The README lists everything either way.
-  const dot = ` ${theme.glyphs.separator} `;
-  const hints = [[status, "/ lists commands, Tab completes", "Ctrl+C quits"].join(dot), [status, "/ lists commands", "Ctrl+C quits"].join(dot), ["/ lists commands", "Ctrl+C quits"].join(dot), "/ for commands"];
-  const hint = hints.find((line) => line.length + input.length + [...theme.glyphs.prompt].length + 4 <= size.columns) ?? "";
 
   const chatPane = size.columns - WORKER_PANE;
   const edge = paint(theme, "border");
@@ -616,7 +660,9 @@ export function App({ gateway, title, initialMessages = [], openUrl, caps, backg
         <Box flexDirection="column" width={size.columns} height={size.rows - 1} backgroundColor={bg}>
           <GridRows grid={grid} />
           <Box paddingX={1}>
-            <Text {...paint(theme, "textFaint")} wrap="truncate">{status}</Text>
+            <Text {...paint(theme, "textFaint")} wrap="truncate">
+              <Text {...mascotPaint}>{mascot}</Text> {status}
+            </Text>
           </Box>
         </Box>
       </ThemeContext.Provider>
@@ -671,7 +717,11 @@ export function App({ gateway, title, initialMessages = [], openUrl, caps, backg
             {input}
             <Text inverse> </Text>
           </Text>
-          <Text {...paint(theme, thinking ? "textMuted" : "textFaint")}>{hint}</Text>
+          <Text {...paint(theme, thinking ? "textMuted" : "textFaint")}>
+            {hint.mascot ? <Text {...mascotPaint}>{mascot}</Text> : null}
+            {hint.mascot ? " " : ""}
+            {hint.text}
+          </Text>
         </Box>
       </Box>
     </ThemeContext.Provider>
