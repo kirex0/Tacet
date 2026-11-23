@@ -7,8 +7,8 @@ import { createScene, runs, type Grid, type Scene, type SceneWorker } from "../.
 import { displayState, isActive } from "../../src/theme/states.ts";
 
 /** What the animated parts need: the drawn theme, how much may move, and whether anything on screen is moving. */
-export interface MotionValue { theme: ResolvedTheme | null; motion: Motion; calm: boolean }
-export const MotionContext = createContext<MotionValue>({ theme: null, motion: "off", calm: false });
+export interface MotionValue { theme: ResolvedTheme | null; motion: Motion; calm: boolean; /** Workers that just finished, by id, and when. */ finishes: Record<string, { kind: "done" | "failed"; at: number }> }
+export const MotionContext = createContext<MotionValue>({ theme: null, motion: "off", calm: false, finishes: {} });
 
 // One clock for every animated glyph. It runs only while something subscribed to it is on screen and the tab is visible,
 // and ticks ten times a second, which is finer than any frame interval a theme is likely to use.
@@ -55,14 +55,21 @@ function useClock(running: boolean): number {
   return useSyncExternalStore(running ? subscribe : never, running ? getNow : atStart);
 }
 
+/** How long a finish flourish may play, as in the terminal. */
+const FINISH_MS = 1200;
+
 /** A worker's glyph in the theme's own animation. Shows nothing when the theme has none for the state. */
 export function WorkerGlyph({ worker }: { worker: WorkerInfo }) {
-  const { theme, motion, calm } = useContext(MotionContext);
+  const { theme, motion, calm, finishes } = useContext(MotionContext);
   const state = displayState(worker);
+  const finish = finishes[worker.id];
+  // The clock is needed only while the flourish plays; its last tick after that draws the resting glyph and lets go.
+  const elapsed = finish && finish.kind === state ? Math.max(0, Date.now() - finish.at) : FINISH_MS;
+  const flourishing = Boolean(theme) && motion !== "off" && elapsed < FINISH_MS;
   const moving = Boolean(theme) && calm && motion !== "off" && isActive(state);
-  const time = useClock(moving);
+  const time = useClock(moving || flourishing);
   if (!theme) return null;
-  const glyph = workerGlyph(theme, state, time, motion);
+  const glyph = workerGlyph(theme, state, time, motion, flourishing && finish ? { kind: finish.kind, startedMs: time - elapsed } : undefined);
   return (
     <span className="glyph" aria-hidden="true" style={{ minWidth: `${theme.workerWidth}ch` }}>
       {glyph}
@@ -219,6 +226,9 @@ const PRETEND: SceneWorker[] = [
 /** A theme card's preview: a still 40 by 4 frame that moves only while the card is hovered or has focus. */
 export function ScenePreview({ theme }: { theme: ResolvedTheme }) {
   const mark = useRef<HTMLSpanElement>(null);
+  // At motion off nothing moves, here as everywhere else.
+  const { motion } = useContext(MotionContext);
+  const allowed = motion !== "off";
   const source = theme.scene;
   const made = useMemo(() => {
     if (!source) return null;
@@ -238,7 +248,7 @@ export function ScenePreview({ theme }: { theme: ResolvedTheme }) {
     const card = mark.current?.parentElement;
     if (!card) return;
     const reduced = () => window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
-    const on = () => setLive(!reduced());
+    const on = () => setLive(allowed && !reduced());
     const off = () => setLive(false);
     card.addEventListener("mouseenter", on);
     card.addEventListener("mouseleave", off);
@@ -250,7 +260,10 @@ export function ScenePreview({ theme }: { theme: ResolvedTheme }) {
       card.removeEventListener("focus", on);
       card.removeEventListener("blur", off);
     };
-  }, [made !== null]);
+  }, [made !== null, allowed]);
+  useEffect(() => {
+    if (!allowed) setLive(false);
+  }, [allowed]);
 
   const awake = useTabVisible();
   useEffect(() => {

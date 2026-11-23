@@ -9,7 +9,7 @@ import { clock, DecisionCard, Icon, PHASE_LABEL, PHASE_TONE, phaseOf, Prose, Res
 const REVIEW_LABEL = { running: "in progress", approved: "approved", changes_requested: "changes requested", unclear: "no clear verdict" } as const;
 import { finishedSince, readSeen, Schedules, writeSeen } from "./schedules.tsx";
 import { api, useGateway, type Line, type Settings, type State, type ThemeEntry } from "./store.ts";
-import { AppearanceSection, useAppearance } from "./appearance.tsx";
+import { AppearanceSection, brokenNote, NO_PREVIEW, useAppearance, type Preview } from "./appearance.tsx";
 import { MotionContext, SceneBand, ThinkingGlyph, WorkerGlyph } from "./scene.tsx";
 import type { AppearanceState, Appearance } from "../../src/theme/appearance.ts";
 import { calmActive } from "../../src/theme/motion.ts";
@@ -26,14 +26,16 @@ export function App() {
   const [expand, setExpand] = useState<string | undefined>();
   /** Set once /motion is typed here: an explicit choice beats the device's reduced-motion setting. */
   const [explicitMotion, setExplicitMotion] = useState(false);
-  const { theme, mode, motion } = useAppearance(state.appearance, explicitMotion);
+  const [preview, setPreview] = useState<Preview>(NO_PREVIEW);
+  const { theme, mode, motion } = useAppearance(state.appearance, explicitMotion, themes, preview);
   const motionValue = useMemo(
-    () => ({ theme, motion, calm: motion !== "off" && calmActive(Object.values(state.workers), state.conductor, false) }),
-    [theme, motion, state.workers, state.conductor],
+    () => ({ theme, motion, calm: motion !== "off" && calmActive(Object.values(state.workers), state.conductor, false), finishes: state.finishes }),
+    [theme, motion, state.workers, state.conductor, state.finishes],
   );
   const sceneSize = state.appearance?.appearance.scene ?? "off";
+  // Not before the stream says it has replayed history: the scene then starts from the workers as they are, and nobody "leaves" that left long ago.
   const band =
-    motion === "full" && sceneSize !== "off" && theme?.scene ? (
+    state.ready && motion === "full" && sceneSize !== "off" && theme?.scene ? (
       <SceneBand rows={sceneSize === "tall" ? 8 : 4} workers={Object.values(state.workers)} theme={theme} celebrations={state.celebrations} />
     ) : null;
   const waiting = state.cards.length;
@@ -165,6 +167,7 @@ export function App() {
             band={band}
             onAppearance={setAppearance}
             onExplicitMotion={() => setExplicitMotion(true)}
+            onPreviewTheme={(themeId) => setPreview((now) => (now.themeId === themeId ? now : { ...now, themeId }))}
             onView={go}
             onOpenWorker={setSelected}
           />}
@@ -191,7 +194,7 @@ export function App() {
             }}
           />
         )}
-        {view === "settings" && <SettingsView settings={settings} appearance={state.appearance} themes={themes} mode={mode} onAppearance={setAppearance} onExplicitMotion={() => setExplicitMotion(true)} />}
+        {view === "settings" && <SettingsView settings={settings} appearance={state.appearance} themes={themes} mode={mode} onAppearance={setAppearance} onExplicitMotion={() => setExplicitMotion(true)} onPreviewAccent={(accent) => setPreview((now) => ({ ...now, accent }))} />}
       </main>
 
       {inspecting && <Inspector worker={inspecting} tools={state.tools[inspecting.id] ?? []} onClose={() => setSelected(null)} />}
@@ -259,6 +262,7 @@ function Conversation({
   band,
   onAppearance,
   onExplicitMotion,
+  onPreviewTheme,
   onView,
   onOpenWorker,
 }: {
@@ -271,6 +275,8 @@ function Conversation({
   band: ReactNode;
   onAppearance: (change: Partial<Appearance>) => Promise<AppearanceState>;
   onExplicitMotion: () => void;
+  /** Paints a theme for as long as it is highlighted in the command list; null puts the chosen one back. */
+  onPreviewTheme: (themeId: string | null) => void;
   onView: (view: View, schedule?: string) => void;
   onOpenWorker: (workerId: string) => void;
 }) {
@@ -325,7 +331,7 @@ function Conversation({
         schedules: schedules.map((s) => ({ name: s.name, paused: s.paused })),
         workers: workers.filter((w) => w.state !== "stopped" && w.state !== "failed").map((w) => ({ id: w.id, taskId: w.taskId, state: w.state })),
         hasTextCard: state.cards.some((card) => card.allowText),
-        themes: themes.filter((t) => !t.problems?.length).map((t) => ({ id: t.id, name: t.name })),
+        themes: themes.filter((t) => t.file).map((t) => ({ id: t.id, name: t.name })),
       }),
     [text, flows, catalogue, conductorProfile, schedules, workers, state.cards, themes],
   );
@@ -338,6 +344,14 @@ function Conversation({
   const open = items.length > 0;
   const hi = open && pick.forInput === text ? Math.min(pick.hi, items.length - 1) : 0;
   const usage = completion && !closed && items.length === 0 ? usageLine(text, flows.workflows) : undefined;
+
+  // While the list is open on /theme, the highlighted theme is painted instead; closing the list, moving off a theme or Esc puts the chosen one back.
+  // Nothing is sent to the gateway until the command is submitted.
+  const highlightedTheme = open && /^\/theme\s/i.test(text) ? themes.find((t) => t.file && t.id === items[hi]?.label)?.id ?? null : null;
+  useEffect(() => {
+    onPreviewTheme(highlightedTheme);
+  }, [highlightedTheme]);
+  useEffect(() => () => onPreviewTheme(null), []);
 
   const tell = (line: string) => setLocal((all) => [...all, { id: localId.current++, after: lastSeq.current, kind: "info", text: line }]);
   const choose = (item: CompletionItem) => {
@@ -377,7 +391,7 @@ function Conversation({
             .then((next) => tell(done(next)))
             .catch((problem: Error) => tell(`${problem.message}\nUsage: ${usage}`));
         if (name === "theme" && !word) {
-          const rows = themes.filter((t) => !t.problems?.length).map((t) => `${t.id === state.appearance?.theme.id ? "•" : " "} ${t.id} (${t.name}, ${t.source})`);
+          const rows = themes.filter((t) => t.file).flatMap((t) => [`${t.id === state.appearance?.theme.id ? "•" : " "} ${t.id} (${t.name}, ${t.source})`, ...(brokenNote(t) ? [`    ${brokenNote(t)}`] : [])]);
           tell(`${rows.join("\n")}\nSwitch with ${usage}, or /theme mode auto|dark|light. The Settings screen shows them too.`);
         } else if (name === "theme" && word === "mode") {
           const next = second as Appearance["mode"];
@@ -745,7 +759,8 @@ function Inspector({ worker, tools, onClose }: { worker: WorkerInfo; tools: Stat
   const [text, setText] = useState("");
   const { error, run } = useAction();
   const phase = phaseOf(worker);
-  const open = phase !== "stopped" && phase !== "failed";
+  // From the gateway state, not the phase: a worker stopped after reporting done reads as reported but takes no more messages.
+  const open = worker.state !== "stopped" && worker.state !== "failed";
 
   // The transcript is fetched, not streamed: refresh it whenever the worker's state or turn changes.
   useEffect(() => {
@@ -1122,6 +1137,7 @@ function SettingsView({
   mode,
   onAppearance,
   onExplicitMotion,
+  onPreviewAccent,
 }: {
   settings: Settings;
   appearance: AppearanceState | null;
@@ -1129,6 +1145,7 @@ function SettingsView({
   mode: "dark" | "light";
   onAppearance: (change: Partial<Appearance>) => Promise<AppearanceState>;
   onExplicitMotion: () => void;
+  onPreviewAccent: (accent: string | null) => void;
 }) {
   const [permission, setPermission] = useState(typeof Notification === "undefined" ? "unsupported" : Notification.permission);
   const budget = settings.budget;
@@ -1180,7 +1197,7 @@ function SettingsView({
 
       <ModelsGroup />
 
-      {appearance && <AppearanceSection state={appearance} themes={themes} mode={mode} onChange={onAppearance} onExplicitMotion={onExplicitMotion} />}
+      {appearance && <AppearanceSection state={appearance} themes={themes} mode={mode} onChange={onAppearance} onExplicitMotion={onExplicitMotion} onPreviewAccent={onPreviewAccent} />}
 
       <h2 className="label">This browser</h2>
       <div className="rows">

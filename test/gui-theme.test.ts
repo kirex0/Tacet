@@ -111,3 +111,51 @@ test("everything cssVariables writes for the built-in themes is accepted back fr
     }
   }
 });
+
+// The page's state while the stream replays history and then goes live.
+test("a finish flourish is recorded only for live events after the stream is ready", async () => {
+  const { initial, reduce } = await import("../gui/src/reducer.js");
+  const base = { id: "w1", taskId: "T-1", agent: "claude", state: "running", turns: 1 } as never;
+  const worker = (state: string, extra: object = {}) => ({ ...(base as object), state, ...extra }) as never;
+  const live = (seq: number, state: string, extra: object = {}) => ({ type: "event" as const, event: { type: "worker.ended", seq, at: new Date(Date.now() + 5000).toISOString(), worker: worker(state, extra) } as never });
+  const old = (seq: number, type: string, state: string) => ({ type: "event" as const, event: { type, seq, at: "2000-01-01T00:00:00Z", worker: worker(state) } as never });
+
+  // History replayed before ready: a worker that started and ended long ago plays nothing.
+  let state = reduce(initial, old(1, "worker.started", "running"));
+  state = reduce(state, old(2, "worker.ended", "stopped"));
+  assert.equal(state.ready, false);
+  assert.deepEqual(state.finishes, {});
+
+  // Live but the stream has not said ready yet: still history.
+  const early = reduce(initial, live(1, "failed"));
+  assert.deepEqual(early.finishes, {});
+
+  state = reduce(state, { type: "ready", ready: true });
+  assert.equal(state.ready, true);
+  // An old event after ready (a resend) still plays nothing.
+  assert.deepEqual(reduce(state, old(3, "worker.ended", "failed")).finishes, {});
+
+  const done = reduce(state, live(4, "idle", { lastReport: { status: "done", summary: "", structured: true, at: "x" } }));
+  assert.equal(done.finishes.w1?.kind, "done");
+  const failed = reduce(state, live(4, "failed"));
+  assert.equal(failed.finishes.w1?.kind, "failed");
+  // The same state again is not a new finish.
+  const again = reduce(done, live(5, "stopped", { lastReport: { status: "done", summary: "", structured: true, at: "x" } }));
+  assert.equal(again.finishes.w1?.at, done.finishes.w1?.at);
+  // A reconnect makes what follows history again.
+  assert.equal(reduce(done, { type: "ready", ready: false }).ready, false);
+});
+
+test("a note about a theme file becomes an info line with its own key, after the last event", async () => {
+  const { initial, reduce } = await import("../gui/src/reducer.js");
+  let state = reduce(initial, { type: "event", event: { type: "rule.changed", seq: 7, at: "2026-01-01T00:00:00Z", rules: [] } as never });
+  state = reduce(state, { type: "note", text: "forest.json: borders: bad", at: "2026-01-01T00:00:01Z" });
+  state = reduce(state, { type: "note", text: "mine.json: broke", at: "2026-01-01T00:00:02Z" });
+  const notes = state.lines.filter((l) => l.who === "info" && "text" in l && /\.json/.test(l.text));
+  assert.equal(notes.length, 2);
+  assert.equal(new Set(state.lines.map((l) => l.seq)).size, state.lines.length, "every line has its own key");
+  assert.ok(notes.every((l) => l.seq > 7 && l.seq < 8));
+  assert.equal(state.lastSeq, 7, "a note does not move the event position");
+  const after = reduce(state, { type: "event", event: { type: "rule.changed", seq: 8, at: "2026-01-01T00:00:03Z", rules: [] } as never });
+  assert.equal(after.lines.length, state.lines.length + 1);
+});

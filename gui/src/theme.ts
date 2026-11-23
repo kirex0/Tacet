@@ -76,14 +76,15 @@ const dom = () => globalThis as unknown as { document?: { documentElement: Root 
 const PAINT_KEY = "tacet.paint";
 const MAX_PAINT = 4000;
 
-/** Paints the app: sets the variables on the root, and the resolved mode as data-theme for the rules that depend on it. */
-export function applyResolved(theme: ResolvedTheme, accentOverride: string | null): void {
+/** Paints the app: sets the variables on the root, and the resolved mode as data-theme for the rules that depend on it. `remember` false is for a preview, which the next page load must not start from. */
+export function applyResolved(theme: ResolvedTheme, accentOverride: string | null, remember = true): void {
   const { document, localStorage } = dom();
   const root = document?.documentElement;
   if (!root) return;
   const vars = cssVariables(theme, accentOverride);
   for (const [name, value] of Object.entries(vars)) root.style.setProperty(name, value);
   root.dataset.theme = theme.mode;
+  if (!remember) return;
   try {
     localStorage?.setItem(PAINT_KEY, JSON.stringify({ vars, mode: theme.mode }));
   } catch {

@@ -71,6 +71,15 @@ function untilDue(iso: string): string {
   return hours < 48 ? `in ${hours} hour${hours === 1 ? "" : "s"}` : `in ${Math.round(hours / 24)} days`;
 }
 
+/** What went wrong with a theme's file, and which version is being used meanwhile. */
+function brokenLine(t: ThemeEntry): string {
+  const first = t.problems?.[0];
+  const what = first ? `${first.path}: ${first.message}` : "unknown problem";
+  const more = t.problems && t.problems.length > 1 ? ` (and ${t.problems.length - 1} more)` : "";
+  const label = { builtin: "built-in", user: "your", project: "this project's" }[t.brokenSource ?? t.source];
+  return `${label} ${t.id}.json could not be loaded: ${what}${more}; ${t.brokenSource === t.source ? "using the last good version" : `using the ${t.source === "builtin" ? "built-in" : t.source} one`}`;
+}
+
 const modelLine = (who: string, slot: { profile: string | null; model: string | null }) =>
   `${who}: ${slot.profile ? `${slot.profile}, ${slot.model ?? "the agent's default model"}` : "asks which agent each time"}`;
 
@@ -103,6 +112,10 @@ export function App({ gateway, title, initialMessages = [], openUrl, caps, backg
   const conductorSeen = useRef<{ state: ConductorState; since: number }>({ state: "idle", since: 0 });
   /** Set by a merged pull request or passing checks; the next scene tick celebrates once. */
   const celebrate = useRef(false);
+  /** Whether a scene is on screen; a celebration asked for while none is would only play later, out of place. */
+  const sceneShownRef = useRef(false);
+  /** Bumped on every appearance notification, so the theme list is read again when a file arrives or goes. */
+  const [themeVersion, setThemeVersion] = useState(0);
   /** The last key or conductor, card or failure event: the idle screen counts from here. */
   const [lastActivity, setLastActivity] = useState(() => Date.now());
   const [clock, setClock] = useState(() => Date.now());
@@ -124,6 +137,7 @@ export function App({ gateway, title, initialMessages = [], openUrl, caps, backg
 
   useEffect(() => gateway.onAppearance((next, note) => {
     setState(next);
+    setThemeVersion((n) => n + 1);
     if (note) add({ who: "info", text: note });
   }), [gateway]);
 
@@ -174,6 +188,8 @@ export function App({ gateway, title, initialMessages = [], openUrl, caps, backg
           break;
         case "conductor.state":
           setConductor(event.state);
+          // The end of a silent busy spell is the conductor finishing something: the idle screen counts from there.
+          if (event.state === "idle") setLastActivity(Date.now());
           conductorSeen.current = { state: event.state, since: startOfThinking(conductorSeen.current, event.state, Date.parse(event.at)) };
           setThinkingSince(conductorSeen.current.since);
           break;
@@ -203,7 +219,7 @@ export function App({ gateway, title, initialMessages = [], openUrl, caps, backg
           add({ who: "info", text: `schedule "${event.name}" is due; the conductor has been sent it` });
           break;
         case "pr.changed":
-          if (event.pr.state === "merged" && isFresh(event.at, mountedAt.current)) celebrate.current = true;
+          if (event.pr.state === "merged" && isFresh(event.at, mountedAt.current) && sceneShownRef.current) celebrate.current = true;
           add({ who: "info", text: `pull request #${event.pr.number} for ${event.pr.task}: ${event.note} (${event.pr.url})` });
           break;
         case "worker.overlap": {
@@ -223,7 +239,7 @@ export function App({ gateway, title, initialMessages = [], openUrl, caps, backg
           break;
         case "worker.checks": {
           const { status, checks } = event.verification;
-          if (status === "passed" && isFresh(event.at, mountedAt.current)) celebrate.current = true;
+          if (status === "passed" && isFresh(event.at, mountedAt.current) && sceneShownRef.current) celebrate.current = true;
           if (status === "passed") add({ who: "info", text: `checks passed on worker ${event.workerId}'s branch` });
           if (status === "failed") add({ who: "info", text: `checks failed on worker ${event.workerId}'s branch: ${checks.filter((c) => !c.passed).map((c) => c.name).join(", ")}` });
           break;
@@ -259,7 +275,8 @@ export function App({ gateway, title, initialMessages = [], openUrl, caps, backg
   const card = cards[0];
   const { appearance } = state;
   // Read on each render like the schedules: the list is short and the files can change under us.
-  const themes = useMemo(() => gateway.listThemes().filter((t) => t.file && !t.problems?.length), [gateway, state, entries]);
+  // A theme whose file broke while it was in use stays listed: what matters is that there is a file to use.
+  const themes = useMemo(() => gateway.listThemes().filter((t) => t.file), [gateway, state, themeVersion]);
   const answer = (reply: { optionId?: string; text?: string }) => {
     if (!card) return;
     gateway.answerCard(card.id, reply).catch((error: Error) => add({ who: "info", text: `could not answer: ${error.message}` }));
@@ -291,7 +308,10 @@ export function App({ gateway, title, initialMessages = [], openUrl, caps, backg
     };
     if (name === "theme" && !first) {
       const motionNow = effectiveMotion(appearance.motion, { ...signals, explicit: explicitMotion });
-      const rows = themes.map((t) => `${t.id === state.theme.id ? theme.glyphs.bullet : " "} ${t.id.padEnd(14)} ${t.name} ${theme.glyphs.separator} ${t.source}`);
+      const rows = themes.flatMap((t) => [
+        `${t.id === state.theme.id ? theme.glyphs.bullet : " "} ${t.id.padEnd(14)} ${t.name} ${theme.glyphs.separator} ${t.source}`,
+        ...(t.problems?.length ? [`    ${brokenLine(t)}`] : []),
+      ]);
       tell([...rows, `mode ${appearance.mode} (drawn ${theme.mode}) ${theme.glyphs.separator} motion ${motionNow} ${theme.glyphs.separator} scene ${appearance.scene}`, `switch with ${usage}; /theme mode auto|dark|light`].join("\n"));
     } else if (name === "theme" && first === "mode") {
       const mode = second as Appearance["mode"];
@@ -441,12 +461,13 @@ export function App({ gateway, title, initialMessages = [], openUrl, caps, backg
   }, [input, gateway]);
 
   // Nothing else redraws a quiet screen, so one timer wakes it when the quiet spell is over.
+  // It stays off while a card is open or the conductor is busy: neither lets the idle screen start, so waking would only redraw.
   useEffect(() => {
-    if (!theme.scene || motion !== "full" || appearance.idleMinutes <= 0 || idle) return;
+    if (!theme.scene || motion !== "full" || appearance.idleMinutes <= 0 || idle || cards.length > 0 || conductor === "thinking" || conductor === "starting") return;
     const wait = Math.max(1000, lastActivity + appearance.idleMinutes * 60_000 - Date.now());
     const timer = setTimeout(() => setClock(Date.now()), Math.min(wait, 60_000));
     return () => clearTimeout(timer);
-  }, [theme.scene, motion, appearance.idleMinutes, idle, lastActivity, clock]);
+  }, [theme.scene, motion, appearance.idleMinutes, idle, lastActivity, clock, cards.length, conductor]);
 
   useInput((typed, key) => {
     // A terminal's late answer to the background query arrives as typing; it is not for the input line.
@@ -530,15 +551,23 @@ export function App({ gateway, title, initialMessages = [], openUrl, caps, backg
       held.columns = sceneSize.columns;
       held.rows = sceneSize.rows;
     }
-    // The timer's clock restarts at zero when it is switched back on; a render with no new tick adds nothing.
+    grid = held.scene.draw();
+  }
+  // Advancing the scene changes it, so it is done after the render, once per animation step; the frame drawn is the one before.
+  useEffect(() => {
+    sceneShownRef.current = sceneShown;
+    const held = sceneRef.current;
+    if (!sceneShown || !held) {
+      lastTime.current = 0;
+      return;
+    }
+    // The timer's clock restarts at zero when it is switched back on; an effect with no new step adds nothing.
     const delta = time >= lastTime.current ? time - lastTime.current : time;
     lastTime.current = time;
-    if (delta > 0) {
-      held.scene.tick(delta, list.map((w) => ({ id: w.id, taskId: w.taskId, state: displayState(w) })), celebrate.current ? { celebrate: true } : undefined);
-      celebrate.current = false;
-    }
-    grid = held.scene.draw();
-  } else lastTime.current = 0;
+    if (delta <= 0) return;
+    held.scene.tick(delta, list.map((w) => ({ id: w.id, taskId: w.taskId, state: displayState(w) })), celebrate.current ? { celebrate: true } : undefined);
+    celebrate.current = false;
+  }, [time, sceneShown]);
   const running = list.filter((w) => w.state === "running" || w.state === "starting").length;
   const thinking = motion !== "off" && (conductor === "thinking" || conductor === "starting");
   const conductorText = thinking ? `${frameAt(theme.thinking, now)} conductor ${conductor} ${Math.max(0, Math.floor((now - thinkingSince) / 1000))}s` : `conductor ${conductor}`;
