@@ -10,6 +10,7 @@
  *   tacet doctor             check that each agent starts and can open a session
  *   tacet mcp list           the MCP servers declared for this project, and where
  *   tacet mcp test <name>    start one server and list its tools
+ *   tacet theme list|check|new|preview   tools for writing your own themes
  *   tacet status             what the last run left: workers and open cards
  *
  * Flags: --conductor <profile>  --worker <profile|ask>  --trust <ask|standard|trust>
@@ -27,7 +28,7 @@ import { detectCapabilities, motionSignals, queryBackground } from "./theme/dete
 import { createGateway, databasePath, parseFlags, resolveSettings } from "./settings.js";
 
 const { flags, rest } = parseFlags(process.argv.slice(2));
-const COMMANDS = ["serve", "start", "stop", "open", "init", "doctor", "mcp", "status", "help", "version"];
+const COMMANDS = ["serve", "start", "stop", "open", "init", "doctor", "mcp", "theme", "status", "help", "version"];
 const first = rest[0] === "--help" || rest[0] === "-h" ? "help" : rest[0] === "--version" || rest[0] === "-v" ? "version" : rest[0];
 const command = COMMANDS.includes(first ?? "") ? (rest.shift(), first!) : "tui";
 const projectRoot = flags.cwd ?? process.cwd();
@@ -76,6 +77,8 @@ Usage: tacet [command] [flags]
   tacet mcp list   MCP servers and where they are declared
   tacet mcp test <name>
                    start one MCP server and list its tools
+  tacet theme list|check <file>|new <id>|preview <id|file>
+                   list themes, or help write your own
 
 Flags: --conductor <profile>  --worker <profile|ask>  --trust <ask|standard|trust>
        --conductor-model <name>
@@ -121,6 +124,11 @@ Flags: --conductor <profile>  --worker <profile|ask>  --trust <ask|standard|trus
       const { mcpCommand } = await import("./commands/mcp.js");
       const settings = resolveSettings(flags);
       return mcpCommand(rest, { projectRoot: settings.projectRoot, project: settings.config.mcp });
+    }
+
+    case "theme": {
+      const { runThemeCommand } = await import("./commands/theme.js");
+      return runThemeCommand(rest, { out: (line) => console.log(line), cwd: projectRoot });
     }
 
     case "status": {
@@ -200,7 +208,7 @@ try {
   const code = await main();
   // Commands that only talked to a running gateway end by themselves once their connections close.
   // Forcing the exit while those are still closing trips an assertion in Node on Windows.
-  if (["start", "stop", "open", "status", "mcp"].includes(command)) process.exitCode = code;
+  if (["start", "stop", "open", "status", "mcp", "theme"].includes(command)) process.exitCode = code;
   else process.exit(code);
 } catch (error) {
   console.error(`tacet: ${error instanceof Error ? error.message : String(error)}`);
