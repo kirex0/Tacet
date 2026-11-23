@@ -59,8 +59,14 @@ export interface State {
   appearance: AppearanceState | null;
   /** Run history by schedule name, newest first. Loaded once at start, then kept current by events. */
   runs: Record<string, ScheduleRun[]>;
+  /** How many merges and passing checks happened since this page loaded; the scene celebrates when it rises. */
+  celebrations: number;
   lastSeq: number;
 }
+
+/** Events are replayed from the start on connect, so only those after the page loaded may celebrate. An unreadable time does not. */
+const loadedAt = Date.now();
+const isFresh = (at: string) => Date.parse(at) > loadedAt;
 
 export const initial: State = {
   lines: [],
@@ -75,6 +81,7 @@ export const initial: State = {
   schedules: [],
   appearance: null,
   runs: {},
+  celebrations: 0,
   lastSeq: 0,
 };
 
@@ -139,7 +146,7 @@ export function reduce(state: State, action: Action): State {
     case "models.changed":
       return { ...next, models: event.models };
     case "pr.changed":
-      return { ...next, lines: info(`Pull request #${event.pr.number} for ${event.pr.task}: ${event.note}`) };
+      return { ...next, celebrations: state.celebrations + (event.pr.state === "merged" && isFresh(event.at) ? 1 : 0), lines: info(`Pull request #${event.pr.number} for ${event.pr.task}: ${event.note}`) };
     case "worker.overlap": {
       const worker = state.workers[event.workerId];
       const other = event.overlaps.at(-1)?.with;
@@ -178,7 +185,7 @@ export function reduce(state: State, action: Action): State {
             : status === "running"
               ? `Checking worker ${event.workerId}'s branch`
               : "";
-      return { ...next, workers: worker ? put({ ...worker, verification: event.verification }) : state.workers, lines: line ? info(line) : state.lines };
+      return { ...next, celebrations: state.celebrations + (status === "passed" && isFresh(event.at) ? 1 : 0), workers: worker ? put({ ...worker, verification: event.verification }) : state.workers, lines: line ? info(line) : state.lines };
     }
     case "worker.recovered":
       return { ...next, workers: put(event.worker), lines: info(`Worker ${event.worker.id} was ${event.how} after a restart`) };
