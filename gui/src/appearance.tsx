@@ -57,7 +57,7 @@ function Segmented<T extends string>({ label, value, options, onPick }: { label:
 }
 
 /** The theme cards, then mode, motion, scene size and the accent override. */
-export function AppearanceSection({ state, themes, mode, onChange }: { state: AppearanceState; themes: ThemeEntry[]; mode: "dark" | "light"; onChange: (change: Partial<Appearance>) => Promise<unknown> }) {
+export function AppearanceSection({ state, themes, mode, onChange, onExplicitMotion }: { state: AppearanceState; themes: ThemeEntry[]; mode: "dark" | "light"; onChange: (change: Partial<Appearance>) => Promise<unknown>; onExplicitMotion: () => void }) {
   const { error, run } = useAction();
   const set = (change: Partial<Appearance>) => run(onChange(change));
   const { appearance } = state;
@@ -102,7 +102,7 @@ export function AppearanceSection({ state, themes, mode, onChange }: { state: Ap
             <strong>Motion</strong>
             <p>Calm moves only what is working</p>
           </div>
-          <Segmented label="Motion" value={appearance.motion} options={[["off", "Off"], ["calm", "Calm"], ["full", "Full"]]} onPick={(motion) => set({ motion })} />
+          <Segmented label="Motion" value={appearance.motion} options={[["off", "Off"], ["calm", "Calm"], ["full", "Full"]]} onPick={(motion) => run(onChange({ motion }).then(onExplicitMotion))} />
         </div>
         <div className="card row">
           <Tile tone="accent">

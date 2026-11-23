@@ -60,30 +60,92 @@ export function cssVariables(theme: ResolvedTheme, accentOverride: string | null
   };
 }
 
+type Root = { style: { setProperty(name: string, value: string): void }; dataset: Record<string, string | undefined> };
+type Store = { getItem(k: string): string | null; setItem(k: string, v: string): void; removeItem(k: string): void };
+// Typed by hand so this file also compiles in the gateway's own check, which has no DOM library.
+const dom = () => globalThis as unknown as { document?: { documentElement: Root }; localStorage?: Store; matchMedia?: (q: string) => { matches: boolean } };
+
+const PAINT_KEY = "tacet.paint";
+const MAX_PAINT = 4000;
+
 /** Paints the app: sets the variables on the root, and the resolved mode as data-theme for the rules that depend on it. */
 export function applyResolved(theme: ResolvedTheme, accentOverride: string | null): void {
-  // Typed by hand so this file also compiles in the gateway's own check, which has no DOM library.
-  const root = (globalThis as unknown as { document?: { documentElement: { style: { setProperty(name: string, value: string): void }; dataset: Record<string, string | undefined> } } }).document?.documentElement;
+  const { document, localStorage } = dom();
+  const root = document?.documentElement;
   if (!root) return;
-  for (const [name, value] of Object.entries(cssVariables(theme, accentOverride))) root.style.setProperty(name, value);
+  const vars = cssVariables(theme, accentOverride);
+  for (const [name, value] of Object.entries(vars)) root.style.setProperty(name, value);
   root.dataset.theme = theme.mode;
+  try {
+    localStorage?.setItem(PAINT_KEY, JSON.stringify({ vars, mode: theme.mode }));
+  } catch {
+    // The next load then starts from the system's light or dark setting until the gateway answers.
+  }
+}
+
+/** Reads a saved paint, or null when it is missing, oversized or not what applyResolved wrote. */
+export function parsePaint(text: string | null): { vars: Record<string, string>; mode: "dark" | "light" } | null {
+  if (!text || text.length > MAX_PAINT) return null;
+  try {
+    const value = JSON.parse(text) as { vars?: unknown; mode?: unknown };
+    if ((value.mode !== "dark" && value.mode !== "light") || typeof value.vars !== "object" || value.vars === null) return null;
+    const vars: Record<string, string> = {};
+    for (const [name, v] of Object.entries(value.vars)) {
+      if (!/^--[a-z0-9-]+$/.test(name) || typeof v !== "string" || v.length > 200) return null;
+      vars[name] = v;
+    }
+    return { vars, mode: value.mode };
+  } catch {
+    return null;
+  }
+}
+
+/** Before the first render: the last theme this browser drew, or else the system's mode with the built-in colours. */
+export function paintEarly(): void {
+  const { document, localStorage, matchMedia } = dom();
+  const root = document?.documentElement;
+  if (!root) return;
+  let saved = null;
+  try {
+    saved = parsePaint(localStorage?.getItem(PAINT_KEY) ?? null);
+  } catch {
+    // Storage can be unavailable.
+  }
+  if (!saved) {
+    root.dataset.theme = matchMedia?.("(prefers-color-scheme: light)").matches ? "light" : "dark";
+    return;
+  }
+  for (const [name, value] of Object.entries(saved.vars)) root.style.setProperty(name, value);
+  root.dataset.theme = saved.mode;
 }
 
 const LEGACY_THEME = "tacet.theme";
 const LEGACY_ACCENT = "tacet.accent";
 
-/** Old browser choices to send to the gateway once, or null. Removes them from localStorage. */
-export function takeLegacyChoice(): Partial<Appearance> | null {
-  const choice: Partial<Appearance> = {};
+/** The old browser choices, as stored. Nothing is removed here. */
+export function readLegacyChoice(): { mode?: string | null; accent?: string | null } {
   try {
-    const mode = localStorage.getItem(LEGACY_THEME);
-    const accent = localStorage.getItem(LEGACY_ACCENT);
-    if (mode === "light" || mode === "dark") choice.mode = mode;
-    if (accent && HEX.test(accent)) choice.accent = accent;
-    localStorage.removeItem(LEGACY_THEME);
-    localStorage.removeItem(LEGACY_ACCENT);
+    const { localStorage } = dom();
+    return { mode: localStorage?.getItem(LEGACY_THEME), accent: localStorage?.getItem(LEGACY_ACCENT) };
   } catch {
-    // Storage can be unavailable; there is nothing to carry over.
+    return {};
   }
-  return Object.keys(choice).length ? choice : null;
+}
+
+/** What to send to the gateway: only a field it still has at its default, and only a valid stored value. Null when nothing. */
+export function legacyChange(legacy: { mode?: string | null; accent?: string | null }, current: Pick<Appearance, "mode" | "accent">): Partial<Appearance> | null {
+  const change: Partial<Appearance> = {};
+  if ((legacy.mode === "light" || legacy.mode === "dark") && current.mode === "auto") change.mode = legacy.mode;
+  if (legacy.accent && HEX.test(legacy.accent) && current.accent === null) change.accent = legacy.accent;
+  return Object.keys(change).length ? change : null;
+}
+
+export function clearLegacyChoice(): void {
+  try {
+    const { localStorage } = dom();
+    localStorage?.removeItem(LEGACY_THEME);
+    localStorage?.removeItem(LEGACY_ACCENT);
+  } catch {
+    // Nothing more to do; they are read again next time and judged against the gateway then.
+  }
 }

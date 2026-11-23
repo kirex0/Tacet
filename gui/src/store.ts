@@ -1,7 +1,7 @@
 import { useEffect, useReducer, useRef, useState } from "react";
 import type { Appearance, AppearanceState } from "../../src/theme/appearance.ts";
 import type { ThemeFile, ThemeProblem } from "../../src/theme/schema.ts";
-import { takeLegacyChoice } from "./theme.ts";
+import { clearLegacyChoice, legacyChange, readLegacyChoice } from "./theme.ts";
 import type { Card, ChatBlock, ConductorState, GatewayEvent, ModelSettings, Rule, ScheduleInfo, ScheduleRun, WorkerInfo } from "../../src/core/types.ts";
 
 /** One row of GET /v1/themes. Declared here because the gateway's own type lives in a file that uses Node. */
@@ -280,8 +280,10 @@ export function useGateway() {
         dispatch({ type: "appearance", appearance: snapshot.appearance });
         loadThemes();
         // Choices made in this browser before themes moved to the gateway are sent once and then forgotten.
-        const legacy = takeLegacyChoice();
-        if (legacy) api("PUT", "/appearance", legacy).catch(() => {});
+        // Only fields the gateway still has at their defaults, so a stale browser never overwrites a later choice.
+        const change = legacyChange(readLegacyChoice(), snapshot.appearance.appearance);
+        if (!change) clearLegacyChoice();
+        else api("PUT", "/appearance", change).then(clearLegacyChoice, () => {});
         // Runs are not in the snapshot: load each schedule's history once; events keep it current after that.
         for (const schedule of snapshot.schedules) {
           api<ScheduleRun[]>("GET", `/schedules/${encodeURIComponent(schedule.name)}/runs`)

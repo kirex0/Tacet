@@ -185,7 +185,7 @@ export function App() {
             }}
           />
         )}
-        {view === "settings" && <SettingsView settings={settings} appearance={state.appearance} themes={themes} mode={mode} onAppearance={setAppearance} />}
+        {view === "settings" && <SettingsView settings={settings} appearance={state.appearance} themes={themes} mode={mode} onAppearance={setAppearance} onExplicitMotion={() => setExplicitMotion(true)} />}
       </main>
 
       {inspecting && <Inspector worker={inspecting} tools={state.tools[inspecting.id] ?? []} onClose={() => setSelected(null)} />}
@@ -381,8 +381,10 @@ function Conversation({
           const allowed = name === "motion" ? ["off", "calm", "full"] : ["off", "small", "tall"];
           if (!word || !allowed.includes(word) || second) tell(`Usage: ${usage}`);
           else {
-            if (name === "motion") onExplicitMotion();
-            change({ [name]: word } as Partial<Appearance>, () => `${name[0]!.toUpperCase()}${name.slice(1)} is now ${word}.`);
+            change({ [name]: word } as Partial<Appearance>, () => {
+              if (name === "motion") onExplicitMotion();
+              return `${name[0]!.toUpperCase()}${name.slice(1)} is now ${word}.`;
+            });
           }
         }
         return true;
@@ -1107,12 +1109,14 @@ function SettingsView({
   themes,
   mode,
   onAppearance,
+  onExplicitMotion,
 }: {
   settings: Settings;
   appearance: AppearanceState | null;
   themes: ThemeEntry[];
   mode: "dark" | "light";
   onAppearance: (change: Partial<Appearance>) => Promise<AppearanceState>;
+  onExplicitMotion: () => void;
 }) {
   const [permission, setPermission] = useState(typeof Notification === "undefined" ? "unsupported" : Notification.permission);
   const budget = settings.budget;
@@ -1164,7 +1168,7 @@ function SettingsView({
 
       <ModelsGroup />
 
-      {appearance && <AppearanceSection state={appearance} themes={themes} mode={mode} onChange={onAppearance} />}
+      {appearance && <AppearanceSection state={appearance} themes={themes} mode={mode} onChange={onAppearance} onExplicitMotion={onExplicitMotion} />}
 
       <h2 className="label">This browser</h2>
       <div className="rows">
