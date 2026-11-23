@@ -6,7 +6,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { resolveTheme } from "../src/theme/resolve.js";
 import { parseTheme } from "../src/theme/schema.js";
-import { cssVariables } from "../gui/src/theme.js";
+import { cssVariables, parsePaint, THEME_VARIABLES } from "../gui/src/theme.js";
 
 const resolve = (id: string, mode: "dark" | "light", accent: string | null = null) => {
   const { theme, errors } = parseTheme(id, readFileSync(`themes/${id}.json`, "utf8"));
@@ -86,4 +86,28 @@ test("a saved paint is read back, and a bad or oversized one is ignored", async 
   assert.equal(parsePaint(JSON.stringify({ vars: { background: "red" }, mode: "dark" })), null);
   assert.equal(parsePaint(JSON.stringify({ vars: { "--bg": 1 }, mode: "dark" })), null);
   assert.equal(parsePaint(JSON.stringify({ vars: { "--bg": "x".repeat(5000) }, mode: "dark" })), null);
+});
+
+test("a saved paint accepts only known variables holding plain colours", () => {
+  const paint = (vars: Record<string, string>) => parsePaint(JSON.stringify({ vars, mode: "dark" }));
+  assert.equal(paint({ "--sans": "#000000" }), null);
+  assert.equal(paint({ "--bg": "url(https://x)" }), null);
+  assert.equal(paint({ "--bg": "image-set(url(a) 1x)" }), null);
+  assert.equal(paint({ "--bg": "#000000; --sans: x" }), null);
+  assert.equal(paint({ "--bg": "color-mix(in srgb, url(a) 50%, black)" }), null);
+  assert.equal(paint({ "--bg": "rgb(0 0 0 / 5%) /* x */" }), null);
+  assert.equal(paint({ "--bg": `black${String.fromCharCode(92)}62 ` }), null);
+  assert.ok(paint({ "--bg": "#abc", "--card": "rgb(1 2 3 / 50%)", "--hover": "color-mix(in srgb, #111111 70%, #222222)" }));
+});
+
+test("everything cssVariables writes for the built-in themes is accepted back from the cache", () => {
+  for (const id of ["tacet", "safe", "aquarium", "forest", "night-sky", "rainy-city", "campfire", "deep-space"]) {
+    for (const mode of ["dark", "light"] as const) {
+      for (const accent of [null, "#e8478f"]) {
+        const vars = cssVariables(resolve(id, mode, accent), accent);
+        assert.deepEqual(Object.keys(vars).sort(), [...THEME_VARIABLES].sort());
+        assert.deepEqual(parsePaint(JSON.stringify({ vars, mode }))?.vars, vars, `${id} ${mode} ${accent}`);
+      }
+    }
+  }
 });

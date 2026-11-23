@@ -22,6 +22,14 @@ function onAccent(colour: string): string {
   return luminance > 0.42 ? "#101014" : "#ffffff";
 }
 
+/** The variables a theme sets, in one place so the saved-paint check cannot drift from what cssVariables writes. */
+export const THEME_VARIABLES = ["--bg", "--card", "--field", "--hover", "--border", "--border-strong", "--text", "--text-2", "--text-3", "--accent-base", "--accent", "--on-accent", "--green", "--green-tint", "--amber", "--amber-tint", "--red", "--red-tint", "--neutral-tint"] as const;
+type VariableName = (typeof THEME_VARIABLES)[number];
+
+const ATOM = "(?:#(?:[0-9a-fA-F]{3,4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})|rgba?\\([0-9 ,./%]+\\)|black|white|transparent)";
+const SHARE = "(?: [0-9]+(?:\\.[0-9]+)?%)?";
+const COLOUR = new RegExp(`^(?:${ATOM}|color-mix\\(in srgb, ${ATOM}${SHARE}, ${ATOM}${SHARE}\\))$`);
+
 const tint = (colour: string, percent: number) => `color-mix(in srgb, ${colour} ${percent}%, transparent)`;
 
 /**
@@ -29,7 +37,7 @@ const tint = (colour: string, percent: number) => `color-mix(in srgb, ${colour} 
  * A theme's accent is used as given in both modes. The light-mode darkening applies to the user's accent
  * override, and to the built-in tacet theme, whose look before themes existed was its accent darkened that way.
  */
-export function cssVariables(theme: ResolvedTheme, accentOverride: string | null): Record<string, string> {
+export function cssVariables(theme: ResolvedTheme, accentOverride: string | null): Record<VariableName, string> {
   const c = theme.colors as Record<Role, string>;
   const light = theme.mode === "light";
   const legacyTacet = theme.id === "tacet" && light;
@@ -91,7 +99,7 @@ export function parsePaint(text: string | null): { vars: Record<string, string>;
     if ((value.mode !== "dark" && value.mode !== "light") || typeof value.vars !== "object" || value.vars === null) return null;
     const vars: Record<string, string> = {};
     for (const [name, v] of Object.entries(value.vars)) {
-      if (!/^--[a-z0-9-]+$/.test(name) || typeof v !== "string" || v.length > 200) return null;
+      if (!(THEME_VARIABLES as readonly string[]).includes(name) || typeof v !== "string" || v.length > 200 || !COLOUR.test(v)) return null;
       vars[name] = v;
     }
     return { vars, mode: value.mode };
