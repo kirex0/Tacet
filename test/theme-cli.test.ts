@@ -149,7 +149,7 @@ describe("tacet theme", () => {
 
   it("the README's example theme passes check", () => {
     const readme = readFileSync(new URL("../README.md", import.meta.url), "utf8");
-    const match = /<!-- theme-example -->\s*```json\n([\s\S]*?)\n```/.exec(readme);
+    const match = /<!-- theme-example -->\s*```json\r?\n([\s\S]*?)\r?\n```/.exec(readme);
     assert.ok(match?.[1], "README.md has a fenced json block after <!-- theme-example -->");
     const { theme, errors, warnings } = parseTheme("pond", match[1]);
     assert.deepEqual([errors, warnings], [[], []]);
