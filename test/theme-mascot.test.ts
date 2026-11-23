@@ -269,3 +269,17 @@ test("custom is true only when the theme defines an animation; a colour alone do
   assert.equal(resolveMascot({ waiting: { frames: ["a"] } }, false).custom, true);
   assert.equal(resolveMascot({ color: "accent2", asleep: { frames: ["zz"] } }, true).custom, true);
 });
+
+test("his colour follows his state, and a theme's colour replaces only the working ones", async () => {
+  const { mascotRole } = await import("../src/theme/mascot.js");
+  assert.equal(mascotRole("waiting"), "accent");
+  assert.equal(mascotRole("conducting"), "accent");
+  assert.equal(mascotRole("thinking"), "accent2");
+  assert.equal(mascotRole("bow"), "success");
+  assert.equal(mascotRole("asleep"), "textFaint");
+  assert.equal(mascotRole("waiting", "warning"), "warning");
+  assert.equal(mascotRole("conducting", "warning"), "warning");
+  assert.equal(mascotRole("thinking", "warning"), "warning");
+  assert.equal(mascotRole("bow", "warning"), "success");
+  assert.equal(mascotRole("asleep", "warning"), "textFaint");
+});

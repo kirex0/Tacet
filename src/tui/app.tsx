@@ -5,7 +5,7 @@ import { effectiveMotion, sceneRows, type Appearance, type AppearanceState } fro
 import { isTerminalReply } from "../theme/detect.js";
 import { resolveTheme, type Capabilities } from "../theme/resolve.js";
 import { calmActive, workerGlyph } from "../theme/motion.js";
-import { bowsOn, mascotFrame, mascotMoving, mascotState, SLEEP_AFTER_MS } from "../theme/mascot.js";
+import { bowsOn, mascotFrame, mascotMoving, mascotRole, mascotState, SLEEP_AFTER_MS } from "../theme/mascot.js";
 import type { DisplayState } from "../theme/schema.js";
 import { createScene, type Scene } from "../theme/scene.js";
 import type { ResolvedScene } from "../theme/resolve.js";
@@ -617,7 +617,7 @@ export function App({ gateway, title, initialMessages = [], openUrl, caps, backg
   // At full the blink and the z's need a redraw even at rest, but a slow one.
   useAnimation({ interval: 200, isActive: mascotMoves && !mascotBusy });
   const mascot = mascotFrame(theme.mascot, mascotNow, now, motion, bowAt);
-  const mascotPaint = theme.mascot.role ? paint(theme, theme.mascot.role) : {};
+  const mascotPaint = paint(theme, mascotRole(mascotNow, theme.mascot.role));
   const sceneShown = Boolean(theme.scene) && (stripRows > 0 || idle);
   const sceneSize = { columns: size.columns, rows: idle ? Math.max(1, size.rows - 2) : stripRows };
   const { time } = useAnimation({ interval: 125, isActive: sceneShown });

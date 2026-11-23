@@ -272,7 +272,7 @@ A value is `#rrggbb`, one of the 16 ANSI names (`black`, `red`, `green`, `yellow
 
 **Motion.** An animation is `{ "frames": [...], "asciiFrames": [...], "interval": 200 }`. `interval` is milliseconds per frame, at least 80. `thinking` is the conductor's indicator. `worker` needs all eight states: `starting`, `running`, `waiting`, `stopping`, `idle`, `done`, `failed` and `stopped`. `finish.done` and `finish.failed` are optional and play once when a worker ends, for at most 1.2 seconds, before the row settles on that state's frames. Every frame of every `worker` and `finish` animation has the same width, at most 8 cells; `thinking` frames share one width, at most 8. A frame with any non-ASCII character needs `asciiFrames` of the same widths. With motion `off` the first frame of each state is shown.
 
-**Mascot.** A one-line conductor, `┣━•━•━┫`, who shows what Tacet is doing. `mascot` is optional and so is every key in it; an animation you leave out uses the built-in one. `color` is a role name such as `accent2`. The animations are written like the ones under Motion, and these six are the only ones:
+**Mascot.** A one-line conductor, `┣━•━•━┫`, who shows what Tacet is doing. `mascot` is optional and so is every key in it; an animation you leave out uses the built-in one. He is coloured by what he is doing: `accent` while waiting or conducting, `accent2` while thinking, `success` for the bow and `textFaint` asleep. `color` is a role name such as `warning` used instead while he is waiting, conducting or thinking. The animations are written like the ones under Motion, and these six are the only ones:
 
 | Animation | Plays |
 | --- | --- |

@@ -1,6 +1,6 @@
 import { useContext, useEffect, useRef, useState } from "react";
 import type { ConductorState, WorkerInfo } from "../../src/core/types.ts";
-import { mascotFrame, mascotMoving, mascotState, SLEEP_AFTER_MS } from "../../src/theme/mascot.ts";
+import { mascotFrame, mascotMoving, mascotRole, mascotState, SLEEP_AFTER_MS } from "../../src/theme/mascot.ts";
 import { displayState } from "../../src/theme/states.ts";
 import { MascotFigure, mascotIsText } from "./mascot-figure.tsx";
 import { MotionContext, useClock } from "./scene.tsx";
@@ -62,7 +62,8 @@ export function Mascot({ workers, conductor, bowAt, live, lines, cards, streamin
   }, [bowLeft > 0, bowAt]);
   if (!theme) return null;
   const { mascot } = theme;
-  const color = mascot.role ? theme.colors[mascot.role] : undefined;
+  // Out of touch with the gateway he says nothing about its state, so he wears no state colour either.
+  const color = live ? theme.colors[mascotRole(state, mascot.role)] : undefined;
   if (!text) return <MascotFigure state={state} motion={live ? motion : "calm"} bowMs={bowMs} color={color} />;
   const frame = live ? mascotFrame(mascot, state, time, motion, bowing ? time - elapsed : undefined) : mascotFrame(mascot, "waiting", 0, "calm");
   return (

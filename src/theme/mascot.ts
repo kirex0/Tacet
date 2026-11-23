@@ -109,3 +109,10 @@ export function mascotFrame(mascot: ResolvedMascot, state: MascotState, nowMs: n
       return motion === "calm" ? (frames.asleep.frames[0] ?? "") : frameAt(frames.asleep, nowMs);
   }
 }
+
+/** The colour role he wears: a bow is a success and sleep is faint whatever the theme says; its own colour replaces the rest. */
+export function mascotRole(state: MascotState, own?: Role): Role {
+  if (state === "asleep") return "textFaint";
+  if (state === "bow") return "success";
+  return own ?? (state === "thinking" ? "accent2" : "accent");
+}
