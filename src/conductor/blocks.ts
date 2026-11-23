@@ -9,9 +9,9 @@ export type BlockBody = Without<ChatBlock, "id">;
  * A validated `chat_block` call. Blocks the conductor writes itself are complete here;
  * `workers` and `changes` still name things only the gateway can check or look up.
  */
-export type BlockRequest = Exclude<BlockBody, { type: "changes" }> | { type: "changes"; workerId?: string; task?: string };
+export type BlockRequest = Exclude<BlockBody, { type: "changes" | "artifact" }> | { type: "changes"; workerId?: string; task?: string } | { type: "artifact"; workerId: string; fileId: string };
 
-export const BLOCK_TYPES = ["workers", "plan", "changes", "link", "table"] as const;
+export const BLOCK_TYPES = ["workers", "plan", "changes", "link", "table", "artifact"] as const;
 export const MAX_BLOCKS_PER_TURN = 4;
 
 const PLAN_STATUSES = ["done", "doing", "todo"] as const;
@@ -60,6 +60,9 @@ export function parseBlock(type: unknown, data: unknown): BlockRequest {
       if (workerId && task) throw new Error('give either "worker_id" or "task", not both');
       return { type: "changes", workerId, task };
     }
+    case "artifact":
+      // The title, path and kind are the gateway's to fill in from the worker's file list.
+      return { type: "artifact", workerId: required(data.worker_id, "worker_id"), fileId: required(data.file_id, "file_id") };
     case "plan": {
       const title = optional(data.title, "title", 80) ?? "Plan";
       const items = list(data.items, "items", 1, 12, "entries").map((item, index) => {

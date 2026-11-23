@@ -128,10 +128,49 @@ export interface WorkerUsage {
 export type WorkerUpdate =
   | { kind: "text"; text: string }
   | { kind: "thought"; text: string }
-  | { kind: "tool"; toolCallId: string; title?: string; toolKind?: string; status?: string; /** The call's arguments, shortened. */ input?: string }
+  | {
+      kind: "tool";
+      toolCallId: string;
+      title?: string;
+      toolKind?: string;
+      status?: string;
+      /** The call's arguments, shortened. */
+      input?: string;
+      /** Files the agent says this call touches, as it gave them. */
+      paths?: string[];
+      /** True when the call carried a diff, so it wrote to those files whatever its kind says. */
+      wrote?: boolean;
+    }
   | { kind: "plan"; entries: Array<{ content: string; status?: string }> }
   | { kind: "usage"; usage: WorkerUsage }
   | { kind: "other"; name: string };
+
+/** How a file is shown: a display class, not a MIME type. */
+export type FileKind = "document" | "diagram" | "image" | "code" | "data" | "media" | "other";
+
+/** One file a worker created, changed, deleted or declared. */
+export interface WorkerFile {
+  /** Stable for this worker and path: a short hash of the normalised path. */
+  id: string;
+  /** Relative to the worker's cwd, with forward slashes; the absolute path when outside it. */
+  path: string;
+  outside: boolean;
+  change: "created" | "modified" | "deleted";
+  kind: FileKind;
+  /** How Tacet learned of it. More than one may apply. */
+  sources: Array<"tool" | "git" | "scan" | "declared">;
+  /** Set when a worker or the conductor declared it with the artifact tool. */
+  artifact?: { title: string; description?: string };
+  /** True for a row that stands for a whole folder too large to list. */
+  folder?: boolean;
+  size: number | null;
+  binary: boolean;
+  added: number | null;
+  removed: number | null;
+  updatedAt: string;
+  /** Whether its content can still be read: the live file, a kept copy, or a branch. */
+  available: boolean;
+}
 
 export interface PermissionOption {
   optionId: string;
@@ -279,7 +318,8 @@ export interface Card {
 /** A structured block the conductor attached to a reply. Data only: front ends render every field as text. */
 export type ChatBlock = { id: string } & (
   | { type: "workers"; task: string; title: string }
-  | { type: "changes"; title: string; branch: string; files: Array<{ path: string; added: number | null; removed: number | null }>; truncated: boolean }
+  | { type: "changes"; title: string; branch: string; files: Array<{ path: string; added: number | null; removed: number | null }>; truncated: boolean; /** Set when these are one worker's changes, so a row can open the file. */ workerId?: string }
+  | { type: "artifact"; workerId: string; fileId: string; title: string; path: string; kind: FileKind }
   | { type: "plan"; title: string; items: Array<{ text: string; status: "done" | "doing" | "todo" }> }
   | { type: "link"; title: string; url: string; source?: string; state?: string }
   | { type: "table"; title?: string; columns: string[]; rows: string[][] }
@@ -314,6 +354,8 @@ export type GatewayEventBody =
   | { type: "worker.log"; workerId: string; line: string }
   | { type: "worker.report"; workerId: string; report: WorkerReport }
   | { type: "worker.checks"; workerId: string; verification: Verification }
+  /** A worker's file list changed. A signal only: the list is read from the API. */
+  | { type: "worker.files"; workerId: string; total: number; artifacts: number }
   | { type: "worker.stuck"; workerId: string; stuck?: Stuck }
   | { type: "worker.review"; workerId: string; review?: Review }
   | { type: "pr.changed"; pr: PullRequest; note: string }

@@ -144,7 +144,8 @@ export function workerBrief(taskId: string, brief: string, extras: BriefExtras =
 You have two tools from the "tacet-worker" MCP server:
 - report(summary, status): when you finish, or are blocked and cannot continue, call it exactly once with a short summary of what you did and found, then end your turn. Use status "done" or "blocked". Status "progress" is for interim notes during long work.
 - ask(question, category?, options?, recommendation?): when you need a decision that the task does not give you, such as acceptance criteria or scope, ask instead of guessing. Then end your turn; the answer arrives as your next message. Do not ask about things you can find out yourself.
-- lesson(text): if you had to find out something about this project that the next worker would otherwise have to find out again, such as how its tests are really run, a convention that is not written down, or a trap you fell into, record it in one sentence. The human decides whether it is kept. Do not record anything about this one task.`,
+- lesson(text): if you had to find out something about this project that the next worker would otherwise have to find out again, such as how its tests are really run, a convention that is not written down, or a trap you fell into, record it in one sentence. The human decides whether it is kept. Do not record anything about this one task.
+- artifact(title, path or content with name, description?): optional. Files you create or change are shown to the human anyway; call it only to point at one worth reading, such as a plan, a spec or a diagram.`,
   ];
   if (extras.rules?.length) {
     parts.push(`Standing rules from the human. Follow them:\n${extras.rules.map((rule) => `- ${rule}`).join("\n")}`);

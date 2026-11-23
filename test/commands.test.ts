@@ -31,7 +31,7 @@ test("a bare slash lists the commands for the surface, then the workflows", () =
   assert.equal(tui.from, 0);
   assert.deepEqual(
     tui.items.map((i) => i.label),
-    ["/help", "/clear", "/model", "/schedules", "/theme", "/motion", "/scene", "/stop", "/a", "/ui", "/review", "/ship"],
+    ["/help", "/clear", "/model", "/schedules", "/theme", "/motion", "/scene", "/stop", "/a", "/ui", "/files", "/review", "/ship"],
   );
   assert.deepEqual(tui.items.filter((i) => i.group === "Workflows").map((i) => i.detail), ["Review a change", undefined]);
   assert.ok(!labels("/", { surface: "gui" })!.includes("/ui"), "/ui is terminal only");

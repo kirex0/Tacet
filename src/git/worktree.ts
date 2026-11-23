@@ -60,6 +60,15 @@ export async function prepareWorkspace(projectRoot: string, taskId: string, work
   }
 }
 
+/** True when a worktree holds only what is committed: no changes, no untracked files and no ignored ones. */
+export async function holdsOnlyCommitted(cwd: string): Promise<boolean> {
+  try {
+    return (await git(cwd, "status", "--porcelain", "--ignored")) === "";
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Removes a stopped worker's worktree and branch when it left nothing behind:
  * no uncommitted changes and no commits of its own. Anything with work in it is kept.
