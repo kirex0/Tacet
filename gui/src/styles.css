@@ -1,5 +1,6 @@
 /*
- * Two themes: dark (near black, the default) and light.
+ * The colours below are the built-in tacet theme, dark, as a fallback before the gateway has said which theme is chosen.
+ * Once it has, theme.ts sets them on the root from the theme's roles, in the mode in use.
  * The page is the darkest (or lightest) surface; cards sit on it one step towards grey. Colour comes
  * from small tinted tiles and status dots; the blue accent is for what you can act on.
  */
@@ -39,26 +40,10 @@
 }
 
 :root[data-theme="light"] {
-  --bg: #ffffff;
-  --card: #f3f3f5;
-  --field: #ffffff;
-  --hover: #ededf0;
-  --border: #e1e1e6;
-  --border-strong: #c9c9d1;
-  --text: #17171b;
-  --text-2: #5a5a66;
-  --text-3: #868692;
-  --accent: color-mix(in srgb, var(--accent-base) 86%, black);
+  /* Colours come from the chosen theme (see theme.ts); only what is derived from the accent, and the shadow, are per mode here. */
   --accent-strong: color-mix(in srgb, var(--accent-base) 72%, black);
   --accent-fg: color-mix(in srgb, var(--accent-base) 80%, black);
   --accent-tint: color-mix(in srgb, var(--accent-base) 13%, transparent);
-  --green: #1c9558;
-  --green-tint: rgb(28 149 88 / 12%);
-  --amber: #b06f0c;
-  --amber-tint: rgb(214 148 30 / 18%);
-  --red: #cf4a3c;
-  --red-tint: rgb(207 74 60 / 10%);
-  --neutral-tint: rgb(23 23 27 / 7%);
   --shadow: 0 16px 40px -22px rgb(23 23 27 / 30%);
   color-scheme: light;
 }
@@ -518,6 +503,32 @@ nav {
   background: var(--card);
   border-color: var(--border);
   color: var(--text);
+}
+.worker-name {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+.glyph {
+  font-family: var(--mono);
+  font-size: 12.5px;
+  color: var(--accent-fg);
+  white-space: pre;
+  flex: none;
+}
+.worker[data-phase="waiting"] .glyph {
+  color: var(--amber);
+}
+.worker[data-phase="failed"] .glyph {
+  color: var(--red);
+}
+.worker[data-phase="ready"] .glyph,
+.worker[data-phase="stopped"] .glyph {
+  color: var(--text-3);
+}
+.conductor-status .glyph {
+  margin-right: 6px;
 }
 .worker-phase {
   font-size: 12px;
@@ -1891,3 +1902,51 @@ button.run-worker:hover:not(:disabled) {
   margin-top: 2px;
 }
 
+
+/* ---- appearance ---------------------------------------------------------- */
+
+.theme-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+  gap: 12px;
+  margin-bottom: 16px;
+}
+.theme-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  text-align: left;
+  padding: 14px;
+  background: var(--card);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: var(--r-card);
+}
+.theme-card:hover:not(:disabled) {
+  background: var(--hover);
+}
+.theme-card[aria-pressed="true"] {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+.theme-card .quiet {
+  font-size: 12.5px;
+  font-weight: 400;
+}
+.theme-swatches {
+  display: flex;
+  gap: 4px;
+}
+.theme-swatches span {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  box-shadow: 0 0 0 1px var(--border-strong);
+}
+.theme-problems {
+  display: grid;
+  gap: 4px;
+  margin-bottom: 16px;
+  font-size: 13px;
+}

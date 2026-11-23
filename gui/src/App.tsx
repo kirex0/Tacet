@@ -8,20 +8,29 @@ import { clock, DecisionCard, Icon, PHASE_LABEL, PHASE_TONE, phaseOf, Prose, Res
 
 const REVIEW_LABEL = { running: "in progress", approved: "approved", changes_requested: "changes requested", unclear: "no clear verdict" } as const;
 import { finishedSince, readSeen, Schedules, writeSeen } from "./schedules.tsx";
-import { api, useGateway, type Line, type Settings, type State } from "./store.ts";
-import { ACCENTS, applyAccent, applyTheme, storedAccent, storedTheme, type Theme } from "./theme.ts";
+import { api, useGateway, type Line, type Settings, type State, type ThemeEntry } from "./store.ts";
+import { AppearanceSection, useAppearance } from "./appearance.tsx";
+import { MotionContext, ThinkingGlyph, WorkerGlyph } from "./scene.tsx";
+import type { AppearanceState, Appearance } from "../../src/theme/appearance.ts";
+import { calmActive } from "../../src/theme/motion.ts";
 
 type View = "conversation" | "board" | "rules" | "schedules" | "settings";
 
 const STARTERS = ["Start on a ticket: paste its link", "Run two tasks in parallel", "From now on, always…", "What is everyone working on?"];
 
 export function App() {
-  const { state, settings, connection } = useGateway();
+  const { state, settings, connection, themes, setAppearance } = useGateway();
   const [view, setView] = useState<View>("conversation");
   const [selected, setSelected] = useState<string | null>(null);
   /** A schedule to show open when the Schedules screen is reached through a /schedules command. */
   const [expand, setExpand] = useState<string | undefined>();
-  const [theme, setTheme] = useState<Theme>(storedTheme);
+  /** Set once /motion is typed here: an explicit choice beats the device's reduced-motion setting. */
+  const [explicitMotion, setExplicitMotion] = useState(false);
+  const { theme, mode, motion } = useAppearance(state.appearance, explicitMotion);
+  const motionValue = useMemo(
+    () => ({ theme, motion, calm: motion !== "off" && calmActive(Object.values(state.workers), state.conductor, false) }),
+    [theme, motion, state.workers, state.conductor],
+  );
   const waiting = state.cards.length;
   const [seen, setSeen] = useState(readSeen);
   const unseenRuns = finishedSince(state.runs, seen);
@@ -41,9 +50,8 @@ export function App() {
     writeSeen(seen);
   }, [seen]);
 
-  const chooseTheme = (next: Theme) => {
-    setTheme(next);
-    applyTheme(next, true);
+  const switchMode = () => {
+    setAppearance({ mode: mode === "dark" ? "light" : "dark" }).catch(() => {});
   };
 
   if (connection === "signed-out") {
@@ -96,6 +104,7 @@ export function App() {
             : "Quiet";
 
   return (
+    <MotionContext.Provider value={motionValue}>
     <div className={inspecting ? "shell inspecting" : "shell"}>
       <aside className="side">
         <div className="brand">
@@ -129,17 +138,30 @@ export function App() {
             <StatusDot phase={connection === "live" ? state.conductor : "failed"} />
             <div>
               <strong>Conductor</strong>
-              <span>{conductorLine}</span>
+              <span>
+                {(state.conductor === "thinking" || state.conductor === "starting") && connection === "live" && <ThinkingGlyph />}
+                {conductorLine}
+              </span>
             </div>
           </div>
-          <button className="icon-button" onClick={() => chooseTheme(theme === "dark" ? "light" : "dark")} aria-label={`Switch to ${theme === "dark" ? "light" : "dark"} theme`}>
-            <Icon name={theme === "dark" ? "sun" : "moon"} />
+          <button className="icon-button" onClick={switchMode} aria-label={`Switch to ${mode === "dark" ? "light" : "dark"} mode`}>
+            <Icon name={mode === "dark" ? "sun" : "moon"} />
           </button>
         </footer>
       </aside>
 
       <main className="stage">
-        {view === "conversation" && <Conversation state={state} models={state.models ?? settings.models} workers={workers} schedules={state.schedules} onView={go} onOpenWorker={setSelected} />}
+        {view === "conversation" && <Conversation
+            state={state}
+            models={state.models ?? settings.models}
+            workers={workers}
+            schedules={state.schedules}
+            themes={themes}
+            onAppearance={setAppearance}
+            onExplicitMotion={() => setExplicitMotion(true)}
+            onView={go}
+            onOpenWorker={setSelected}
+          />}
         {view === "board" && (
           <Board
             workers={workers}
@@ -163,11 +185,12 @@ export function App() {
             }}
           />
         )}
-        {view === "settings" && <SettingsView settings={settings} theme={theme} onTheme={chooseTheme} />}
+        {view === "settings" && <SettingsView settings={settings} appearance={state.appearance} themes={themes} mode={mode} onAppearance={setAppearance} />}
       </main>
 
       {inspecting && <Inspector worker={inspecting} tools={state.tools[inspecting.id] ?? []} onClose={() => setSelected(null)} />}
     </div>
+    </MotionContext.Provider>
   );
 }
 
@@ -204,7 +227,10 @@ function WorkerList({ workers, selected, onSelect }: { workers: WorkerInfo[]; se
             return (
               <button key={worker.id} className="worker" aria-pressed={selected === worker.id} data-phase={phase} onClick={() => onSelect(worker.id)}>
                 <StatusDot phase={phase} />
-                <span>{worker.agent}</span>
+                <span className="worker-name">
+                  {worker.agent}
+                  <WorkerGlyph worker={worker} />
+                </span>
                 <span className="worker-phase">{worker.stopping ? "Stopping" : worker.stuck ? "Stuck?" : worker.verification?.status === "running" ? "Checking" : PHASE_LABEL[phase]}</span>
               </button>
             );
@@ -223,6 +249,9 @@ function Conversation({
   models,
   workers,
   schedules,
+  themes,
+  onAppearance,
+  onExplicitMotion,
   onView,
   onOpenWorker,
 }: {
@@ -230,6 +259,9 @@ function Conversation({
   models: ModelSettings;
   workers: WorkerInfo[];
   schedules: ScheduleInfo[];
+  themes: ThemeEntry[];
+  onAppearance: (change: Partial<Appearance>) => Promise<AppearanceState>;
+  onExplicitMotion: () => void;
   onView: (view: View, schedule?: string) => void;
   onOpenWorker: (workerId: string) => void;
 }) {
@@ -284,8 +316,9 @@ function Conversation({
         schedules: schedules.map((s) => ({ name: s.name, paused: s.paused })),
         workers: workers.filter((w) => w.state !== "stopped" && w.state !== "failed").map((w) => ({ id: w.id, taskId: w.taskId, state: w.state })),
         hasTextCard: state.cards.some((card) => card.allowText),
+        themes: themes.filter((t) => !t.problems?.length).map((t) => ({ id: t.id, name: t.name })),
       }),
-    [text, flows, catalogue, conductorProfile, schedules, workers, state.cards],
+    [text, flows, catalogue, conductorProfile, schedules, workers, state.cards, themes],
   );
   // Esc closes the list for this text only: any change to the text opens it again, even back to the same words.
   useEffect(() => {
@@ -322,6 +355,36 @@ function Conversation({
         const name = parsed.command.name;
         if (name === "help") setLocal((all) => [...all, { id: localId.current++, after: lastSeq.current, kind: "help" }]);
         else onView(name);
+        return true;
+      }
+      case "theme":
+      case "motion":
+      case "scene": {
+        const name = parsed.command.name;
+        const usage = parsed.command.usage;
+        const [word, second, ...extra] = args.split(/\s+/).filter(Boolean);
+        const change = (patch: Partial<Appearance>, done: (next: AppearanceState) => string) =>
+          onAppearance(patch)
+            .then((next) => tell(done(next)))
+            .catch((problem: Error) => tell(`${problem.message}\nUsage: ${usage}`));
+        if (name === "theme" && !word) {
+          const rows = themes.filter((t) => !t.problems?.length).map((t) => `${t.id === state.appearance?.theme.id ? "•" : " "} ${t.id} (${t.name}, ${t.source})`);
+          tell(`${rows.join("\n")}\nSwitch with ${usage}, or /theme mode auto|dark|light. The Settings screen shows them too.`);
+        } else if (name === "theme" && word === "mode") {
+          const next = second as Appearance["mode"];
+          if (!["auto", "dark", "light"].includes(next) || extra.length) tell("Usage: /theme mode auto|dark|light");
+          else change({ mode: next }, () => `Mode is now ${next}.`);
+        } else if (name === "theme") {
+          if (second) tell(`Usage: ${usage}`);
+          else change({ theme: word! }, (next) => `Theme is now ${next.theme.file.name}.`);
+        } else {
+          const allowed = name === "motion" ? ["off", "calm", "full"] : ["off", "small", "tall"];
+          if (!word || !allowed.includes(word) || second) tell(`Usage: ${usage}`);
+          else {
+            if (name === "motion") onExplicitMotion();
+            change({ [name]: word } as Partial<Appearance>, () => `${name[0]!.toUpperCase()}${name.slice(1)} is now ${word}.`);
+          }
+        }
         return true;
       }
       case "model": {
@@ -1038,14 +1101,20 @@ function Rules({ rules, settings }: { rules: Rule[]; settings: Settings }) {
   );
 }
 
-function SettingsView({ settings, theme, onTheme }: { settings: Settings; theme: Theme; onTheme: (theme: Theme) => void }) {
+function SettingsView({
+  settings,
+  appearance,
+  themes,
+  mode,
+  onAppearance,
+}: {
+  settings: Settings;
+  appearance: AppearanceState | null;
+  themes: ThemeEntry[];
+  mode: "dark" | "light";
+  onAppearance: (change: Partial<Appearance>) => Promise<AppearanceState>;
+}) {
   const [permission, setPermission] = useState(typeof Notification === "undefined" ? "unsupported" : Notification.permission);
-  const [accent, setAccent] = useState(storedAccent);
-  const chooseAccent = (colour: string) => {
-    setAccent(colour);
-    applyAccent(colour, true);
-  };
-  const preset = ACCENTS.find(([, colour]) => colour.toLowerCase() === accent.toLowerCase());
   const budget = settings.budget;
   const facts: Array<[string, string]> = [
     ["Conductor", settings.conductorProfile ?? "none"],
@@ -1095,41 +1164,10 @@ function SettingsView({ settings, theme, onTheme }: { settings: Settings; theme:
 
       <ModelsGroup />
 
+      {appearance && <AppearanceSection state={appearance} themes={themes} mode={mode} onChange={onAppearance} />}
+
       <h2 className="label">This browser</h2>
       <div className="rows">
-        <div className="card row">
-          <Tile tone="accent">
-            <Icon name={theme === "dark" ? "moon" : "sun"} size={22} />
-          </Tile>
-          <div className="row-main">
-            <strong>Appearance</strong>
-            <p>{theme === "dark" ? "Dark, near black" : "Light"}</p>
-          </div>
-          <div className="segmented" role="group" aria-label="Appearance">
-            {(["dark", "light"] as const).map((option) => (
-              <button key={option} aria-pressed={theme === option} onClick={() => onTheme(option)}>
-                {option[0]!.toUpperCase() + option.slice(1)}
-              </button>
-            ))}
-          </div>
-        </div>
-        <div className="card row">
-          <Tile tone="accent">
-            <Icon name="spark" size={22} />
-          </Tile>
-          <div className="row-main">
-            <strong>Accent colour</strong>
-            <p>{preset ? preset[0] : `Custom ${accent}`}</p>
-          </div>
-          <div className="swatches" role="group" aria-label="Accent colour">
-            {ACCENTS.map(([name, colour]) => (
-              <button key={colour} className="swatch" style={{ background: colour }} aria-label={name} aria-pressed={preset?.[1] === colour} onClick={() => chooseAccent(colour)} />
-            ))}
-            <label className="swatch custom" aria-label="Choose a custom colour" title="Custom colour">
-              <input type="color" value={accent} onChange={(e) => chooseAccent(e.target.value)} />
-            </label>
-          </div>
-        </div>
         <div className="card row">
           <Tile tone="green">
             <Icon name="bell" size={22} />
