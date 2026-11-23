@@ -3,7 +3,7 @@
  * a worker row that stays inside its pane. Kept apart from app.tsx so it can be tested without Ink.
  */
 import { createContext } from "react";
-import type { WorkerInfo } from "../core/types.js";
+import type { ConductorState, WorkerInfo } from "../core/types.js";
 import type { ResolvedTheme } from "../theme/resolve.js";
 import type { DisplayState, Role } from "../theme/schema.js";
 import { displayState } from "../theme/states.js";
@@ -74,4 +74,16 @@ export function workerRow(theme: ResolvedTheme, worker: WorkerInfo, glyph: strin
 export function borderProps(theme: ResolvedTheme, role: Role): { borderStyle: ResolvedTheme["borders"]; borderColor?: string; borderDimColor?: boolean } {
   const { color, dimColor } = paint(theme, role);
   return { borderStyle: theme.borders, ...(color ? { borderColor: color } : {}), ...(dimColor ? { borderDimColor: true } : {}) };
+}
+
+/** When "thinking" began: the moment the conductor left idle, kept through later busy states. */
+export function thinkingSince(before: { state: ConductorState; since: number }, next: ConductorState, at: number, fallback = Date.now()): number {
+  if (next === "idle") return 0;
+  if (before.state !== "idle" && before.since > 0) return before.since;
+  return Number.isNaN(at) ? fallback : at;
+}
+
+/** True only for an event stamped after the mount; a time that cannot be read counts as old. */
+export function isFresh(at: string, mountedAt: number): boolean {
+  return Date.parse(at) > mountedAt;
 }
