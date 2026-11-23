@@ -1,0 +1,44 @@
+/**
+ * The word and colour the GUI gives a worker. Both come from the shared display state, so a worker reads the same
+ * here as in the terminal: stopped after reporting done is reported, and a worker that is waiting is waiting.
+ */
+import type { WorkerInfo } from "../../src/core/types.ts";
+import type { DisplayState } from "../../src/theme/schema.ts";
+import { displayState } from "../../src/theme/states.js";
+
+/** What a worker is doing, in the one word shown to people. */
+export type Phase = "working" | "waiting" | "ready" | "stopped" | "failed";
+
+export type Tone = "accent" | "green" | "amber" | "red" | "neutral";
+
+// The terminal's colour for each state, in the GUI's words: accent, amber, green, red and neutral.
+const PHASE_OF_STATE: Record<DisplayState, Phase> = {
+  starting: "working",
+  running: "working",
+  stopping: "working",
+  waiting: "waiting",
+  idle: "ready",
+  done: "ready",
+  failed: "failed",
+  stopped: "stopped",
+};
+
+export function phaseOf(worker: Pick<WorkerInfo, "state" | "waitingOn" | "stopping" | "lastReport">): Phase {
+  return PHASE_OF_STATE[displayState(worker)];
+}
+
+export const PHASE_LABEL: Record<Phase, string> = {
+  working: "Working",
+  waiting: "Waiting on you",
+  ready: "Reported",
+  stopped: "Closed",
+  failed: "Failed",
+};
+
+export const PHASE_TONE: Record<Phase, Tone> = {
+  working: "accent",
+  waiting: "amber",
+  ready: "green",
+  stopped: "neutral",
+  failed: "red",
+};

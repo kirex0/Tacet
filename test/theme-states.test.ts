@@ -8,6 +8,7 @@ import type { WorkerInfo } from "../src/core/types.js";
 import { DEFAULT_APPEARANCE, effectiveMotion, parseAppearance, sceneRows } from "../src/theme/appearance.js";
 import { DISPLAY_STATES } from "../src/theme/schema.js";
 import { displayState, isActive } from "../src/theme/states.js";
+import { PHASE_LABEL, PHASE_TONE, phaseOf } from "../gui/src/phase.js";
 
 type W = Pick<WorkerInfo, "state" | "waitingOn" | "stopping" | "lastReport">;
 const report = (status: "done" | "progress" | "blocked" | "stopped") => ({ status, summary: "", structured: true, at: "2026-01-01T00:00:00Z" });
@@ -70,4 +71,29 @@ test("scene rows", () => {
   assert.equal(sceneRows({ ...base, scene: "tall" }, "full", { columns: 100, rows: 29 }), 0);
   assert.equal(sceneRows({ ...base, scene: "small" }, "full", { columns: 79, rows: 40 }), 0);
   assert.equal(sceneRows({ ...base, scene: "off" }, "full", { columns: 100, rows: 40 }), 0);
+});
+
+test("the GUI's phase, label and tone follow the same states as the terminal", () => {
+  const cases: Array<[W, string, string, string]> = [
+    // input, display state, GUI label, GUI tone
+    [{ state: "starting" }, "starting", "Working", "accent"],
+    [{ state: "running" }, "running", "Working", "accent"],
+    [{ state: "running", stopping: true }, "stopping", "Working", "accent"],
+    [{ state: "running", waitingOn: "q" }, "waiting", "Waiting on you", "amber"],
+    [{ state: "idle" }, "idle", "Reported", "green"],
+    [{ state: "idle", lastReport: report("done") }, "done", "Reported", "green"],
+    // Stopped after reporting done is a success in the terminal, so it is here.
+    [{ state: "stopped", lastReport: report("done") }, "done", "Reported", "green"],
+    [{ state: "stopped" }, "stopped", "Closed", "neutral"],
+    [{ state: "stopped", lastReport: report("blocked") }, "stopped", "Closed", "neutral"],
+    [{ state: "failed" }, "failed", "Failed", "red"],
+    // Waiting wins over the gateway state, as in the terminal.
+    [{ state: "failed", waitingOn: "q" }, "waiting", "Waiting on you", "amber"],
+  ];
+  for (const [worker, state, label, tone] of cases) {
+    assert.equal(displayState(worker), state, JSON.stringify(worker));
+    const phase = phaseOf(worker);
+    assert.equal(PHASE_LABEL[phase], label, JSON.stringify(worker));
+    assert.equal(PHASE_TONE[phase], tone, JSON.stringify(worker));
+  }
 });

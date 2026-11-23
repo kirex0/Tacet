@@ -158,7 +158,7 @@ The choice is shared by the terminal UI and the web GUI and by every project, an
   "idleMinutes": 5, "paintBackground": false, "accent": null }
 ```
 
-`paintBackground` makes the terminal UI paint the theme's `bg` and `surface` colours; by default it keeps your terminal's own background. `accent` replaces the theme's `accent` colour. A running Tacet picks up a change made by another Tacet, or by editing the file. If the chosen theme cannot be found, for example a project theme seen from another project, the `tacet` theme is shown and the file is left alone.
+`paintBackground` makes the terminal UI paint the theme's `bg` and `surface` colours; by default it keeps your terminal's own background. `accent` replaces the theme's `accent` colour. A running Tacet picks up a change made by another Tacet, or by editing the file. If the chosen theme cannot be found, for example a project theme seen from another project, the `tacet` theme is shown and the file is left alone. A throwaway run (`--memory`) starts from your saved look but never writes it: what you change there lasts until it closes.
 
 ### Motion
 
@@ -182,7 +182,7 @@ Colour and ASCII support are detected once at start. `NO_COLOR` turns colour off
 | Your themes | `~/.tacet/themes/*.json` |
 | A project's themes | `<project>/.tacet/themes/*.json` |
 
-A project theme replaces a user theme of the same id, which replaces a built-in one. The id is the file name: lower-case letters, digits and hyphens, at most 40 characters. The folders are watched while Tacet runs, so a saved change shows within a second. A file that fails to load keeps its last good version in use, and Tacet prints one line naming the file and the first problem.
+A project theme replaces a user theme of the same id, which replaces a built-in one. The id is the file name: lower-case letters, digits and hyphens, at most 40 characters. The folders are watched while Tacet runs, so a saved change shows within a second. A file that fails to load keeps its last good version in use, and Tacet says so with one line naming the file and the first problem, in the terminal UI and in the web GUI's chat. A broken file in `~/.tacet/themes` or a project does not hide the working theme of the same id below it: that one stays listed and usable, with the problem shown beneath it.
 
 ### Writing a theme
 
@@ -192,7 +192,7 @@ tacet theme check ~/.tacet/themes/mine.json
 tacet theme preview mine      # the scene, full screen, with pretend workers
 ```
 
-`new` starts from the `tacet` theme's colours and motion plus a minimal scene. `check` prints `ok` or each problem as `error <path>: <message>`, then each warning, then every animation's frames in brackets and a still of the scene after six seconds. It exits 0 when there are no errors (warnings allowed), 1 when there are, and 2 when it could not read the file. `list` shows every theme and where it comes from.
+`new` starts from the `tacet` theme's colours and motion plus a minimal scene. `check` prints `ok` or each problem as `error <path>: <message>`, then each warning, then every animation's frames in brackets and a still of the scene after six seconds. It exits 0 when there are no errors (warnings allowed), 1 when there are, and 2 when it could not read the file. `list` shows every theme and where it comes from, and a line for each file that could not be loaded, including one that is being overridden by a working theme of the same id. `new` refuses ids that are device names on Windows (`con`, `prn`, `aux`, `nul`, `com1` to `com9`, `lpt1` to `lpt9`), so a theme made on one machine works on another.
 
 Files are plain JSON, with no comments. A backslash in art is written `\\` (two characters). This is a complete theme that passes `tacet theme check`:
 
@@ -246,7 +246,7 @@ Files are plain JSON, with no comments. A backslash in art is written `\\` (two 
 
 #### Reference
 
-**Top level.** `tacetTheme` (always `1`), `name`, optional `description` and `author`, `colors`, optional `ansi16`, `borders`, optional `glyphs` and `glyphsAscii`, `motion`, optional `scene`. Unknown keys are ignored with a warning, so a file written for a later version still loads; a `tacetTheme` above 1 is refused.
+**Top level.** `tacetTheme` (always `1`), `name` (at most 60 characters), optional `description` (at most 200) and `author` (at most 60), all one line of printable, one-cell characters like the art below, `colors`, optional `ansi16`, `borders`, optional `glyphs` and `glyphsAscii`, `motion`, optional `scene`. Unknown keys are ignored with a warning, so a file written for a later version still loads; a `tacetTheme` above 1 is refused.
 
 **Colours.** `colors` has `dark`, `light` or both; a theme with one is offered only in that mode. Each set needs these roles:
 
@@ -268,7 +268,7 @@ A value is `#rrggbb`, one of the 16 ANSI names (`black`, `red`, `green`, `yellow
 
 **Scene.** The scene is used at motion `full`. It is built from these parts, all optional:
 
-- **Sprites.** Wherever a sprite is wanted it is `{ "art": [...lines] }` or `{ "frames": [[...lines], ...], "interval": 700 }`, with optional `color`, `mask` and `left`. A space in the art is transparent. `mask` has the same shape as the art; each letter names an entry of `palette`, and a space in the mask means the sprite's `color` (default `text`). `left` is the art used when moving left; without it the same art is used both ways.
+- **Sprites.** Wherever a sprite is wanted it is `{ "art": [...lines] }` or `{ "frames": [[...lines], ...], "interval": 700 }`, with optional `color`, `mask` and `left`. A space in the art is transparent. `mask` has the same shape as the art; each letter names an entry of `palette`, and a space in the mask means the sprite's `color` (default `text`). `left` is the art used when moving left; without it the same art is used both ways. A `left` sprite has no `left` of its own.
 - **`palette`.** Single characters mapped to a role, a colour, or `{ "dark": ..., "light": ... }`. Wherever a scene takes a `color`, the value is a palette letter, a role or a colour.
 - **`layers`.** Drawn in order, later ones in front. `place` is `top` or `bottom` and `offset` moves the layer that many rows away from that edge. `repeat` is `once` (with `align` of `left`, `center` or `right`), `tile`, or `scatter` (with `gap`, a range of columns between copies, fixed for the session). A layer is skipped when the strip is shorter than its `minHeight`, by default the art's height plus `offset`. `frames` and `interval` animate it in place; `scroll` moves it sideways in cells per second.
 - **`effects`.** Four built-in particle systems, each with `color`, `glyphs`, `density` (0 to 1), `speed` (cells per second), and `span` and `area` (horizontal and vertical extent as fractions of the strip):
@@ -281,8 +281,8 @@ A value is `#rrggbb`, one of the 16 ANSI names (`black`, `red`, `green`, `yellow
   | `waves` | `pattern` scrolls along one row, `row` being `top` or `bottom`: water, grass. |
 
 - **`actors`.** The workers. Each active worker gets one of `sprites`, chosen by a hash of its id so it keeps it. `path` is `swim` (back and forth anywhere), `walk` (along the bottom row), `float` (slow drift in the upper half) or `still`; a waiting worker stops moving. `leave.done` and `leave.failed` say how it goes when its worker ends: `dart`, `sink`, `fly`, `fall` or `fade`. A worker that is stopped fades out. With `label: true` the task id is drawn beside the sprite when there is room. At most 12 actors are drawn.
-- **`visitors`.** Pass through now and then: `{ "sprite": ..., "path": "cross", "from": "either", "every": [90, 240] }`. `every` is a range in seconds; `path` is `cross`, `rise` or `fall`; `from` is `left`, `right` or `either`.
-- **`celebrate`.** Runs when a pull request merges or a worker's checks pass: `{ "sprite": ..., "path": "cross", "count": 9 }` sends `count` copies through the strip once, in under 2 seconds.
+- **`visitors`.** Pass through now and then: `{ "sprite": ..., "path": "cross", "from": "either", "every": [90, 240] }`. `every` is a range in seconds; `path` is `cross`, `rise` or `fall`; `from` is `left`, `right` or `either`, and when it is left out it is `either` if the sprite has `left` art and `left` if it does not.
+- **`celebrate`.** Runs when a pull request merges or a worker's checks pass: `{ "sprite": ..., "path": "cross", "count": 9 }` sends `count` copies (1 to 50) through the strip once, in under 2 seconds. `path` is `cross`, `rise` or `fall`, as for visitors.
 
 Scene art should be plain ASCII.
 

@@ -1,34 +1,9 @@
 import { Fragment, useState, type ReactNode } from "react";
 import type { Card, WorkerInfo } from "../../src/core/types.ts";
 import { api } from "./store.ts";
+import type { Phase, Tone } from "./phase.ts";
 
-/** What a worker is doing, in the one word shown to people. */
-export type Phase = "working" | "waiting" | "ready" | "stopped" | "failed";
-
-export function phaseOf(worker: WorkerInfo): Phase {
-  if (worker.state === "failed") return "failed";
-  if (worker.state === "stopped") return "stopped";
-  if (worker.waitingOn) return "waiting";
-  return worker.state === "idle" ? "ready" : "working";
-}
-
-export const PHASE_LABEL: Record<Phase, string> = {
-  working: "Working",
-  waiting: "Waiting on you",
-  ready: "Reported",
-  stopped: "Closed",
-  failed: "Failed",
-};
-
-export type Tone = "accent" | "green" | "amber" | "red" | "neutral";
-
-export const PHASE_TONE: Record<Phase, Tone> = {
-  working: "accent",
-  waiting: "amber",
-  ready: "green",
-  stopped: "neutral",
-  failed: "red",
-};
+export { PHASE_LABEL, PHASE_TONE, phaseOf, type Phase, type Tone } from "./phase.ts";
 
 const ICONS = {
   chat: <path d="M4 6.5A2.5 2.5 0 0 1 6.5 4h11A2.5 2.5 0 0 1 20 6.5v7a2.5 2.5 0 0 1-2.5 2.5H11l-4.5 3.5V16A2.5 2.5 0 0 1 4 13.5z" />,
