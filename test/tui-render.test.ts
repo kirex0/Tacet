@@ -8,7 +8,7 @@ import { PassThrough, Writable } from "node:stream";
 import { test } from "node:test";
 import { render } from "ink";
 import { createElement } from "react";
-import type { GatewayEvent, WorkerInfo } from "../src/core/types.js";
+import type { GatewayEvent, WorkerFile, WorkerInfo } from "../src/core/types.js";
 import { DEFAULT_APPEARANCE, type AppearanceState } from "../src/theme/appearance.js";
 import { parseTheme } from "../src/theme/schema.js";
 import { App, type TuiGateway } from "../src/tui/app.js";
@@ -21,8 +21,11 @@ class FakeStdout extends Writable {
   rows = 30;
   isTTY = true;
   writes = 0;
-  override _write(_chunk: unknown, _encoding: string, done: () => void): void {
+  /** Everything written, for tests that read the screen. */
+  text = "";
+  override _write(chunk: unknown, _encoding: string, done: () => void): void {
     this.writes++;
+    this.text += String(chunk);
     done();
   }
 }
@@ -41,6 +44,9 @@ class FakeStdin extends PassThrough {
 
 const worker = (state: WorkerInfo["state"], extra: Partial<WorkerInfo> = {}): WorkerInfo =>
   ({ id: "w1", taskId: "T-1", agent: "claude", state, turns: 1, ...extra }) as WorkerInfo;
+
+/** The file lists the stub gateway answers with, by worker id. */
+const lists: Record<string, WorkerFile[]> = {};
 
 function stubGateway(replay: GatewayEvent[]) {
   let listener: ((event: GatewayEvent) => void) | undefined;
@@ -64,6 +70,7 @@ function stubGateway(replay: GatewayEvent[]) {
     setSchedulePaused: async () => ({}) as never,
     workflowCommands: async () => ({ workflows: [], agent: null }),
     stopWorker: async () => {},
+    listWorkerFiles: (workerId: string) => ({ files: lists[workerId] ?? [], truncated: false }),
     listThemes: () => [],
     getAppearance: () => state,
     setAppearance: () => state,
@@ -81,13 +88,14 @@ const event = (body: object, at = new Date().toISOString()) => ({ ...body, seq: 
 async function mount(replay: GatewayEvent[]) {
   const out = new FakeStdout();
   const stub = stubGateway(replay);
+  const stdin = new FakeStdin();
   const app = render(
     createElement(App, { gateway: stub.gateway, title: "test", caps: { depth: "truecolor", ascii: false }, background: "dark", signals: { reduced: false, ssh: false } }),
-    { stdout: out as never, stdin: new FakeStdin() as never, patchConsole: false, exitOnCtrlC: false, incrementalRendering: true, maxFps: 15 },
+    { stdout: out as never, stdin: stdin as never, patchConsole: false, exitOnCtrlC: false, incrementalRendering: true, maxFps: 15 },
   );
   // Let the first frames and the replay settle before anything is counted.
   await sleep(400);
-  return { out, emit: stub.emit, stop: () => app.unmount() };
+  return { out, emit: stub.emit, stop: () => app.unmount(), stdin };
 }
 
 test("at calm with no active worker and an idle conductor, nothing is written for 600 ms", async () => {
@@ -140,6 +148,75 @@ test("a worker that finishes while the UI is open gets a flourish that then stop
     const settled = ui.out.writes;
     await sleep(500);
     assert.equal(ui.out.writes, settled, "and then the screen is quiet again");
+  } finally {
+    ui.stop();
+  }
+});
+
+const file = (path: string, extra: Partial<WorkerFile> = {}): WorkerFile => ({
+  id: `id-${path}`,
+  path,
+  outside: false,
+  change: "created",
+  kind: "code",
+  sources: ["tool"],
+  size: 10,
+  binary: false,
+  added: null,
+  removed: null,
+  updatedAt: OLD,
+  available: true,
+  ...extra,
+});
+
+/** Types one line the way a person does: a key at a time, then Enter. */
+async function type(ui: Awaited<ReturnType<typeof mount>>, line: string) {
+  for (const char of line) {
+    ui.stdin.write(char);
+    await sleep(5);
+  }
+  ui.stdin.write(String.fromCharCode(13));
+  await sleep(250);
+}
+/** What was drawn, without the colour codes. */
+const plain = (text: string) => text.replace(new RegExp(`${String.fromCharCode(27)}\\[[0-9;?]*[a-zA-Z]`, "g"), "");
+
+test("/files lists each worker's files, artifacts first, with kind, change and path", async () => {
+  lists["w1"] = [
+    file("src/auth.ts", { change: "modified" }),
+    file("docs/plan.md", { kind: "document", artifact: { title: "Auth plan" } }),
+    file("old.txt", { kind: "document", change: "deleted" }),
+  ];
+  lists["w2"] = [];
+  const ui = await mount([event({ type: "worker.started", worker: worker("running") }, OLD), event({ type: "worker.started", worker: worker("running", { id: "w2", taskId: "T-2" }) }, OLD)]);
+  try {
+    await type(ui, "/files");
+    const screen = plain(ui.out.text);
+    const artifact = screen.lastIndexOf("docs/plan.md");
+    const code = screen.lastIndexOf("src/auth.ts");
+    assert.ok(artifact > 0 && code > 0, "both files are listed");
+    assert.ok(artifact < code, "the artifact comes first");
+    assert.match(screen.slice(artifact - 40), /document\s+created/);
+    assert.match(screen.slice(code - 40), /code\s+modified/);
+    assert.match(screen, /document\s+deleted\s+old\.txt/);
+    assert.ok(!screen.includes("T-2 ·"), "a worker with no files is not listed");
+  } finally {
+    ui.stop();
+  }
+});
+
+test("/files <worker> limits the list to one worker, and an unknown worker gets the same message /stop gives", async () => {
+  lists["w1"] = [file("src/a.ts")];
+  lists["w2"] = [file("src/b.ts")];
+  const ui = await mount([event({ type: "worker.started", worker: worker("running") }, OLD), event({ type: "worker.started", worker: worker("running", { id: "w2", taskId: "T-2" }) }, OLD)]);
+  try {
+    await type(ui, "/files w2");
+    let screen = plain(ui.out.text);
+    assert.ok(screen.includes("src/b.ts"));
+    assert.ok(!screen.includes("src/a.ts"));
+    await type(ui, "/files nope");
+    screen = plain(ui.out.text);
+    assert.ok(screen.includes('no worker "nope"'));
   } finally {
     ui.stop();
   }

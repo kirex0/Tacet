@@ -36,7 +36,7 @@ const exists = (cwd: string, ref: string) =>
   );
 
 /** Reads `git diff --numstat -z --no-renames` output: one "added<TAB>removed<TAB>path" record per file. */
-function parseNumstat(output: string, branch: string): Changes {
+function parseNumstat(output: string, branch: string, cap = MAX_CHANGED_FILES): Changes {
   const files = output
     .split("\0")
     .filter(Boolean)
@@ -45,24 +45,27 @@ function parseNumstat(output: string, branch: string): Changes {
       const binary = added === "-" || removed === "-";
       return { path: path.join("\t"), added: binary ? null : Number(added), removed: binary ? null : Number(removed) };
     });
-  return { branch, files: files.slice(0, MAX_CHANGED_FILES), truncated: files.length > MAX_CHANGED_FILES };
+  return { branch, files: files.slice(0, cap), truncated: files.length > cap };
 }
 
 const NUMSTAT = ["diff", "--numstat", "-z", "--no-renames"];
 
+type Worker = { cwd: string; branch: string; taskId: string; baseCommit?: string };
+
+/** The commit a worker's branch was created from. */
+async function baseOf(projectRoot: string, worker: Worker): Promise<string> {
+  if (worker.baseCommit) return worker.baseCommit;
+  // Workers from before the base commit was stored: where the branch left the line it was started from.
+  const integration = `refs/heads/tacet/${slug(worker.taskId)}`;
+  const from = (await exists(projectRoot, integration)) ? integration : "HEAD";
+  return (await git(projectRoot, ["merge-base", from, `refs/heads/${worker.branch}`])).trim();
+}
+
 /**
- * What a worker changed: its worktree as it is now, uncommitted and untracked files included,
- * against the commit its branch was created from.
- * The worktree is staged into a throwaway index, so the worker's own index is left as it is.
+ * Runs `use` with the worker's worktree staged into a throwaway index, so the worker's own index is left as it is.
+ * `stage` limits what is staged; by default it is everything.
  */
-export async function workerChanges(projectRoot: string, worker: { cwd: string; branch: string; taskId: string; baseCommit?: string }): Promise<Changes> {
-  let base = worker.baseCommit;
-  if (!base) {
-    // Workers from before the base commit was stored: where the branch left the line it was started from.
-    const integration = `refs/heads/tacet/${slug(worker.taskId)}`;
-    const from = (await exists(projectRoot, integration)) ? integration : "HEAD";
-    base = (await git(projectRoot, ["merge-base", from, `refs/heads/${worker.branch}`])).trim();
-  }
+async function withStaged<T>(worker: Worker, stage: string[], use: (env: NodeJS.ProcessEnv) => Promise<T>): Promise<T> {
   const scratch = await mkdtemp(join(tmpdir(), "tacet-index-"));
   try {
     const index = join(scratch, "index");
@@ -70,11 +73,57 @@ export async function workerChanges(projectRoot: string, worker: { cwd: string; 
     // Starting from the real index keeps its file-stat cache, so only changed files are read again.
     await copyFile(real, index).catch(() => {});
     const env = { ...process.env, GIT_INDEX_FILE: index };
-    await git(worker.cwd, ["add", "-A"], env);
-    return parseNumstat(await git(worker.cwd, [...NUMSTAT, "--cached", base], env), worker.branch);
+    await git(worker.cwd, ["add", "-A", ...stage], env);
+    return await use(env);
   } finally {
     await rm(scratch, { recursive: true, force: true }).catch(() => {});
   }
+}
+
+/**
+ * What a worker changed: its worktree as it is now, uncommitted and untracked files included,
+ * against the commit its branch was created from.
+ * The worktree is staged into a throwaway index, so the worker's own index is left as it is.
+ */
+export async function workerChanges(projectRoot: string, worker: Worker): Promise<Changes> {
+  const base = await baseOf(projectRoot, worker);
+  return withStaged(worker, [], async (env) => parseNumstat(await git(worker.cwd, [...NUMSTAT, "--cached", base], env), worker.branch));
+}
+
+export interface FileChange extends ChangedFile {
+  status: "added" | "modified" | "deleted";
+}
+
+/**
+ * Like `workerChanges`, but with what happened to each file and without the 50-file cut,
+ * for the file list. Stops at `limit` files and says so.
+ */
+export async function workerFileChanges(projectRoot: string, worker: Worker, limit: number): Promise<{ files: FileChange[]; truncated: boolean }> {
+  const base = await baseOf(projectRoot, worker);
+  return withStaged(worker, [], async (env) => {
+    // Both only read the throwaway index, so they run side by side.
+    const [numstat, names] = await Promise.all([git(worker.cwd, [...NUMSTAT, "--cached", base], env), git(worker.cwd, ["diff", "--name-status", "-z", "--no-renames", "--cached", base], env)]);
+    const numbers = new Map(parseNumstat(numstat, worker.branch, Infinity).files.map((f) => [f.path, f]));
+    // `--name-status -z` is "S<NUL>path<NUL>" per file; with no renames it is always one path.
+    const fields = names.split("\0").filter(Boolean);
+    const files: FileChange[] = [];
+    for (let i = 0; i + 1 < fields.length; i += 2) {
+      const code = fields[i]!;
+      const path = fields[i + 1]!;
+      const counts = numbers.get(path);
+      files.push({ path, added: counts?.added ?? null, removed: counts?.removed ?? null, status: code === "A" ? "added" : code === "D" ? "deleted" : "modified" });
+    }
+    return { files: files.slice(0, limit), truncated: files.length > limit };
+  });
+}
+
+/** The unified diff of one path against the worker's base commit, staged the same way; empty when the path is unchanged or ignored. */
+export async function workerFileDiff(projectRoot: string, worker: Worker, path: string): Promise<string> {
+  const base = await baseOf(projectRoot, worker);
+  // Literal, so a path with glob characters in it names that file and nothing else.
+  const pathspec = [":(literal)" + path];
+  // `git add` refuses an ignored path; an ignored file has no diff, which is the answer.
+  return withStaged(worker, ["--", ...pathspec], (env) => git(worker.cwd, ["diff", "--cached", "--no-color", "--no-ext-diff", "--no-renames", base, "--", ...pathspec], env)).catch(() => "");
 }
 
 /**

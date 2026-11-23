@@ -50,6 +50,14 @@ const ICONS = {
       <path d="M12 7.5V12l3 2" />
     </>
   ),
+  file: <path d="M7 3.5h6.5L18 8v12.5H7zM13.5 3.5V8H18" />,
+  download: <path d="M12 4.5v10M7.5 10.5l4.5 4.5 4.5-4.5M5 19.5h14" />,
+  copy: (
+    <>
+      <rect x="8.5" y="8.5" width="11" height="11" rx="2.25" />
+      <path d="M15.5 8.5v-1.75A2.25 2.25 0 0 0 13.25 4.5h-6.5A2.25 2.25 0 0 0 4.5 6.75v6.5a2.25 2.25 0 0 0 2.25 2.25H8.5" />
+    </>
+  ),
   spark: <path d="M12 4v4M12 16v4M4 12h4M16 12h4M6.6 6.6l2.6 2.6M14.8 14.8l2.6 2.6M6.6 17.4l2.6-2.6M14.8 9.2l2.6-2.6" />,
 } satisfies Record<string, ReactNode>;
 

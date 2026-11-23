@@ -12,6 +12,18 @@ function textOf(content: unknown): string {
   return "";
 }
 
+/**
+ * The files a tool call says it touches. A diff in its content means it wrote, so those paths are the answer;
+ * otherwise the locations it names, which a read has too, so the gateway decides from the call's kind.
+ */
+function touchedBy(update: { locations?: Array<{ path?: unknown }> | null; content?: Array<{ type?: unknown; path?: unknown }> | null }): { paths?: string[]; wrote?: true } {
+  const text = (value: unknown): string | undefined => (typeof value === "string" && value !== "" ? value : undefined);
+  const diffs = (update.content ?? []).flatMap((entry) => (entry?.type === "diff" && text(entry.path) ? [text(entry.path)!] : []));
+  if (diffs.length > 0) return { paths: [...new Set(diffs)], wrote: true };
+  const located = (update.locations ?? []).flatMap((location) => (text(location?.path) ? [text(location.path)!] : []));
+  return located.length > 0 ? { paths: [...new Set(located)] } : {};
+}
+
 /** Reduces an ACP `session/update` to the shapes the gateway stores and front ends render. */
 export function normalizeUpdate(update: SessionNotification["update"]): WorkerUpdate {
   switch (update.sessionUpdate) {
@@ -20,7 +32,8 @@ export function normalizeUpdate(update: SessionNotification["update"]): WorkerUp
     case "agent_thought_chunk":
       return { kind: "thought", text: textOf(update.content) };
     case "tool_call":
-    case "tool_call_update":
+    case "tool_call_update": {
+      const touched = touchedBy(update);
       return {
         kind: "tool",
         toolCallId: update.toolCallId,
@@ -28,7 +41,9 @@ export function normalizeUpdate(update: SessionNotification["update"]): WorkerUp
         toolKind: update.kind ?? undefined,
         status: update.status ?? undefined,
         input: update.rawInput === undefined || update.rawInput === null ? undefined : JSON.stringify(update.rawInput).slice(0, 400),
+        ...touched,
       };
+    }
     case "usage_update":
       return {
         kind: "usage",

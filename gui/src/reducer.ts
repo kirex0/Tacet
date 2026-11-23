@@ -3,7 +3,7 @@
  */
 import type { AppearanceState } from "../../src/theme/appearance.js";
 import { displayState } from "../../src/theme/states.js";
-import type { Card, ChatBlock, ConductorState, GatewayEvent, ModelSettings, Rule, ScheduleInfo, ScheduleRun, WorkerInfo } from "../../src/core/types.js";
+import type { Card, ChatBlock, ConductorState, GatewayEvent, ModelSettings, Rule, ScheduleInfo, ScheduleRun, WorkerInfo, WorkerReport } from "../../src/core/types.js";
 
 /** One entry in the conversation: a message, a note, a structured block from the conductor, or where a new conversation began. */
 export type Line = { seq: number; at: string } & (
@@ -20,6 +20,12 @@ export interface State {
   workers: Record<string, WorkerInfo>;
   tools: Record<string, Array<{ id: string; title: string; status: string }>>;
   cards: Card[];
+  /** The sequence number of each worker's latest `worker.files` event: its file list is read again when this moves. */
+  filesSeq: Record<string, number>;
+  /** Each worker's latest plan, as the agent last sent it. */
+  plans: Record<string, Array<{ content: string; status?: string }>>;
+  /** Each worker's reports, oldest first, at most the last 20. */
+  reports: Record<string, WorkerReport[]>;
   rules: Rule[];
   models: ModelSettings | null;
   schedules: ScheduleInfo[];
@@ -38,6 +44,8 @@ export interface State {
   lastSeq: number;
 }
 
+const MAX_REPORTS = 20;
+
 /** Events are replayed from the start on connect, so only those after the page loaded may celebrate. An unreadable time does not. */
 const loadedAt = Date.now();
 const isFresh = (at: string) => Date.parse(at) > loadedAt;
@@ -50,6 +58,9 @@ export const initial: State = {
   workers: {},
   tools: {},
   cards: [],
+  filesSeq: {},
+  plans: {},
+  reports: {},
   rules: [],
   models: null,
   schedules: [],
@@ -194,10 +205,14 @@ export function reduce(state: State, action: Action): State {
       return {
         ...next,
         workers: worker ? put({ ...worker, lastReport: event.report }) : state.workers,
+        reports: { ...state.reports, [event.workerId]: [...(state.reports[event.workerId] ?? []), event.report].slice(-MAX_REPORTS) },
         lines: info(`Worker ${event.workerId} reported ${event.report.status}`),
       };
     }
+    case "worker.files":
+      return { ...next, filesSeq: { ...state.filesSeq, [event.workerId]: event.seq } };
     case "worker.update": {
+      if (event.update.kind === "plan") return { ...next, plans: { ...state.plans, [event.workerId]: event.update.entries } };
       if (event.update.kind === "usage") {
         const worker = state.workers[event.workerId];
         return worker ? { ...next, workers: put({ ...worker, usage: { ...worker.usage, ...event.update.usage } }) } : next;

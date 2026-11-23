@@ -1,6 +1,11 @@
-import type { ReactNode } from "react";
+import { lazy, Suspense, useEffect, useState, type ReactNode } from "react";
 import type { ChatBlock, WorkerInfo } from "../../src/core/types.ts";
+import { contentUrl, fileName, previewKind } from "./files.ts";
 import { Icon, PHASE_LABEL, phaseOf, StatusDot, Tile } from "./parts.tsx";
+
+const Mermaid = lazy(() => import("./markdown.tsx").then((module) => ({ default: module.Mermaid })));
+
+type OpenFile = (workerId: string, file: { id?: string; path?: string }) => void;
 
 type BlockOf<T extends ChatBlock["type"]> = Extract<ChatBlock, { type: T }>;
 
@@ -45,7 +50,7 @@ function Workers({ block, workers, onOpen }: { block: BlockOf<"workers">; worker
   );
 }
 
-function Changes({ block }: { block: BlockOf<"changes"> }) {
+function Changes({ block, onOpenFile }: { block: BlockOf<"changes">; onOpenFile: OpenFile }) {
   return (
     <Shell
       label={
@@ -60,7 +65,13 @@ function Changes({ block }: { block: BlockOf<"changes"> }) {
         <ul className="block-rows">
           {block.files.map((file) => (
             <li key={file.path} className="block-file">
-              <span className="mono block-main">{file.path}</span>
+              {block.workerId ? (
+                <button className="block-open mono block-main" onClick={() => onOpenFile(block.workerId!, { path: file.path })} aria-label={`Open ${file.path}`}>
+                  {file.path}
+                </button>
+              ) : (
+                <span className="mono block-main">{file.path}</span>
+              )}
               {file.added === null || file.removed === null ? (
                 <span className="block-count">binary</span>
               ) : (
@@ -73,6 +84,51 @@ function Changes({ block }: { block: BlockOf<"changes"> }) {
         </ul>
       )}
       {block.truncated && <p className="quiet">and more files not shown</p>}
+    </Shell>
+  );
+}
+
+/** The file's own text, for a diagram handed over as an artifact. */
+function DiagramPreview({ block }: { block: BlockOf<"artifact"> }) {
+  const [source, setSource] = useState<string | undefined>();
+  useEffect(() => {
+    let current = true;
+    fetch(contentUrl(block.workerId, block.fileId))
+      .then((response) => (response.ok ? response.text() : undefined))
+      .then(
+        (text) => current && setSource(text),
+        () => {},
+      );
+    return () => {
+      current = false;
+    };
+  }, [block.workerId, block.fileId]);
+  return source === undefined ? null : (
+    <Suspense fallback={<p className="quiet">Drawing the diagram…</p>}>
+      <Mermaid source={source} label={block.title} />
+    </Suspense>
+  );
+}
+
+/** A file a worker (or the conductor) handed over on purpose. */
+function Artifact({ block, onOpenFile }: { block: BlockOf<"artifact">; onOpenFile: OpenFile }) {
+  const preview = previewKind(block.path);
+  return (
+    <Shell label="Artifact">
+      <div className="artifact-head">
+        <Tile tone="accent">
+          <Icon name="file" size={22} />
+        </Tile>
+        <span className="block-main">
+          <strong>{block.title}</strong>
+          <span className="block-about mono">{block.path}</span>
+        </span>
+        <button className="ghost" onClick={() => onOpenFile(block.workerId, { id: block.fileId })} aria-label={`Open ${block.title}`}>
+          Open
+        </button>
+      </div>
+      {preview === "image" && <img className="artifact-preview" src={contentUrl(block.workerId, block.fileId)} alt={block.title || fileName(block.path)} loading="lazy" />}
+      {preview === "diagram" && <DiagramPreview block={block} />}
     </Shell>
   );
 }
@@ -151,12 +207,14 @@ function Table({ block }: { block: BlockOf<"table"> }) {
 }
 
 /** One structured block under the conductor's reply. Every field is rendered as text. */
-export function Block({ block, workers, onOpen }: { block: ChatBlock; workers: WorkerInfo[]; onOpen: (workerId: string) => void }) {
+export function Block({ block, workers, onOpen, onOpenFile }: { block: ChatBlock; workers: WorkerInfo[]; onOpen: (workerId: string) => void; onOpenFile: OpenFile }) {
   switch (block.type) {
     case "workers":
       return <Workers block={block} workers={workers} onOpen={onOpen} />;
     case "changes":
-      return <Changes block={block} />;
+      return <Changes block={block} onOpenFile={onOpenFile} />;
+    case "artifact":
+      return <Artifact block={block} onOpenFile={onOpenFile} />;
     case "plan":
       return <Plan block={block} />;
     case "link":

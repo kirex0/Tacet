@@ -303,11 +303,11 @@ if (role === "conductor") {
       description:
         "Attach a structured block to your reply: a live worker list, a plan checklist, a summary of changed files, a link or a small table. It is shown under the reply of the turn you call it in. At most 4 per turn.",
       inputSchema: {
-        type: z.enum(["workers", "plan", "changes", "link", "table"]),
+        type: z.enum(["workers", "plan", "changes", "link", "table", "artifact"]),
         data: z
           .record(z.string(), z.unknown())
           .describe(
-            'workers: { task, title? }. changes: { worker_id } or { task }. plan: { title?, items: [{ text, status: "done" | "doing" | "todo" }] }, 1 to 12 items. link: { title, url, source?, state? }. table: { title?, columns: string[], rows: string[][] }, 2 to 6 columns and 1 to 20 rows.',
+            'workers: { task, title? }. changes: { worker_id } or { task }. plan: { title?, items: [{ text, status: "done" | "doing" | "todo" }] }, 1 to 12 items. link: { title, url, source?, state? }. table: { title?, columns: string[], rows: string[][] }, 2 to 6 columns and 1 to 20 rows. artifact: { worker_id, file_id }, a file or diagram a worker made or declared, shown with a preview; the ids are in the worker\'s file list in the Tacet app.',
           ),
       },
     },
@@ -343,6 +343,24 @@ if (role === "conductor") {
     },
     (args) => call("lesson", args),
   );
+  // Offered when the gateway asks for it, which it does for every worker it starts.
+  if (process.env.TACET_ARTIFACTS === "1") {
+    server.registerTool(
+      "artifact",
+      {
+        description:
+          "Optional. Point the human at something you made that is worth reading, such as a plan, a spec or a diagram, so it is shown to them with a title. Give either path (a file in your working directory, or an absolute path) or content with name (text of at most 1 MB for output that has no file, such as a Mermaid diagram). Files you create or change are listed for the human anyway; this only picks one out. Returns file_id.",
+        inputSchema: {
+          title: z.string().describe("What it is, in a few words"),
+          path: z.string().optional().describe("A file that exists, relative to your working directory or absolute"),
+          content: z.string().optional().describe("The text itself, when there is no file. Needs name."),
+          name: z.string().optional().describe('A file name for the content, such as "flow.mmd". No folder.'),
+          description: z.string().optional().describe("One sentence on what to look at"),
+        },
+      },
+      (args) => call("artifact", args),
+    );
+  }
   server.registerTool(
     "report",
     {

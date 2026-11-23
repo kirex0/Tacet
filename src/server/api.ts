@@ -2,6 +2,7 @@ import { createReadStream, existsSync, statSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { extname, join, normalize, sep } from "node:path";
 import type { ModelChoice } from "../core/types.js";
+import { contentTypeOf } from "../files/kinds.js";
 import type { Gateway } from "../gateway.js";
 import { readJson, sendJson, type RouteHandler } from "./http.js";
 
@@ -184,6 +185,17 @@ async function route(gateway: Gateway, req: IncomingMessage, res: ServerResponse
 
     case "GET /workers/:id":
       return ok(gateway.readWorker(id));
+    case "GET /workers/:id/files":
+      if (!gateway.hasWorker(id)) throw new HttpError(404, `no worker with id "${id}"`);
+      return ok(gateway.listWorkerFiles(id));
+    case "GET /workers/:id/files/:id":
+      return sendFile(gateway, req, res, url, id, decodeSegment(parts[3]));
+    case "GET /workers/:id/files/:id/diff": {
+      if (!gateway.hasWorker(id)) throw new HttpError(404, `no worker with id "${id}"`);
+      const diff = await gateway.workerFileDiff(id, decodeSegment(parts[3]));
+      if (!diff) throw new HttpError(404, "there is no diff for this file: it is not a changed text file of a worker with its own branch");
+      return ok(diff);
+    }
     case "POST /workers/:id/messages":
       await gateway.sendToWorker(id, text((await readJson(req)).text, "text"), "human");
       return ok();
@@ -258,6 +270,78 @@ async function route(gateway: Gateway, req: IncomingMessage, res: ServerResponse
       return ok();
   }
   throw new HttpError(404, "not found");
+}
+
+const decodeSegment = (segment: string | undefined): string => {
+  try {
+    return decodeURIComponent(segment ?? "");
+  } catch {
+    return "";
+  }
+};
+
+/** Inline text is cut here; a download is the whole file. */
+const INLINE_TEXT_LIMIT = 2 * 1024 * 1024;
+const HTML_EXTENSION = /\.html?$/i;
+
+/**
+ * The bytes of one of a worker's files, found by the id in its own list and never by a path from the request.
+ * Everything comes back as something the page cannot run: text as plain text, and a policy that allows nothing.
+ */
+async function sendFile(gateway: Gateway, req: IncomingMessage, res: ServerResponse, url: URL, workerId: string, fileId: string): Promise<void> {
+  if (!gateway.hasWorker(workerId)) throw new HttpError(404, `no worker with id "${workerId}"`);
+  const located = await gateway.locateWorkerFile(workerId, fileId);
+  if (!located) {
+    const listed = gateway.listWorkerFiles(workerId).files.some((f) => f.id === fileId);
+    throw new HttpError(404, listed ? "this file can no longer be read: it is not on disk and no copy was kept" : `worker ${workerId} has no file with id "${fileId}"`);
+  }
+  const { file } = located;
+  const download = url.searchParams.get("download") === "1";
+  const preview = !download && url.searchParams.get("preview") === "1" && !file.binary && HTML_EXTENSION.test(file.path);
+  const served = contentTypeOf(file.path, file.binary);
+  const type = preview ? "text/html; charset=utf-8" : served.type;
+  const text = type.startsWith("text/");
+  // A PDF in a sandbox cannot open in the browser's own viewer.
+  const policy = preview
+    ? "default-src 'none'; img-src data:; style-src 'unsafe-inline'; sandbox; frame-ancestors 'self'"
+    : served.type === "application/pdf"
+      ? "default-src 'none'; style-src 'unsafe-inline'"
+      : "default-src 'none'; style-src 'unsafe-inline'; sandbox";
+  const name = file.path.split("/").pop() || "file";
+  const headers: Record<string, string> = {
+    "content-type": type,
+    "x-content-type-options": "nosniff",
+    "cache-control": "no-store",
+    "content-security-policy": policy,
+  };
+  if (download || !served.inline) {
+    const plain = name.replace(/[^\x20-\x7e]|["\\]/g, "_");
+    headers["content-disposition"] = `attachment; filename="${plain}"; filename*=UTF-8''${encodeURIComponent(name)}`;
+  }
+
+  // Seeking in audio and video needs ranges. Only a file read from disk can be asked for part of itself.
+  const range = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range ?? "");
+  if (range && !download && located.from.type === "path" && /^(audio|video)\//.test(type)) {
+    const size = statSync(located.from.path).size;
+    let start = range[1] ? Number(range[1]) : size - Number(range[2] || 0);
+    const end = range[1] && range[2] ? Math.min(Number(range[2]), size - 1) : size - 1;
+    start = Math.max(0, start);
+    if (!(start <= end) || start >= size) {
+      res.writeHead(416, { ...headers, "content-range": `bytes */${size}` });
+      res.end();
+      return;
+    }
+    res.writeHead(206, { ...headers, "accept-ranges": "bytes", "content-range": `bytes ${start}-${end}/${size}`, "content-length": String(end - start + 1) });
+    createReadStream(located.from.path, { start, end }).on("error", () => res.destroy()).pipe(res);
+    return;
+  }
+
+  const opened = await gateway.openWorkerFile(located, !download && text ? INLINE_TEXT_LIMIT : undefined);
+  headers["content-length"] = String(opened.truncated ? INLINE_TEXT_LIMIT : opened.size);
+  if (opened.truncated) headers["x-tacet-truncated"] = "1";
+  if (/^(audio|video)\//.test(type)) headers["accept-ranges"] = "bytes";
+  res.writeHead(200, headers);
+  opened.stream.on("error", () => res.destroy()).pipe(res);
 }
 
 /** The schedule a URL names, as the store spells it. Names may hold spaces, so they arrive URL-encoded. */

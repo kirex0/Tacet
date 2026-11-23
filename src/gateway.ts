@@ -31,13 +31,15 @@ import type {
   ScheduleRun,
   Stuck,
   Verification,
+  WorkerFile,
   WorkerInfo,
   WorkerReport,
   WorkerUpdate,
 } from "./core/types.js";
+import { FileTracker, openLocated, type Located, type TrackedWorker } from "./files/tracker.js";
 import { taskChanges, workerChanges } from "./git/changes.js";
 import { commitAll, mergeIntoIntegration } from "./git/merge.js";
-import { prepareWorkspace, removeIfUntouched, slug } from "./git/worktree.js";
+import { holdsOnlyCommitted, prepareWorkspace, removeIfUntouched, slug } from "./git/worktree.js";
 import { GhPullRequests, type PullRequestComment, type PullRequestProvider, type PullRequestStatus } from "./providers/pullrequests.js";
 import { defaultBlocklist, evaluatePermission, forwardedToolTitle, type TrustMode } from "./policy/trust.js";
 import { decide as decideMcpRule, isReadOnly as isReadOnlyMcpTool } from "./mcp/rules.js";
@@ -248,7 +250,7 @@ interface LiveWorker {
   turnText: string;
   /** The worker reported or asked this turn, so its last message is not needed as a fallback report. */
   handedOff: boolean;
-  tools: Map<string, { title: string; status?: string; input?: string }>;
+  tools: Map<string, { title: string; status?: string; input?: string; kind?: string; paths?: string[]; wrote?: boolean }>;
   /** The turn loop while it runs, so a stop can wait for the interrupted turn to wind down. */
   loop?: Promise<void>;
   /** The stop in progress, so a second request joins it and does not start another. */
@@ -279,6 +281,10 @@ interface LiveWorker {
   notices?: string[];
   /** The reading of its changed files in flight, and whether another was asked for meanwhile. */
   noting?: Promise<void>;
+  /** True when it has done anything since its files were last read, so the last look before its worktree goes is needed. */
+  filesStale?: boolean;
+  /** The reading of its files in flight. */
+  filesRun?: Promise<void>;
   noteAgain?: boolean;
 }
 
@@ -404,6 +410,8 @@ export class Gateway {
   private readonly budgetExtra = { day: 0, task: new Map<string, number>() };
   private dayUsage = { date: today(), turns: 0 };
   private readonly rules: RuleStore;
+  /** Which files each worker made, merged from its tool calls, git, a sweep and the artifact tool. */
+  private readonly files: FileTracker;
   private readonly mcp: McpHub;
   private readonly trustMode: TrustMode;
   private readonly alwaysHuman: Set<string>;
@@ -459,6 +467,12 @@ export class Gateway {
     this.alwaysHuman = new Set(options.alwaysHuman ?? DEFAULT_ALWAYS_HUMAN);
     this.rules = new RuleStore(options.rulesFile ?? join(options.projectRoot, ".tacet", "rules.json"));
     this.schedules = new ScheduleStore(options.schedulesFile ?? join(options.projectRoot, ".tacet", "schedules.json"));
+    this.files = new FileTracker({
+      projectRoot: options.projectRoot,
+      storage: options.storage,
+      storeDir: join(options.projectRoot, ".tacet", "local", "files"),
+      log: (workerId, line) => this.emit({ type: "worker.log", workerId, line }),
+    });
     this.mcp = new McpHub({
       projectRoot: options.projectRoot,
       project: options.mcp,
@@ -497,6 +511,7 @@ export class Gateway {
       },
     );
     await this.loadRuns();
+    await this.files.load();
     // Read before workers are reopened: a resumed worker's servers are judged by what is declared now.
     this.mcp.load();
     await this.recover();
@@ -1401,6 +1416,7 @@ export class Gateway {
     await Promise.all(
       [...this.live.values()].map(async (worker) => {
         await this.saveWorker(worker);
+        await this.files.flush(worker.info.id);
         await worker.session?.close().catch(() => {});
         worker.session = undefined;
       }),
@@ -1910,6 +1926,7 @@ export class Gateway {
       if (tool === "ask") return this.askQuestion(worker, args);
       if (tool === "lesson") return this.proposeLesson(worker, args);
       if (tool === "mcp.call") return this.mcpCall(caller, args);
+      if (tool === "artifact") return this.declareArtifact(worker, args);
       if (tool !== "report") throw new Error(`workers cannot call "${tool}"`);
       if (worker.info.stopping) {
         // This is its stop summary. It is delivered once, with what git shows it left behind.
@@ -2309,6 +2326,12 @@ export class Gateway {
       }
       return request;
     }
+    if (request.type === "artifact") {
+      if (!this.live.has(request.workerId)) throw new Error(`"worker_id": no worker with id "${request.workerId}"`);
+      const file = this.files.list(request.workerId).files.find((f) => f.id === request.fileId);
+      if (!file) throw new Error(`"file_id": worker ${request.workerId} has no file with id "${request.fileId}"; the artifact tool returns the id, and the worker's file list has them all`);
+      return { type: "artifact", workerId: request.workerId, fileId: file.id, title: file.artifact?.title ?? file.path.split("/").pop() ?? file.path, path: file.path, kind: file.kind };
+    }
     if (request.type !== "changes") return request;
 
     if (request.workerId) {
@@ -2320,7 +2343,7 @@ export class Gateway {
         throw new Error(`"worker_id": the worktree of worker ${info.id} was removed${info.workspaceRemoved ? " because it held no changes" : ""}`);
       }
       const changes = await workerChanges(this.options.projectRoot, { ...info, branch: info.branch });
-      return { type: "changes", title: `Changes by ${info.agent} worker ${info.id}`, ...changes };
+      return { type: "changes", title: `Changes by ${info.agent} worker ${info.id}`, ...changes, workerId: info.id };
     }
     const changes = await taskChanges(this.options.projectRoot, request.task!);
     if (!changes) {
@@ -2381,7 +2404,8 @@ export class Gateway {
       {
         name: caller.role === "conductor" ? "tacet-conductor" : "tacet-worker",
         ...nodeScript("src/mcp/server.ts"),
-        env: { TACET_URL: url, TACET_TOKEN: token, TACET_ROLE: caller.role },
+        // The flag offers workers the artifact tool; the server's tool list for any other use of it stays as it was.
+        env: { TACET_URL: url, TACET_TOKEN: token, TACET_ROLE: caller.role, ...(caller.role === "worker" ? { TACET_ARTIFACTS: "1" } : {}) },
       },
       // Named exactly as the server, so the agent shows its tools as it would natively.
       ...this.sessionMcp(caller).map((name) => ({ name, ...nodeScript("src/mcp/forward.ts"), env: { TACET_URL: url, TACET_TOKEN: token, TACET_MCP_SERVER: name } })),
@@ -2398,17 +2422,117 @@ export class Gateway {
         title: update.title ?? known?.title ?? update.toolCallId.slice(0, 8),
         status: update.status ?? known?.status,
         input: update.input ?? known?.input,
+        // The call's kind, files and diff may arrive in different updates; the completed one often carries none of them.
+        kind: update.toolKind ?? known?.kind,
+        paths: [...new Set([...(known?.paths ?? []), ...(update.paths ?? [])])].slice(0, 50),
+        wrote: update.wrote === true || known?.wrote === true,
       };
       worker.tools.set(update.toolCallId, tool);
       const finished = (status?: string) => status === "completed" || status === "failed";
       if (finished(tool.status) && !finished(known?.status)) this.countRepeat(worker, tool);
+      if (tool.status === "completed" && known?.status !== "completed" && tool.paths.length > 0 && (tool.wrote || tool.kind === "edit" || tool.kind === "delete" || tool.kind === "move")) {
+        this.trackWritten(worker, tool.paths);
+      }
     } else if (update.kind === "usage") {
       worker.info.usage = { ...worker.info.usage, ...update.usage };
     }
     worker.lastActivity = Date.now();
+    worker.filesStale = true;
     // Output after a silence answers the question the card was asking.
     if (worker.info.stuck?.reason === "silent") this.clearStuck(worker);
     this.emit({ type: "worker.update", workerId: worker.info.id, update });
+  }
+
+  // ---- files --------------------------------------------------------------
+
+  private tracked(info: WorkerInfo): TrackedWorker {
+    return { id: info.id, taskId: info.taskId, cwd: info.cwd, branch: info.branch, baseCommit: info.baseCommit, isolated: info.isolated, startedAt: info.startedAt };
+  }
+
+  /** Tells front ends a worker's list changed. A signal only: the list is read from the API. */
+  private signalFiles(workerId: string): void {
+    const { files } = this.files.list(workerId);
+    this.emit({ type: "worker.files", workerId, total: files.length, artifacts: files.filter((f) => f.artifact).length });
+  }
+
+  /** Records what a finished tool call wrote. Never in the way of the update that carried it. */
+  private trackWritten(worker: LiveWorker, paths: string[]): void {
+    const id = worker.info.id;
+    try {
+      if (!this.files.noteTool(this.tracked(worker.info), paths)) return;
+    } catch {
+      return;
+    }
+    // Announced once it is stored, so a front end that reads the list finds it.
+    void this.files.flush(id).then(() => this.signalFiles(id));
+  }
+
+  /**
+   * Reads a worker's files again: git, the sweep, the copies. It catches everything, and callers do not wait on it
+   * except the one that must, just before a worktree goes. The tracker gives up after ten seconds.
+   */
+  private refreshFiles(worker: LiveWorker): Promise<void> {
+    const { info } = worker;
+    if (this.closing || info.workspaceRemoved || !existsSync(info.cwd)) return Promise.resolve();
+    worker.filesStale = false;
+    const run: Promise<void> = (async () => {
+      try {
+        if (await this.files.refresh(this.tracked(info))) this.signalFiles(info.id);
+      } catch (error) {
+        this.emit({ type: "worker.log", workerId: info.id, line: `tacet: could not read this worker's files (${error instanceof Error ? error.message.split("\n")[0] : String(error)})` });
+      }
+    })().finally(() => {
+      this.reading.delete(run);
+      if (worker.filesRun === run) worker.filesRun = undefined;
+    });
+    // Shutdown waits for these so no git process outlives it.
+    this.reading.add(run);
+    worker.filesRun = run;
+    return run;
+  }
+
+  private async declareArtifact(worker: LiveWorker, args: Record<string, unknown>): Promise<{ file_id: string }> {
+    const text = (value: unknown, name: string, max: number): string | undefined => {
+      if (value === undefined || value === null) return undefined;
+      if (typeof value !== "string") throw new Error(`"${name}" must be a string`);
+      if (value.length > max) throw new Error(`"${name}" must be at most ${max} characters (it has ${value.length})`);
+      return value;
+    };
+    const title = asString(args.title, "title");
+    if (title.length > 120) throw new Error(`"title" must be at most 120 characters (it has ${title.length})`);
+    const path = text(args.path, "path", 1000);
+    // Its size is the tracker's to judge, in bytes, with the rule named.
+    const content = text(args.content, "content", Infinity);
+    const name = text(args.name, "name", 200);
+    const description = text(args.description, "description", 500)?.trim();
+    const file = await this.files.declare(this.tracked(worker.info), { title, path, content, name, description: description || undefined });
+    this.signalFiles(worker.info.id);
+    return { file_id: file.id };
+  }
+
+  hasWorker(workerId: string): boolean {
+    return this.live.has(workerId);
+  }
+
+  /** A worker's files. A worker with none, or one that is not known, has an empty list. */
+  listWorkerFiles(workerId: string): { files: WorkerFile[]; truncated: boolean } {
+    return this.files.list(workerId);
+  }
+
+  /** Where one of a worker's files can be read now, by the id from its list; undefined when it cannot. */
+  async locateWorkerFile(workerId: string, fileId: string): Promise<Located | undefined> {
+    const worker = this.live.get(workerId);
+    return worker ? this.files.locate(this.tracked(worker.info), fileId) : undefined;
+  }
+
+  async workerFileDiff(workerId: string, fileId: string): Promise<{ diff: string; truncated: boolean } | undefined> {
+    const worker = this.live.get(workerId);
+    return worker ? this.files.diff(this.tracked(worker.info), fileId) : undefined;
+  }
+
+  /** The bytes of a located file, as a stream, cut at `limit` when one is given. */
+  openWorkerFile(located: Located, limit?: number) {
+    return openLocated(located, this.options.projectRoot, limit);
   }
 
   // ---- watchdog -----------------------------------------------------------
@@ -2719,6 +2843,8 @@ export class Gateway {
         await this.saveWorker(worker);
         this.emit({ type: "worker.turn_ended", worker: { ...info } });
         void this.noteChanges(worker);
+        // After the report is out, and not waited for: the next turn does not depend on it.
+        void this.refreshFiles(worker);
       }
     } catch (error) {
       if (info.state !== "stopped" && !this.closing && !info.stopping) await this.failWorker(worker, error);
@@ -3661,12 +3787,27 @@ export class Gateway {
       }
     }
     this.expireCards((card) => card.workerId === worker.info.id);
+    // The last look at what it left, and the copies, before the worktree can go: an ignored plan would go with it.
+    // A look taken after its last activity has already seen everything it left, so only a worker that did something since needs another.
+    // Only a worktree that may be removed has to wait for it. Any other worker's files stay where they are, and its end is not held up.
+    const removable = Boolean(worker.info.isolated && worker.info.branch);
+    // A look already under way is waited for: it must not be reading a worktree while it is removed.
+    if (removable) await worker.filesRun;
+    const stale = worker.filesStale !== false;
+    // Nothing listed and nothing in the worktree but what is committed: there is no file to lose, so stopping does not wait for a look.
+    const bare = removable && stale && this.files.list(worker.info.id).files.length === 0 && (await holdsOnlyCommitted(worker.info.cwd));
+    if (stale && !bare) {
+      const lastLook = this.refreshFiles(worker);
+      if (removable) await lastLook;
+    }
     // Empty worktrees would otherwise pile up; ones with work in them are always kept.
-    if (worker.info.isolated && worker.info.branch) {
-      if (await removeIfUntouched(this.options.projectRoot, worker.info.cwd, worker.info.branch)) {
+    if (removable) {
+      if (await removeIfUntouched(this.options.projectRoot, worker.info.cwd, worker.info.branch!)) {
         worker.info.workspaceRemoved = true;
       }
     }
+    // A worktree that stays may hold commits not yet listed. It is going nowhere, so nothing waits for this.
+    if (bare && !worker.info.workspaceRemoved) void this.refreshFiles(worker);
     await this.saveWorker(worker);
     this.emit({ type: "worker.ended", worker: { ...worker.info } });
   }

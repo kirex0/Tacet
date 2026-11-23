@@ -1,6 +1,6 @@
 import { Box, Text, useAnimation, useApp, useInput } from "ink";
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { Card, ChatBlock, ConductorState, GatewayEvent, ModelChoice, ModelSettings, ScheduleInfo, ScheduleRun, WorkerInfo } from "../core/types.js";
+import type { Card, ChatBlock, ConductorState, GatewayEvent, ModelChoice, ModelSettings, ScheduleInfo, ScheduleRun, WorkerFile, WorkerInfo } from "../core/types.js";
 import { effectiveMotion, sceneRows, type Appearance, type AppearanceState } from "../theme/appearance.js";
 import { isTerminalReply } from "../theme/detect.js";
 import { resolveTheme, type Capabilities } from "../theme/resolve.js";
@@ -32,6 +32,8 @@ export interface TuiGateway {
   setSchedulePaused(name: string, paused: boolean): Promise<ScheduleInfo>;
   workflowCommands(): Promise<{ workflows: Array<{ name: string; description?: string }>; agent: string | null }>;
   stopWorker(workerId: string, options?: { now?: boolean }): Promise<void>;
+  /** What a worker has created, changed, deleted or handed over, as the gateway lists it. */
+  listWorkerFiles(workerId: string): { files: WorkerFile[]; truncated: boolean };
   listThemes(): ThemeEntry[];
   getAppearance(): AppearanceState;
   setAppearance(change: Partial<Appearance>): AppearanceState;
@@ -295,6 +297,31 @@ export function App({ gateway, title, initialMessages = [], openUrl, caps, backg
     if (!now && worker.state === "running") add({ who: "info", text: `stopping worker ${worker.id}; it writes a summary first (/stop ${worker.id} now skips it)` });
   };
 
+  /** /files lists every worker's files, or one worker's. Artifacts come first; the viewer itself is in the web GUI. */
+  const listFiles = (args: string, tell: (text: string) => void) => {
+    const target = args.trim();
+    const chosen = [...workers.values()].filter((w) => !target || w.id.toLowerCase() === target.toLowerCase());
+    if (target && !chosen.length) return tell(`no worker "${target}"`);
+    const sections = chosen.flatMap((worker) => {
+      let list: { files: WorkerFile[]; truncated: boolean };
+      try {
+        list = gateway.listWorkerFiles(worker.id);
+      } catch (error) {
+        return [`${worker.id}: could not read its files: ${(error as Error).message}`];
+      }
+      if (!list.files.length) return target ? [`worker ${worker.id} has no files yet`] : [];
+      const ordered = [...list.files].sort((a, b) => Number(Boolean(b.artifact)) - Number(Boolean(a.artifact)) || a.path.localeCompare(b.path));
+      return [
+        [
+          `${worker.id} ${theme.glyphs.separator} ${worker.taskId} ${theme.glyphs.separator} ${worker.agent} ${theme.glyphs.separator} ${list.files.length} file${list.files.length === 1 ? "" : "s"}`,
+          ...ordered.map((f) => `  ${f.kind.padEnd(8)} ${f.change.padEnd(8)} ${f.path}${f.artifact ? ` ${theme.glyphs.separator} artifact: ${f.artifact.title}` : ""}`),
+          ...(list.truncated ? ["  and more not listed"] : []),
+        ].join("\n"),
+      ];
+    });
+    tell(sections.length ? `${sections.join("\n")}${target ? "" : "\nread them in the web GUI (/ui), on the Files screen"}` : "no worker has created or changed a file yet");
+  };
+
   const appearanceCommand = (name: "theme" | "motion" | "scene", args: string, usage: string, tell: (text: string) => void) => {
     const [first, second, ...extra] = args.split(/\s+/).filter(Boolean);
     const change = (patch: Partial<Appearance>, done: (next: AppearanceState) => string) => {
@@ -401,6 +428,8 @@ export function App({ gateway, title, initialMessages = [], openUrl, caps, backg
       }
     } else if (name === "theme" || name === "motion" || name === "scene") {
       appearanceCommand(name, args, parsed!.command.usage, tell);
+    } else if (/^\/files(\s|$)/i.test(message.trim())) {
+      listFiles(message.trim().slice("/files".length), tell);
     } else if (name === "a") {
       if (!args) tell("usage: /a <text>");
       else if (!card) tell("there is no open card to answer");
