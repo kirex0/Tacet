@@ -1,5 +1,20 @@
-import { useEffect, useReducer, useState } from "react";
+import { useEffect, useReducer, useRef, useState } from "react";
+import type { Appearance, AppearanceState } from "../../src/theme/appearance.ts";
+import type { ThemeFile, ThemeProblem } from "../../src/theme/schema.ts";
+import { takeLegacyChoice } from "./theme.ts";
 import type { Card, ChatBlock, ConductorState, GatewayEvent, ModelSettings, Rule, ScheduleInfo, ScheduleRun, WorkerInfo } from "../../src/core/types.ts";
+
+/** One row of GET /v1/themes. Declared here because the gateway's own type lives in a file that uses Node. */
+export interface ThemeEntry {
+  id: string;
+  name: string;
+  description?: string;
+  source: "builtin" | "user" | "project";
+  modes: Array<"dark" | "light">;
+  hasScene: boolean;
+  file?: ThemeFile;
+  problems?: ThemeProblem[];
+}
 
 export interface Settings {
   projectRoot: string;
@@ -19,6 +34,7 @@ export interface Settings {
   turnsToday: number;
   profiles: Array<{ name: string; agent: string; tags: string[]; available: boolean }>;
   rules: Rule[];
+  appearance: AppearanceState;
 }
 
 /** One entry in the conversation: a message, a note, a structured block from the conductor, or where a new conversation began. */
@@ -39,6 +55,8 @@ export interface State {
   rules: Rule[];
   models: ModelSettings | null;
   schedules: ScheduleInfo[];
+  /** The chosen theme and appearance settings, as the gateway last said. Null until the first snapshot. */
+  appearance: AppearanceState | null;
   /** Run history by schedule name, newest first. Loaded once at start, then kept current by events. */
   runs: Record<string, ScheduleRun[]>;
   lastSeq: number;
@@ -55,12 +73,14 @@ export const initial: State = {
   rules: [],
   models: null,
   schedules: [],
+  appearance: null,
   runs: {},
   lastSeq: 0,
 };
 
 type Action =
   | { type: "event"; event: GatewayEvent }
+  | { type: "appearance"; appearance: AppearanceState }
   | { type: "snapshot"; rules: Rule[]; models: ModelSettings; schedules: ScheduleInfo[] }
   | { type: "runs"; name: string; runs: ScheduleRun[] };
 
@@ -73,6 +93,7 @@ const mergeRuns = (list: ScheduleRun[], incoming: ScheduleRun[]): ScheduleRun[] 
 
 /** Rebuilds everything the GUI shows from the gateway's event stream. */
 export function reduce(state: State, action: Action): State {
+  if (action.type === "appearance") return { ...state, appearance: action.appearance };
   if (action.type === "snapshot") return { ...state, rules: action.rules, models: action.models, schedules: action.schedules };
   if (action.type === "runs") return { ...state, runs: { ...state.runs, [action.name]: mergeRuns(action.runs, state.runs[action.name] ?? []) } };
   const event = action.event;
@@ -236,15 +257,31 @@ export function useGateway() {
   const [state, dispatch] = useReducer(reduce, initial);
   const [settings, setSettings] = useState<Settings | null>(null);
   const [connection, setConnection] = useState<Connection>("loading");
+  const [themes, setThemes] = useState<ThemeEntry[]>([]);
+  const knownThemes = useRef(new Set<string>());
 
   useEffect(() => {
     let source: EventSource | undefined;
     let closed = false;
+    const loadThemes = () => {
+      api<ThemeEntry[]>("GET", "/themes")
+        .then((list) => {
+          if (closed) return;
+          knownThemes.current = new Set(list.map((t) => t.id));
+          setThemes(list);
+        })
+        .catch(() => {});
+    };
     api<Settings>("GET", "/state")
       .then((snapshot) => {
         if (closed) return;
         setSettings(snapshot);
         dispatch({ type: "snapshot", rules: snapshot.rules, models: snapshot.models, schedules: snapshot.schedules });
+        dispatch({ type: "appearance", appearance: snapshot.appearance });
+        loadThemes();
+        // Choices made in this browser before themes moved to the gateway are sent once and then forgotten.
+        const legacy = takeLegacyChoice();
+        if (legacy) api("PUT", "/appearance", legacy).catch(() => {});
         // Runs are not in the snapshot: load each schedule's history once; events keep it current after that.
         for (const schedule of snapshot.schedules) {
           api<ScheduleRun[]>("GET", `/schedules/${encodeURIComponent(schedule.name)}/runs`)
@@ -255,6 +292,13 @@ export function useGateway() {
         source = new EventSource("/v1/events?after=0");
         source.onopen = () => setConnection("live");
         source.onerror = () => setConnection("reconnecting");
+        // Appearance is a named event with no id: it is sent on connect and on every change, and does not come through onmessage.
+        source.addEventListener("appearance", (message) => {
+          const next = JSON.parse((message as MessageEvent<string>).data) as AppearanceState;
+          dispatch({ type: "appearance", appearance: next });
+          // A theme the list does not have yet (a file added while the page was open): ask again.
+          if (!knownThemes.current.has(next.theme.id)) loadThemes();
+        });
         source.onmessage = (message) => {
           const event = JSON.parse(message.data) as GatewayEvent;
           dispatch({ type: "event", event });
@@ -268,7 +312,13 @@ export function useGateway() {
     };
   }, []);
 
-  return { state, settings, connection };
+  const setAppearance = (change: Partial<Appearance>) =>
+    api<AppearanceState>("PUT", "/appearance", change).then((next) => {
+      dispatch({ type: "appearance", appearance: next });
+      return next;
+    });
+
+  return { state, settings, connection, themes, setAppearance };
 }
 
 /** A desktop notification for a new card, when the tab is in the background and the user allowed it. */
