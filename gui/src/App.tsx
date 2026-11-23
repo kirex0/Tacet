@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEven
 import { complete, parseCommand, type CompletionItem } from "../../src/core/commands.ts";
 import type { ModelSettings, Rule, ScheduleInfo, WorkerInfo } from "../../src/core/types.ts";
 import { Block } from "./blocks.tsx";
+import { FilesScreen, InspectorTabs, useFileLists, WorkerPanels, type InspectorTab, type Reading } from "./files.tsx";
 import { accepted, enterAccepts, helpRows, LIST_ID, OPTION_ID, Suggestions, usageLine, useWorkflows } from "./complete.tsx";
 import { modelNames, ModelPicker, useCatalogue } from "./modelpick.tsx";
 import { clock, DecisionCard, Icon, PHASE_LABEL, PHASE_TONE, phaseOf, Prose, RestMark, StatusDot, Tile, useAction, type IconName, type Phase } from "./parts.tsx";
@@ -14,7 +15,7 @@ import { MotionContext, SceneBand, ThinkingGlyph, WorkerGlyph } from "./scene.ts
 import type { AppearanceState, Appearance } from "../../src/theme/appearance.ts";
 import { calmActive } from "../../src/theme/motion.ts";
 
-type View = "conversation" | "board" | "rules" | "schedules" | "settings";
+type View = "conversation" | "board" | "files" | "rules" | "schedules" | "settings";
 
 const STARTERS = ["Start on a ticket: paste its link", "Run two tasks in parallel", "From now on, always…", "What is everyone working on?"];
 
@@ -22,6 +23,8 @@ export function App() {
   const { state, settings, connection, themes, setAppearance } = useGateway();
   const [view, setView] = useState<View>("conversation");
   const [selected, setSelected] = useState<string | null>(null);
+  /** A file asked to be opened in the inspector, from a list, a chat row or a chat card. */
+  const [reading, setReading] = useState<Reading | undefined>();
   /** A schedule to show open when the Schedules screen is reached through a /schedules command. */
   const [expand, setExpand] = useState<string | undefined>();
   /** Set once /motion is typed here: an explicit choice beats the device's reduced-motion setting. */
@@ -93,6 +96,7 @@ export function App() {
   const nav: Array<[View, string, IconName, number]> = [
     ["conversation", "Conversation", "chat", waiting],
     ["board", "Board", "board", open.length],
+    ["files", "Files", "folder", 0],
     ["rules", "Rules", "rules", state.rules.length],
     ["schedules", "Schedules", "clock", unseenRuns],
     ["settings", "Settings", "settings", 0],
@@ -112,7 +116,7 @@ export function App() {
 
   return (
     <MotionContext.Provider value={motionValue}>
-    <div className={inspecting ? "shell inspecting" : "shell"}>
+    <div className={inspecting ? (reading?.workerId === inspecting.id ? "shell inspecting reading" : "shell inspecting") : "shell"}>
       <aside className="side">
         <div className="brand">
           <Tile tone="accent">
@@ -170,6 +174,10 @@ export function App() {
             onPreviewTheme={(themeId) => setPreview((now) => (now.themeId === themeId ? now : { ...now, themeId }))}
             onView={go}
             onOpenWorker={setSelected}
+            onOpenFile={(workerId, file) => {
+              setSelected(workerId);
+              setReading({ workerId, ...file });
+            }}
           />}
         {view === "board" && (
           <Board
@@ -178,6 +186,20 @@ export function App() {
             onOpen={(id) => {
               setSelected(id);
               setView("conversation");
+            }}
+          />
+        )}
+        {view === "files" && (
+          <FilesScreen
+            workers={workers}
+            filesSeq={state.filesSeq}
+            onOpen={(workerId, file) => {
+              setSelected(workerId);
+              setReading({ workerId, id: file.id });
+            }}
+            onOpenWorker={(id) => {
+              setSelected(id);
+              setReading(undefined);
             }}
           />
         )}
@@ -197,7 +219,20 @@ export function App() {
         {view === "settings" && <SettingsView settings={settings} appearance={state.appearance} themes={themes} mode={mode} onAppearance={setAppearance} onExplicitMotion={() => setExplicitMotion(true)} onPreviewAccent={(accent) => setPreview((now) => ({ ...now, accent }))} />}
       </main>
 
-      {inspecting && <Inspector worker={inspecting} tools={state.tools[inspecting.id] ?? []} onClose={() => setSelected(null)} />}
+      {inspecting && (
+        <Inspector
+          key={inspecting.id}
+          worker={inspecting}
+          tools={state.tools[inspecting.id] ?? []}
+          state={state}
+          reading={reading?.workerId === inspecting.id ? reading : undefined}
+          onRead={(file) => setReading(file ? { workerId: inspecting.id, id: file.id } : undefined)}
+          onClose={() => {
+            setSelected(null);
+            setReading(undefined);
+          }}
+        />
+      )}
     </div>
     </MotionContext.Provider>
   );
@@ -265,6 +300,7 @@ function Conversation({
   onPreviewTheme,
   onView,
   onOpenWorker,
+  onOpenFile,
 }: {
   state: State;
   models: ModelSettings;
@@ -279,6 +315,7 @@ function Conversation({
   onPreviewTheme: (themeId: string | null) => void;
   onView: (view: View, schedule?: string) => void;
   onOpenWorker: (workerId: string) => void;
+  onOpenFile: (workerId: string, file: { id?: string; path?: string }) => void;
 }) {
   const [text, setText] = useState("");
   const [local, setLocal] = useState<Local[]>([]);
@@ -632,7 +669,7 @@ function Conversation({
                 }
                 const { line, index } = entry;
                 return index < hidden ? null : line.who === "block" ? (
-                  <Block key={line.seq} block={line.block} workers={workers} onOpen={onOpenWorker} />
+                  <Block key={line.seq} block={line.block} workers={workers} onOpen={onOpenWorker} onOpenFile={onOpenFile} />
                 ) : line.who === "divider" ? (
                   <li key={line.seq} className="divider">
                     <div className="divider-rule">
@@ -754,7 +791,24 @@ function Conversation({
   );
 }
 
-function Inspector({ worker, tools, onClose }: { worker: WorkerInfo; tools: State["tools"][string]; onClose: () => void }) {
+function Inspector({
+  worker,
+  tools,
+  state,
+  reading,
+  onRead,
+  onClose,
+}: {
+  worker: WorkerInfo;
+  tools: State["tools"][string];
+  state: State;
+  reading: Reading | undefined;
+  onRead: (file: { id: string } | null) => void;
+  onClose: () => void;
+}) {
+  const [chosen, setChosen] = useState<InspectorTab>("details");
+  const tab = reading ? "files" : chosen;
+  const list = useFileLists([worker.id], state.filesSeq)[worker.id];
   const [output, setOutput] = useState("");
   const [text, setText] = useState("");
   const { error, run } = useAction();
@@ -774,10 +828,11 @@ function Inspector({ worker, tools, onClose }: { worker: WorkerInfo; tools: Stat
   }, [worker.id, worker.state, worker.turns, worker.lastReport?.at]);
 
   useEffect(() => {
-    const onKey = (event: globalThis.KeyboardEvent) => event.key === "Escape" && onClose();
+    // Escape closes the open file first, and then the inspector.
+    const onKey = (event: globalThis.KeyboardEvent) => event.key === "Escape" && (reading ? onRead(null) : onClose());
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  }, [onClose, onRead, reading]);
 
   const usage = worker.usage;
   return (
@@ -795,7 +850,30 @@ function Inspector({ worker, tools, onClose }: { worker: WorkerInfo; tools: Stat
         </button>
       </header>
 
-      <div className="inspector-body">
+      <InspectorTabs
+        tab={tab}
+        onTab={(next) => {
+          setChosen(next);
+          if (next !== "files") onRead(null);
+        }}
+        counts={{ details: 0, files: list?.files.length ?? 0, plan: state.plans[worker.id]?.length ?? 0, reports: state.reports[worker.id]?.length ?? 0 }}
+      />
+      {tab !== "details" && (
+        <WorkerPanels
+          tab={tab}
+          worker={worker}
+          list={list}
+          plan={state.plans[worker.id]}
+          reports={state.reports[worker.id]}
+          reading={reading}
+          onRead={(file) => onRead(file)}
+          onDetails={() => {
+            setChosen("details");
+            onRead(null);
+          }}
+        />
+      )}
+      <div className="inspector-body" hidden={tab !== "details"} role="tabpanel" id={tab === "details" ? "inspector-panel" : undefined} aria-labelledby="inspector-tab-details">
         {worker.error && <p className="error block">{worker.error}</p>}
 
         <dl className="card facts">
@@ -951,7 +1029,7 @@ function Inspector({ worker, tools, onClose }: { worker: WorkerInfo; tools: Stat
         )}
       </div>
 
-      {open && (
+      {open && !reading && (
         <footer>
           <form
             className="composer"
