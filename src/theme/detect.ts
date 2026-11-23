@@ -40,7 +40,10 @@ function parseReply(text: string): "dark" | "light" | undefined {
 // COLORFGBG is "fg;bg" (sometimes "fg;default;bg"); ANSI 7 and 9-15 are light backgrounds.
 function fromColorFgBg(value: string | undefined): "dark" | "light" | undefined {
   if (!value) return undefined;
-  const bg = Number(value.split(";").pop());
+  const last = value.split(";").pop();
+  // "0;" has no background field; Number("") would read it as black.
+  if (!last) return undefined;
+  const bg = Number(last);
   if (!Number.isInteger(bg) || bg < 0 || bg > 15) return undefined;
   return bg === 7 || bg >= 9 ? "light" : "dark";
 }
@@ -57,7 +60,11 @@ export function queryBackground(input: NodeJS.ReadStream, output: NodeJS.WriteSt
     const finish = (answer: "dark" | "light" | undefined): void => {
       clearTimeout(timer);
       input.removeListener("data", onData);
-      input.setRawMode(wasRaw);
+      try {
+        input.setRawMode(wasRaw);
+      } catch {
+        // The stream is going away or was never ours to change; the answer still stands.
+      }
       // Reading stdin started flowing it; the terminal UI starts its own reader next.
       if (!wasFlowing) input.pause();
       resolve(answer);
@@ -69,11 +76,16 @@ export function queryBackground(input: NodeJS.ReadStream, output: NodeJS.WriteSt
       const answer = parseReply(buffer);
       if (answer) finish(answer);
     };
-    input.setRawMode(true);
-    input.on("data", onData);
-    input.resume();
-    timer = setTimeout(() => finish(fromColorFgBg(env.COLORFGBG)), timeoutMs);
-    output.write("\x1b]11;?\x07");
+    try {
+      input.setRawMode(true);
+      input.on("data", onData);
+      input.resume();
+      timer = setTimeout(() => finish(fromColorFgBg(env.COLORFGBG)), timeoutMs);
+      output.write("\x1b]11;?\x07");
+    } catch {
+      // A stream that refuses raw mode or a write leaves no answer, and must be left as it was found.
+      finish(undefined);
+    }
   });
 }
 

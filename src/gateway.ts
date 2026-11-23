@@ -444,11 +444,14 @@ export class Gateway {
   /** Appearance is a setting, not history: it is pushed to listeners but never stored or replayed. */
   private readonly appearanceListeners = new Set<(state: AppearanceState, note?: string) => void>();
   private readonly unwatchThemes: () => void;
+  private pendingThemeNote: string | undefined;
 
   constructor(private readonly options: GatewayOptions) {
     // The default must not touch the real ~/.tacet, so it looks in a folder that is never created.
     this.themes = options.themes ?? new ThemeStore({ watch: false, userDir: join(tmpdir(), "tacet-no-user-themes") });
     this.unwatchThemes = this.themes.onChange((state, note) => {
+      // Nobody is listening yet when the store reports files that were already broken at start; the first surface hears it.
+      if (note && this.appearanceListeners.size === 0 && !this.pendingThemeNote?.includes(note)) this.pendingThemeNote = this.pendingThemeNote ? `${this.pendingThemeNote}; ${note}` : note;
       for (const listener of [...this.appearanceListeners]) listener(state, note);
     });
     this.trustMode = options.trustMode ?? "standard";
@@ -612,6 +615,11 @@ export class Gateway {
 
   onAppearance(listener: (state: AppearanceState, note?: string) => void): () => void {
     this.appearanceListeners.add(listener);
+    if (this.pendingThemeNote !== undefined) {
+      const note = this.pendingThemeNote;
+      this.pendingThemeNote = undefined;
+      listener(this.themes.state(), note);
+    }
     return () => void this.appearanceListeners.delete(listener);
   }
 
@@ -1400,10 +1408,13 @@ export class Gateway {
     await this.saveConductor();
     await this.conductor.session?.close().catch(() => {});
     this.conductor.session = undefined;
-    await this.mcp.close();
-    this.unwatchThemes();
-    this.appearanceListeners.clear();
-    this.themes.close();
+    try {
+      await this.mcp.close();
+    } finally {
+      this.unwatchThemes();
+      this.appearanceListeners.clear();
+      this.themes.close();
+    }
     await this.toolServer?.close();
     this.toolServer = undefined;
     await Promise.allSettled([...this.reading]);

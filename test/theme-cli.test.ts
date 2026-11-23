@@ -99,6 +99,39 @@ describe("tacet theme", () => {
     assert.ok(lines[0]?.includes("not a valid theme id"));
   });
 
+  it("new refuses Windows device names on every platform", async () => {
+    for (const id of ["con", "prn", "aux", "nul", "com1", "com9", "lpt1", "lpt9"]) {
+      lines = [];
+      assert.equal(await run("new", id), 1, id);
+      assert.ok(lines[0]?.includes("reserved"), id);
+    }
+    assert.equal(existsSync(userDir), false);
+    assert.equal(await run("new", "com10"), 0, "only the exact device names are reserved");
+  });
+
+  it("list says when your file is broken and which theme is used instead", async () => {
+    mkdirSync(userDir, { recursive: true });
+    writeFileSync(join(userDir, "forest.json"), JSON.stringify({ ...builtin("forest"), borders: "wavy" }));
+    assert.equal(await run("list"), 0);
+    assert.ok(lines.some((l) => l.startsWith("forest") && l.includes("built-in")), "forest is still listed as usable");
+    const line = lines.find((l) => l.includes("forest.json could not be loaded"));
+    assert.ok(line, lines.join("\n"));
+    assert.match(line, /yours forest\.json could not be loaded: borders: .*; using the built-in one/);
+  });
+
+  it("check and list print no control characters from a hostile file", async () => {
+    const theme = builtin("tacet");
+    theme.name = "Evil\u001b[2Jname";
+    theme["bad\u001b]0;pwned\u0007key"] = 1;
+    assert.equal(await run("check", put("evil.json", theme)), 1);
+    assert.ok(lines.some((l) => l.startsWith("error name:")));
+    mkdirSync(userDir, { recursive: true });
+    writeFileSync(join(userDir, "evil.json"), `{"tacetTheme": 1, "x\u001b[31m": }`);
+    await run("list");
+    const control = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/;
+    assert.deepEqual(lines.filter((l) => control.test(l)), []);
+  });
+
   it("preview needs a terminal", async () => {
     // Tests run without a TTY on stdin.
     if (process.stdin.isTTY) return;

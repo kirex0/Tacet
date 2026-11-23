@@ -155,8 +155,9 @@ export function createGateway(flags: Flags): { gateway: Gateway; settings: Resol
   const auth = new LocalTokenAuth();
   const themes = new ThemeStore({
     projectDir: join(settings.projectRoot, ".tacet", "themes"),
-    // A throwaway run must not write the human's saved choices.
-    ...(flags.memory ? {} : { appearanceFile: appearancePath() }),
+    // A throwaway run starts from the saved look but must not write the human's saved choices.
+    appearanceFile: appearancePath(),
+    readOnly: flags.memory === true,
     watch: true,
   });
   const gateway = new Gateway({

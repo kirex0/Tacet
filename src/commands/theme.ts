@@ -21,6 +21,8 @@ const USAGE = [
 ];
 
 const ID = /^[a-z0-9][a-z0-9-]{0,39}$/;
+// Windows refuses these as file names (with or without an extension), so a theme made here would not travel.
+const DEVICE_NAME = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/;
 const SOURCE_LABEL = { builtin: "built-in", user: "yours", project: "this project" } as const;
 const CHECK_COLUMNS = 78;
 const CHECK_ROWS = 8;
@@ -45,9 +47,13 @@ function list(io: ThemeIo): number {
     for (const e of entries.filter((x) => x.file)) {
       io.out([e.id.padEnd(width), e.name, SOURCE_LABEL[e.source], e.modes.join("/"), ...(e.hasScene ? ["scene"] : [])].join("  "));
     }
-    for (const e of entries.filter((x) => !x.file)) {
+    for (const e of entries.filter((x) => x.problems)) {
       const first = e.problems?.[0];
-      io.out(`${e.id}.json could not be loaded: ${first ? `${first.path}: ${first.message}` : "unknown problem"}`);
+      const what = first ? `${first.path}: ${first.message}` : "unknown problem";
+      const more = e.problems && e.problems.length > 1 ? ` (and ${e.problems.length - 1} more)` : "";
+      if (!e.file) io.out(`${e.id}.json could not be loaded: ${what}${more}`);
+      else if (e.brokenSource === e.source) io.out(`your ${e.id}.json could not be loaded: ${what}${more}; using the last good version`);
+      else io.out(`${SOURCE_LABEL[e.brokenSource ?? e.source]} ${e.id}.json could not be loaded: ${what}${more}; using the ${SOURCE_LABEL[e.source]} one`);
     }
     return 0;
   } finally {
@@ -129,6 +135,10 @@ function create(args: string[], io: ThemeIo): number {
   }
   if (!ID.test(id)) {
     io.out(`"${id}" is not a valid theme id; use lower-case letters, digits and hyphens, at most 40 characters`);
+    return 1;
+  }
+  if (DEVICE_NAME.test(id)) {
+    io.out(`"${id}" is a reserved name on Windows; choose another id`);
     return 1;
   }
   const dir = io.userDir ?? userThemesDir();

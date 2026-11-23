@@ -144,9 +144,13 @@ async function route(gateway: Gateway, req: IncomingMessage, res: ServerResponse
         res.write(`id: ${event.seq}\ndata: ${JSON.stringify(event)}\n\n`);
       }, after);
       // A named event with no id: appearance is a setting, so it is not replayed after a reconnect.
-      const sendAppearance = (state: unknown) => res.write(`event: appearance\ndata: ${JSON.stringify(state)}\n\n`);
+      // A note (a theme file that would not load) travels with the state so the page can say so in the chat.
+      const sendAppearance = (state: unknown, note?: string) => res.write(`event: appearance\ndata: ${JSON.stringify(note ? { ...(state as object), note } : state)}\n\n`);
       sendAppearance(gateway.getAppearance());
-      const unwatch = gateway.onAppearance((state) => sendAppearance(state));
+      const unwatch = gateway.onAppearance((state, note) => sendAppearance(state, note));
+      // Everything above this line is history. The page waits for it before animating anything, so a worker
+      // that started and ended before it connected does not play a leave animation.
+      res.write("event: ready\ndata: {}\n\n");
       const heartbeat = setInterval(() => res.write(": ping\n\n"), 25_000);
       req.on("close", () => {
         clearInterval(heartbeat);

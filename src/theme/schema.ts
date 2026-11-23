@@ -30,6 +30,9 @@ const MAX_SPRITE_HEIGHT = 16;
 const MAX_SPRITE_FRAMES = 16;
 const MAX_FRAME_WIDTH = 8;
 const MAX_GLYPH_WIDTH = 4;
+const MAX_NAME = 60;
+const MAX_DESCRIPTION = 200;
+const MAX_AUTHOR = 60;
 const MIN_INTERVAL = 80;
 const DEFAULT_INTERVAL = 200;
 const MAX_FINISH_MS = 1200;
@@ -47,6 +50,12 @@ const WIDE: Array<[number, number]> = [
   [0x1100, 0x115f], [0x2329, 0x232a], [0x2e80, 0x303e], [0x3041, 0x33ff], [0x3400, 0x4dbf], [0x4e00, 0x9fff],
   [0xa000, 0xa4cf], [0xa960, 0xa97f], [0xac00, 0xd7a3], [0xf900, 0xfaff], [0xfe30, 0xfe6f], [0xff00, 0xff60],
   [0xffe0, 0xffe6], [0x20000, 0x3fffd],
+  // Wide symbols outside the emoji blocks.
+  [0x231a, 0x231b], [0x23e9, 0x23ec], [0x23f0, 0x23f0], [0x23f3, 0x23f3], [0x25fd, 0x25fe], [0x2614, 0x2615], [0x2648, 0x2653],
+  [0x267f, 0x267f], [0x2693, 0x2693], [0x26a1, 0x26a1], [0x26aa, 0x26ab], [0x26bd, 0x26be], [0x26c4, 0x26c5], [0x26ce, 0x26ce],
+  [0x26d4, 0x26d4], [0x26ea, 0x26ea], [0x26f2, 0x26f3], [0x26f5, 0x26f5], [0x26fa, 0x26fa], [0x26fd, 0x26fd], [0x2705, 0x2705],
+  [0x270a, 0x270b], [0x2728, 0x2728], [0x274c, 0x274c], [0x274e, 0x274e], [0x2753, 0x2755], [0x2757, 0x2757], [0x2795, 0x2797],
+  [0x27b0, 0x27b0], [0x27bf, 0x27bf], [0x2b1b, 0x2b1c], [0x2b50, 0x2b50], [0x2b55, 0x2b55], [0xfe10, 0xfe19],
 ];
 
 /** A character problem ("control character U+1b"), or null when every character is printable and one cell wide. */
@@ -94,25 +103,19 @@ const animation = z.strictObject({ frames: z.array(z.string()).min(1), asciiFram
 const roles = z.strictObject(Object.fromEntries(ROLES.map((r) => [r, r === "accent2" ? colour.optional() : colour])));
 const glyphs = z.strictObject(Object.fromEntries(["prompt", "bullet", "separator", "planDone", "planDoing", "planTodo", "more"].map((k) => [k, z.string().optional()])));
 
-const sprite: z.ZodType<Sprite> = z.lazy(() =>
-  z.strictObject({
-    art: z.array(z.string()).optional(),
-    frames: z.array(z.array(z.string())).optional(),
-    interval: interval.optional(),
-    mask: z.array(z.string()).optional(),
-    color: z.string().optional(),
-    left: sprite.optional(),
-  }),
-);
-const spriteShape = { art: z.array(z.string()).optional(), frames: z.array(z.array(z.string())).optional(), interval: interval.optional(), mask: z.array(z.string()).optional(), color: z.string().optional(), left: sprite.optional() };
+// The art for moving left is one level deep: a left sprite has no left of its own, so nothing here recurses.
+const leftShape = { art: z.array(z.string()).optional(), frames: z.array(z.array(z.string())).optional(), interval: interval.optional(), mask: z.array(z.string()).optional(), color: z.string().optional() };
+const leftSprite = z.strictObject(leftShape);
+const spriteShape = { ...leftShape, left: leftSprite.optional() };
+const sprite: z.ZodType<Sprite> = z.strictObject(spriteShape);
 const path3 = z.enum(["cross", "rise", "fall"]);
 const leave = z.enum(["dart", "sink", "fly", "fall", "fade"]);
 
 const themeSchema = z.strictObject({
   tacetTheme: z.literal(1),
-  name: z.string().min(1).max(60),
-  description: z.string().optional(),
-  author: z.string().optional(),
+  name: z.string().min(1).max(MAX_NAME),
+  description: z.string().max(MAX_DESCRIPTION).optional(),
+  author: z.string().max(MAX_AUTHOR).optional(),
   colors: z.strictObject({ dark: roles.optional(), light: roles.optional() }),
   ansi16: z.strictObject(Object.fromEntries(ROLES.map((r) => [r, z.string().refine((v) => ANSI_NAMES.has(v), { message: "must be an ANSI colour name such as brightBlue" }).optional()]))).optional(),
   borders: z.enum(["single", "round", "double", "heavy", "ascii"]),
@@ -173,7 +176,45 @@ const themeSchema = z.strictObject({
 
 const show = (path: ReadonlyArray<PropertyKey>) => path.reduce<string>((out, p) => (typeof p === "number" ? `${out}[${p}]` : out ? `${out}.${String(p)}` : String(p)), "");
 
-export function parseTheme(id: string, text: string): { theme?: ThemeFile; errors: ThemeProblem[]; warnings: ThemeProblem[] } {
+// Problems repeat file content (JSON error text, unknown key names, bad values) and reach a terminal, so
+// nothing that could move the cursor, recolour the screen or reorder a line survives into a message.
+const UNSAFE_IN_MESSAGE = /[\x00-\x1f\x7f-\x9f\u{200b}-\u{200f}\u{2028}-\u{202e}\u{2060}-\u{206f}\u{feff}]/gu;
+const plain = (text: string) => text.replace(UNSAFE_IN_MESSAGE, "");
+
+type ParseResult = { theme?: ThemeFile; errors: ThemeProblem[]; warnings: ThemeProblem[] };
+
+/** Never throws, whatever the file holds: the worst a file can do is be refused with one problem. */
+export function parseTheme(id: string, text: string): ParseResult {
+  let result: ParseResult;
+  try {
+    result = parseThemeUnchecked(id, text);
+  } catch (e) {
+    result = { errors: [{ path: "file", message: `could not be checked: ${e instanceof Error ? e.message : String(e)}` }], warnings: [] };
+  }
+  const tidy = (list: ThemeProblem[]) => list.map((p) => ({ path: plain(p.path), message: plain(p.message) }));
+  return { ...result, errors: tidy(result.errors), warnings: tidy(result.warnings) };
+}
+
+/** A left sprite may not have a left of its own. Looks only at the raw JSON, one level, so no file can make it recurse. */
+function leftDepthProblems(raw: Record<string, unknown>, err: (path: string, message: string) => void): void {
+  const obj = (v: unknown): Record<string, unknown> | undefined => (typeof v === "object" && v !== null && !Array.isArray(v) ? (v as Record<string, unknown>) : undefined);
+  const scene = obj(raw.scene);
+  if (!scene) return;
+  const check = (path: string, value: unknown) => {
+    const s = obj(value);
+    const left = obj(s?.left);
+    if (left && "left" in left) err(`${path}.left.left`, "a left sprite cannot have a left of its own");
+  };
+  const each = (path: string, list: unknown, pick: (item: unknown) => unknown = (x) => x) => {
+    if (Array.isArray(list)) list.forEach((item, i) => check(`${path}[${i}]`, pick(item)));
+  };
+  each("scene.layers", scene.layers);
+  each("scene.actors.sprites", obj(scene.actors)?.sprites);
+  each("scene.visitors", scene.visitors, (v) => obj(v)?.sprite);
+  check("scene.celebrate.sprite", obj(scene.celebrate)?.sprite);
+}
+
+function parseThemeUnchecked(id: string, text: string): ParseResult {
   const errors: ThemeProblem[] = [];
   const warnings: ThemeProblem[] = [];
   const err = (path: string, message: string) => errors.push({ path, message });
@@ -202,6 +243,9 @@ export function parseTheme(id: string, text: string): { theme?: ThemeFile; error
     return { errors, warnings };
   }
 
+  leftDepthProblems(raw as Record<string, unknown>, err);
+  if (errors.length > 0) return { errors, warnings };
+
   // The schema is strict so that unknown keys show up as issues; they are warnings, and are
   // removed from the result so a later version's additions never reach the engine.
   const parsed = themeSchema.safeParse(raw);
@@ -224,6 +268,7 @@ export function parseTheme(id: string, text: string): { theme?: ThemeFile; error
 
   const theme = data as unknown as ThemeFile;
   checkColors(theme, err, warn);
+  checkText(theme, err);
   checkGlyphs(theme, err);
   checkMotion(theme, err, warn);
   if (theme.scene) checkScene(theme.scene, err);
@@ -246,6 +291,14 @@ function checkColors(theme: ThemeFile, err: Report, warn: Report): void {
       const ratio = contrast(value, bg);
       if (ratio < min) warn(`colors.${mode}.${role}`, `${role} has contrast ${ratio.toFixed(2)}:1 against bg; aim for at least ${min}:1`);
     }
+  }
+}
+
+function checkText(theme: ThemeFile, err: Report): void {
+  for (const key of ["name", "description", "author"] as const) {
+    const value = theme[key];
+    const bad = value === undefined ? null : charProblem(value);
+    if (bad) err(key, bad);
   }
 }
 

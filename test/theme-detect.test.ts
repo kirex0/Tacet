@@ -121,3 +121,29 @@ test("a reply split across chunks waits for its terminator", async () => {
   input.write("fff\x07");
   assert.equal(await answer, "light");
 });
+
+test("an empty last COLORFGBG field is no answer, not dark", async () => {
+  const a = fakeTty();
+  assert.equal(await queryBackground(a.input as unknown as NodeJS.ReadStream, a.output, { COLORFGBG: "0;" }, 20), undefined);
+});
+
+test("a stream that throws on raw mode or write gives no answer and is left as found", async () => {
+  const raw = fakeTty();
+  raw.input.setRawMode = () => {
+    throw new Error("EIO");
+  };
+  raw.input.pause();
+  assert.equal(await queryBackground(raw.input as unknown as NodeJS.ReadStream, raw.output, {}, 20), undefined);
+  assert.equal(raw.input.listenerCount("data"), 0);
+  assert.equal(raw.input.isPaused(), true);
+
+  const write = fakeTty();
+  write.output.write = (() => {
+    throw new Error("EPIPE");
+  }) as never;
+  write.input.pause();
+  assert.equal(await queryBackground(write.input as unknown as NodeJS.ReadStream, write.output, {}, 5000), undefined);
+  assert.equal(write.input.listenerCount("data"), 0);
+  assert.equal(write.input.isPaused(), true);
+  assert.equal(write.input.isRaw, false);
+});

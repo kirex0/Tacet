@@ -185,4 +185,79 @@ describe("theme store", () => {
     store.setAppearance({ motion: "off" });
     assert.equal(got, 1);
   });
+  it("a file that would crash the parser does not stop the store", () => {
+    mkdirSync(userDir, { recursive: true });
+    const chain = '{"art":["x"],"left":'.repeat(5000) + '{"art":["x"]}' + "}".repeat(5000);
+    const base = { ...builtin("forest") } as Record<string, any>;
+    base.scene = { ...base.scene, actors: { ...base.scene.actors, sprites: ["__DEEP__"] } };
+    writeFileSync(join(userDir, "deep.json"), JSON.stringify(base).replace('"__DEEP__"', () => chain));
+    const store = open();
+    assert.equal(store.list().filter((e) => e.file).length, 8);
+    assert.ok(store.list().find((e) => e.id === "deep")?.problems?.length);
+    store.reload();
+  });
+
+  it("listeners hear when a theme file appears, changes name, or is removed", () => {
+    const store = open();
+    let heard = 0;
+    store.onChange(() => heard++);
+    writeTheme(userDir, "extra", { name: "Extra" });
+    store.reload();
+    assert.equal(heard, 1);
+    assert.ok(store.list().some((e) => e.id === "extra"));
+    store.reload();
+    assert.equal(heard, 1, "nothing changed");
+    writeTheme(userDir, "extra", { name: "Extra renamed" });
+    store.reload();
+    assert.equal(heard, 2);
+    rmSync(join(userDir, "extra.json"));
+    store.reload();
+    assert.equal(heard, 3);
+    assert.ok(!store.list().some((e) => e.id === "extra"));
+  });
+
+  it("a broken override is listed as the good theme below it, with the problem and the broken file's source", () => {
+    writeTheme(userDir, "forest", { borders: "wavy" });
+    const store = open();
+    const entry = store.list().find((e) => e.id === "forest")!;
+    assert.ok(entry.file, "the built-in is still usable");
+    assert.equal(entry.source, "builtin");
+    assert.equal(entry.brokenSource, "user");
+    assert.ok(entry.problems?.some((p) => p.path === "borders"));
+    assert.equal(store.list().find((e) => e.id === "aquarium")?.brokenSource, undefined);
+
+    writeTheme(projectDir, "forest", { name: "Project forest" });
+    const withProject = open({ project: true }).list().find((e) => e.id === "forest")!;
+    assert.equal(withProject.source, "project");
+    assert.equal(withProject.problems, undefined, "a working higher file hides the broken lower one");
+  });
+
+  it("files already broken at start are announced to the first listener", () => {
+    mkdirSync(userDir, { recursive: true });
+    writeFileSync(join(userDir, "oops.json"), "{");
+    const store = open();
+    const notes: Array<string | undefined> = [];
+    store.onChange((_s, note) => notes.push(note));
+    assert.equal(notes.length, 1);
+    assert.match(notes[0] ?? "", /oops\.json/);
+    const later: Array<string | undefined> = [];
+    store.onChange((_s, note) => later.push(note));
+    assert.deepEqual(later, [], "only the first listener is told");
+  });
+
+  it("a read-only store starts from the saved look and never writes it", () => {
+    mkdirSync(join(root, "settings"));
+    const text = JSON.stringify({ theme: "forest", motion: "full" });
+    writeFileSync(appearanceFile, text);
+    const store = new ThemeStore({ userDir, appearanceFile, readOnly: true });
+    stores.push(store);
+    assert.equal(store.state().theme.id, "forest");
+    assert.equal(store.state().appearance.motion, "full");
+    const next = store.setAppearance({ motion: "off" });
+    assert.equal(next.appearance.motion, "off", "kept for the run");
+    assert.equal(readFileSync(appearanceFile, "utf8"), text);
+    store.reload();
+    assert.equal(store.state().appearance.motion, "off", "a reload does not undo the run's choices");
+    assert.deepEqual(readdirSync(join(root, "settings")), ["appearance.json"]);
+  });
 });

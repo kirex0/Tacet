@@ -2,7 +2,7 @@
  * The gateway serves themes and appearance to both surfaces, and keeps them out of the event log.
  */
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
@@ -13,6 +13,7 @@ import { Gateway } from "../src/gateway.js";
 import { LocalTokenAuth } from "../src/providers/auth.js";
 import { LocalProcessRunner } from "../src/providers/runner.js";
 import { MemoryStorage } from "../src/providers/storage.js";
+import { ThemeStore, builtinThemesDir } from "../src/theme/store.js";
 
 const idle: AgentAdapter = {
   async start(_options: StartSessionOptions) {
@@ -122,4 +123,125 @@ test("the event stream sends appearance as a named event without an id", async (
   assert.match(after, /^event: appearance\n/);
   controller.abort();
   gateway.setAppearance({ scene: "small" });
+});
+
+// Reads the stream until a chunk satisfies `done`, so a test never waits on a fixed delay.
+const readUntil = async (reader: ReadableStreamDefaultReader<Uint8Array>, done: (text: string) => boolean): Promise<string> => {
+  const decoder = new TextDecoder();
+  let text = "";
+  const deadline = Date.now() + 8000;
+  while (!done(text) && Date.now() < deadline) {
+    const { value, done: ended } = await reader.read();
+    if (ended) break;
+    text += decoder.decode(value);
+  }
+  return text;
+};
+
+test("the event stream says ready after the replayed events and before live ones", async () => {
+  const emit = (body: object) => (gateway as unknown as { emit: (b: object) => void }).emit(body);
+  emit({ type: "conductor.state", state: "idle" });
+  emit({ type: "conductor.state", state: "idle" });
+  await new Promise((resolve) => setTimeout(resolve, 50));
+
+  const controller = new AbortController();
+  const response = await fetch(`${gateway.url}/v1/events?after=0`, { headers: { authorization: `Bearer ${auth.token}` }, signal: controller.signal });
+  const reader = response.body!.getReader();
+  let seen = await readUntil(reader, (t) => t.includes("event: ready"));
+  assert.ok(seen.includes("event: ready\n"), "ready arrived");
+  const ready = seen.indexOf("event: ready");
+  assert.ok(seen.lastIndexOf("id: ", ready) >= 0, "replayed events came first");
+  const readyChunk = seen.split("\n\n").find((c) => c.includes("event: ready"))!;
+  assert.ok(!readyChunk.includes("id:"), "ready carries no id, so it never affects resume");
+
+  emit({ type: "conductor.state", state: "idle" });
+  seen += await readUntil(reader, (t) => t.includes("conductor.state"));
+  assert.ok(seen.indexOf("event: ready") < seen.lastIndexOf("conductor.state"), "a live event comes after ready");
+  controller.abort();
+});
+
+test("a body that is not a JSON object is a 400", async () => {
+  for (const body of [null, [], "text", 5]) {
+    const put = await call("PUT", "/v1/appearance", body);
+    assert.equal(put.status, 400, JSON.stringify(body));
+    assert.match(put.body.error ?? "", /JSON object/);
+  }
+});
+
+const withStore = async (run: (ctx: { gateway: Gateway; store: ThemeStore; userDir: string }) => Promise<void>) => {
+  const folder = mkdtempSync(join(tmpdir(), "tacet-theme-gw2-"));
+  const userDir = join(folder, "themes");
+  mkdirSync(userDir);
+  const store = new ThemeStore({ userDir });
+  const second = new Gateway({
+    auth,
+    storage: new MemoryStorage(),
+    runner: new LocalProcessRunner(),
+    adapter: idle,
+    profiles: [],
+    projectRoot: folder,
+    availableProfiles: [],
+    rulesFile: join(folder, "rules.json"),
+    themes: store,
+  });
+  await second.listen();
+  try {
+    await run({ gateway: second, store, userDir });
+  } finally {
+    await second.shutdown();
+    rmSync(folder, { recursive: true, force: true, maxRetries: 5 });
+  }
+};
+
+test("a theme file added while running shows in the list and fires the appearance listeners", async () => {
+  await withStore(async ({ gateway: gw, store, userDir }) => {
+    let fired = 0;
+    gw.onAppearance(() => fired++);
+    const forest = readFileSync(join(builtinThemesDir(), "forest.json"), "utf8");
+    writeFileSync(join(userDir, "fresh.json"), JSON.stringify({ ...JSON.parse(forest), name: "Fresh" }));
+    store.reload();
+    assert.ok(gw.listThemes().some((t) => t.id === "fresh" && t.file));
+    assert.equal(fired, 1);
+    unlinkSync(join(userDir, "fresh.json"));
+    store.reload();
+    assert.ok(!gw.listThemes().some((t) => t.id === "fresh"));
+    assert.equal(fired, 2);
+  });
+});
+
+test("the appearance event carries the note about a file that would not load", async () => {
+  await withStore(async ({ gateway: gw, store, userDir }) => {
+    const controller = new AbortController();
+    const response = await fetch(`${gw.url}/v1/events`, { headers: { authorization: `Bearer ${auth.token}` }, signal: controller.signal });
+    const reader = response.body!.getReader();
+    await readUntil(reader, (t) => t.includes("event: ready"));
+    writeFileSync(join(userDir, "oops.json"), "{");
+    store.reload();
+    const text = await readUntil(reader, (t) => t.includes('"note"'));
+    controller.abort();
+    const chunk = text.split("\n\n").find((c) => c.includes('"note"'))!;
+    assert.ok(chunk.startsWith("event: appearance\n"));
+    assert.match((JSON.parse(chunk.split("data: ")[1]!) as { note: string }).note, /oops\.json/);
+    assert.ok(!chunk.includes("id:"));
+  });
+});
+
+test("a file already broken at start is announced to the first surface that connects", async () => {
+  const folder = mkdtempSync(join(tmpdir(), "tacet-theme-gw3-"));
+  const userDir = join(folder, "themes");
+  mkdirSync(userDir);
+  writeFileSync(join(userDir, "early.json"), "{");
+  const store = new ThemeStore({ userDir });
+  const gw = new Gateway({ auth, storage: new MemoryStorage(), runner: new LocalProcessRunner(), adapter: idle, profiles: [], projectRoot: folder, availableProfiles: [], rulesFile: join(folder, "rules.json"), themes: store });
+  try {
+    const notes: Array<string | undefined> = [];
+    gw.onAppearance((_s, note) => notes.push(note));
+    assert.match(notes[0] ?? "", /early\.json/);
+    const again: Array<string | undefined> = [];
+    gw.onAppearance((_s, note) => again.push(note));
+    assert.deepEqual(again, []);
+  } finally {
+    await gw.shutdown();
+    rmSync(folder, { recursive: true, force: true, maxRetries: 5 });
+  }
 });

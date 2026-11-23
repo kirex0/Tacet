@@ -142,3 +142,14 @@ test("scene defaults when a scene omits them", () => {
   assert.equal(r.scene!.visitors[0]!.from, "either");
   assert.ok(r.scene!.visitors[0]!.sprite.left);
 });
+
+test("the GUI's stand-in for default is the tacet theme, in every role and both modes", () => {
+  const tacet = load("tacet");
+  const plain = clone(tacet);
+  for (const mode of ["dark", "light"] as const) for (const role of ROLES) plain.colors[mode]![role] = "default";
+  for (const mode of ["dark", "light"] as const) {
+    const want = resolveTheme("tacet", tacet, { mode, caps: TRUE, forGui: true }).colors;
+    const got = resolveTheme("plain", plain, { mode, caps: TRUE, forGui: true }).colors;
+    for (const role of ROLES) assert.equal(got[role], want[role], `${mode} ${role}`);
+  }
+});
