@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { effectiveMotion, type Appearance, type AppearanceState, type Motion } from "../../src/theme/appearance.ts";
 import { resolveTheme, type ResolvedTheme } from "../../src/theme/resolve.ts";
 import { Icon, Tile, useAction } from "./parts.tsx";
+import { ScenePreview } from "./scene.tsx";
 import type { ThemeEntry } from "./store.ts";
 import { ACCENTS, applyResolved } from "./theme.ts";
 
@@ -143,7 +144,8 @@ export function AppearanceSection({ state, themes, mode, onChange, onExplicitMot
 }
 
 function ThemeCard({ entry, mode, chosen, onPick }: { entry: ThemeEntry; mode: "dark" | "light"; chosen: boolean; onPick: () => void }) {
-  const colours = useMemo(() => swatchesOf(entry, mode), [entry, mode]);
+  const resolved = useMemo(() => resolvedOf(entry, mode), [entry, mode]);
+  const colours = SWATCHES.map((role) => resolved?.colors[role] ?? "transparent");
   return (
     <button type="button" className="theme-card" aria-pressed={chosen} onClick={onPick}>
       <span className="theme-swatches" aria-hidden="true">
@@ -153,14 +155,14 @@ function ThemeCard({ entry, mode, chosen, onPick }: { entry: ThemeEntry; mode: "
       </span>
       <strong>{entry.name}</strong>
       {entry.description && <span className="quiet">{entry.description}</span>}
+      {resolved?.scene && <ScenePreview theme={resolved} />}
     </button>
   );
 }
 
 /** A theme that has only one mode shows that one; resolveTheme falls back to it. */
-function swatchesOf(entry: ThemeEntry, mode: "dark" | "light"): string[] {
+function resolvedOf(entry: ThemeEntry, mode: "dark" | "light"): ResolvedTheme | null {
   const file = entry.file;
-  if (!file) return [];
-  const theme = resolveTheme(entry.id, file, { mode, caps: { depth: "truecolor", ascii: false }, forGui: true });
-  return SWATCHES.map((role) => theme.colors[role] ?? "transparent");
+  if (!file) return null;
+  return resolveTheme(entry.id, file, { mode, caps: { depth: "truecolor", ascii: false }, forGui: true });
 }

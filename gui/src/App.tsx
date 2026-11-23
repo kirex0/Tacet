@@ -10,7 +10,7 @@ const REVIEW_LABEL = { running: "in progress", approved: "approved", changes_req
 import { finishedSince, readSeen, Schedules, writeSeen } from "./schedules.tsx";
 import { api, useGateway, type Line, type Settings, type State, type ThemeEntry } from "./store.ts";
 import { AppearanceSection, useAppearance } from "./appearance.tsx";
-import { MotionContext, ThinkingGlyph, WorkerGlyph } from "./scene.tsx";
+import { MotionContext, SceneBand, ThinkingGlyph, WorkerGlyph } from "./scene.tsx";
 import type { AppearanceState, Appearance } from "../../src/theme/appearance.ts";
 import { calmActive } from "../../src/theme/motion.ts";
 
@@ -31,6 +31,11 @@ export function App() {
     () => ({ theme, motion, calm: motion !== "off" && calmActive(Object.values(state.workers), state.conductor, false) }),
     [theme, motion, state.workers, state.conductor],
   );
+  const sceneSize = state.appearance?.appearance.scene ?? "off";
+  const band =
+    motion === "full" && sceneSize !== "off" && theme?.scene ? (
+      <SceneBand rows={sceneSize === "tall" ? 8 : 4} workers={Object.values(state.workers)} theme={theme} celebrations={state.celebrations} />
+    ) : null;
   const waiting = state.cards.length;
   const [seen, setSeen] = useState(readSeen);
   const unseenRuns = finishedSince(state.runs, seen);
@@ -157,6 +162,7 @@ export function App() {
             workers={workers}
             schedules={state.schedules}
             themes={themes}
+            band={band}
             onAppearance={setAppearance}
             onExplicitMotion={() => setExplicitMotion(true)}
             onView={go}
@@ -250,6 +256,7 @@ function Conversation({
   workers,
   schedules,
   themes,
+  band,
   onAppearance,
   onExplicitMotion,
   onView,
@@ -260,6 +267,8 @@ function Conversation({
   workers: WorkerInfo[];
   schedules: ScheduleInfo[];
   themes: ThemeEntry[];
+  /** The scene band, when motion and the chosen theme allow one. */
+  band: ReactNode;
   onAppearance: (change: Partial<Appearance>) => Promise<AppearanceState>;
   onExplicitMotion: () => void;
   onView: (view: View, schedule?: string) => void;
@@ -529,6 +538,8 @@ function Conversation({
 
   return (
     <div className="conversation">
+      <div>
+      {band}
       <div className="conversation-head">
         {confirming ? (
           <div className="confirm" role="alertdialog" aria-label="Start a new conversation">
@@ -547,6 +558,7 @@ function Conversation({
             </button>
           )
         )}
+      </div>
       </div>
       <div className="scroll">
         <div className="column">

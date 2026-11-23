@@ -1,8 +1,9 @@
-import { createContext, useContext, useSyncExternalStore } from "react";
+import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type RefObject } from "react";
 import type { WorkerInfo } from "../../src/core/types.ts";
 import type { Motion } from "../../src/theme/appearance.ts";
 import { frameAt, workerGlyph } from "../../src/theme/motion.ts";
 import type { ResolvedTheme } from "../../src/theme/resolve.ts";
+import { createScene, runs, type Grid, type Scene, type SceneWorker } from "../../src/theme/scene.ts";
 import { displayState, isActive } from "../../src/theme/states.ts";
 
 /** What the animated parts need: the drawn theme, how much may move, and whether anything on screen is moving. */
@@ -65,6 +66,206 @@ export function WorkerGlyph({ worker }: { worker: WorkerInfo }) {
   return (
     <span className="glyph" aria-hidden="true" style={{ minWidth: `${theme.workerWidth}ch` }}>
       {glyph}
+    </span>
+  );
+}
+
+const SCENE_MS = 125;
+/** Below this many columns the scene has no room to read as a scene, as in the terminal. */
+const MIN_COLUMNS = 40;
+const MAX_COLUMNS = 200;
+
+const sceneWorkers = (workers: WorkerInfo[]): SceneWorker[] => workers.map((w) => ({ id: w.id, taskId: w.taskId, state: displayState(w) }));
+
+/** The grid as one span per run of equal colour. Art is text, never markup. */
+function Art({ grid }: { grid: Grid }) {
+  return (
+    <>
+      {grid.map((row, y) => (
+        <span key={y} className="scene-row">
+          {runs(row).map((run, x) => (
+            <span key={x} style={run.color ? { color: run.color } : undefined}>
+              {run.text}
+            </span>
+          ))}
+        </span>
+      ))}
+    </>
+  );
+}
+
+/** True while the element is on screen, so a band scrolled away costs nothing. */
+function useOnScreen(element: RefObject<HTMLElement | null>): boolean {
+  const [visible, setVisible] = useState(true);
+  useEffect(() => {
+    const node = element.current;
+    if (!node || typeof IntersectionObserver === "undefined") return;
+    const watch = new IntersectionObserver((entries) => setVisible(entries.some((e) => e.isIntersecting)));
+    watch.observe(node);
+    return () => {
+      watch.disconnect();
+    };
+  }, [element]);
+  return visible;
+}
+
+function useTabVisible(): boolean {
+  const [visible, setVisible] = useState(() => !document.hidden);
+  useEffect(() => {
+    const update = () => setVisible(!document.hidden);
+    document.addEventListener("visibilitychange", update);
+    return () => document.removeEventListener("visibilitychange", update);
+  }, []);
+  return visible;
+}
+
+/**
+ * The theme's scene as a band: the same grid the terminal draws, ticked eight times a second from one interval.
+ * It is decorative, so it is hidden from assistive technology, and it never grows wider than its container.
+ * `celebrations` is the count of celebrate-worthy events; a rise celebrates once.
+ */
+export function SceneBand({ columns, rows, workers, theme, celebrations }: { columns?: number; rows: 4 | 8; workers: WorkerInfo[]; theme: ResolvedTheme; celebrations: number }) {
+  const box = useRef<HTMLDivElement>(null);
+  const probe = useRef<HTMLSpanElement>(null);
+  const [fit, setFit] = useState(0);
+  const [grid, setGrid] = useState<Grid | null>(null);
+  const visible = useOnScreen(box);
+  const awake = useTabVisible();
+  const latest = useRef({ workers, celebrations });
+  latest.current = { workers, celebrations };
+  const celebrated = useRef(celebrations);
+  const source = theme.scene;
+  const width = Math.min(columns ?? fit, MAX_COLUMNS);
+
+  // The character width comes from the font in use, so the band fills the container whatever the font size or zoom.
+  useLayoutEffect(() => {
+    const node = box.current;
+    const sample = probe.current;
+    if (!node || !sample) return;
+    const measure = () => {
+      const char = sample.getBoundingClientRect().width / 10;
+      setFit(char > 0 ? Math.floor(node.clientWidth / char) : 0);
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const watch = new ResizeObserver(measure);
+    watch.observe(node);
+    return () => {
+      watch.disconnect();
+    };
+  }, []);
+
+  const held = useRef<{ source: unknown; rows: number; scene: Scene; width: number } | null>(null);
+  // Made again when the theme, its file or the mode changes (each gives a new scene object); only resized when the width changes.
+  useEffect(() => {
+    if (!source || width < MIN_COLUMNS) {
+      held.current = null;
+      setGrid(null);
+      return;
+    }
+    const current = held.current;
+    if (current && current.source === source && current.rows === rows) {
+      if (current.width !== width) {
+        current.scene.resize({ columns: width, rows });
+        current.width = width;
+        setGrid(current.scene.draw());
+      }
+      return;
+    }
+    const made = createScene(source, { columns: width, rows }, Date.now() >>> 0);
+    made.tick(0, sceneWorkers(latest.current.workers));
+    held.current = { source, rows, scene: made, width };
+    setGrid(made.draw());
+  }, [source, rows, width]);
+
+  const running = visible && awake && grid !== null;
+  useEffect(() => {
+    if (!running) return;
+    let last = performance.now();
+    const id = setInterval(() => {
+      const current = held.current;
+      if (!current) return;
+      const time = performance.now();
+      const now = latest.current;
+      const celebrate = now.celebrations > celebrated.current;
+      celebrated.current = now.celebrations;
+      current.scene.tick(time - last, sceneWorkers(now.workers), celebrate ? { celebrate: true } : undefined);
+      last = time;
+      setGrid(current.scene.draw());
+    }, SCENE_MS);
+    return () => clearInterval(id);
+  }, [running]);
+
+  return (
+    <div className="scene-band" ref={box}>
+      <span className="scene-probe" ref={probe} aria-hidden="true">
+        0000000000
+      </span>
+      {grid && (
+        <pre className="scene" aria-hidden="true">
+          <Art grid={grid} />
+        </pre>
+      )}
+    </div>
+  );
+}
+
+const PRETEND: SceneWorker[] = [
+  { id: "a", taskId: "one", state: "running" },
+  { id: "b", taskId: "two", state: "running" },
+  { id: "c", taskId: "three", state: "running" },
+];
+
+/** A theme card's preview: a still 40 by 4 frame that moves only while the card is hovered or has focus. */
+export function ScenePreview({ theme }: { theme: ResolvedTheme }) {
+  const mark = useRef<HTMLSpanElement>(null);
+  const source = theme.scene;
+  const made = useMemo(() => {
+    if (!source) return null;
+    const scene = createScene(source, { columns: MIN_COLUMNS, rows: 4 }, 1);
+    // A little running time first, so the still frame already has its actors in it.
+    for (let i = 0; i < 24; i++) scene.tick(SCENE_MS, PRETEND);
+    return scene;
+  }, [source]);
+  const [grid, setGrid] = useState<Grid | null>(() => made?.draw() ?? null);
+  const [live, setLive] = useState(false);
+  useEffect(() => {
+    setGrid(made?.draw() ?? null);
+  }, [made]);
+
+  // The card is the button around this preview; hover and focus belong to it.
+  useEffect(() => {
+    const card = mark.current?.parentElement;
+    if (!card) return;
+    const reduced = () => window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
+    const on = () => setLive(!reduced());
+    const off = () => setLive(false);
+    card.addEventListener("mouseenter", on);
+    card.addEventListener("mouseleave", off);
+    card.addEventListener("focus", on);
+    card.addEventListener("blur", off);
+    return () => {
+      card.removeEventListener("mouseenter", on);
+      card.removeEventListener("mouseleave", off);
+      card.removeEventListener("focus", on);
+      card.removeEventListener("blur", off);
+    };
+  }, [made !== null]);
+
+  const awake = useTabVisible();
+  useEffect(() => {
+    if (!live || !awake || !made) return;
+    const id = setInterval(() => {
+      made.tick(SCENE_MS, PRETEND);
+      setGrid(made.draw());
+    }, SCENE_MS);
+    return () => clearInterval(id);
+  }, [live, awake, made]);
+
+  if (!grid) return null;
+  return (
+    <span className="scene-preview" ref={mark} aria-hidden="true">
+      <Art grid={grid} />
     </span>
   );
 }

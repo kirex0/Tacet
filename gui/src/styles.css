@@ -1967,3 +1967,48 @@ button.run-worker:hover:not(:disabled) {
   margin-bottom: 16px;
   font-size: 13px;
 }
+
+.scene-band {
+  position: relative;
+  /* Its size comes from the space around it; the art must not push that space wider. */
+  contain: inline-size;
+  min-width: 0;
+  width: 100%;
+  max-width: 100%;
+  overflow: hidden;
+}
+.scene-probe {
+  position: absolute;
+  visibility: hidden;
+  pointer-events: none;
+  font-family: var(--mono);
+  font-size: 12.5px;
+  white-space: pre;
+}
+.scene,
+.scene-preview {
+  display: block;
+  margin: 0;
+  max-width: 100%;
+  overflow: hidden;
+  font-family: var(--mono);
+  line-height: 1.15;
+  white-space: pre;
+  color: var(--text-3);
+}
+.scene {
+  font-size: 12.5px;
+  padding: 0;
+  background: transparent;
+  border: 0;
+}
+.scene-row {
+  display: block;
+}
+.scene-preview {
+  font-size: 7px;
+  width: 100%;
+  border-radius: var(--r-control);
+  background: var(--bg);
+  padding: 4px 0;
+}
