@@ -29,7 +29,7 @@ jobs:
           - { os: ubuntu-latest, node: 22, experimental: true }
           - { os: macos-latest, node: 22, experimental: true }
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: actions/setup-node@v4
         with:
           node-version: ${{ matrix.node }}
