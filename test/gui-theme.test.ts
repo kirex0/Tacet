@@ -62,3 +62,28 @@ test("on-accent is black or white by luminance", () => {
   assert.equal(cssVariables(resolve("tacet", "dark"), "#000000")["--on-accent"], "#ffffff");
   assert.equal(cssVariables(resolve("tacet", "dark"), null)["--on-accent"], "#ffffff");
 });
+
+test("the old browser choices fill only what the gateway has at its defaults", async () => {
+  const { legacyChange } = await import("../gui/src/theme.js");
+  const fresh = { mode: "auto", accent: null } as const;
+  assert.deepEqual(legacyChange({ mode: "light" }, fresh), { mode: "light" });
+  assert.deepEqual(legacyChange({ accent: "#e8478f" }, fresh), { accent: "#e8478f" });
+  assert.deepEqual(legacyChange({ mode: "dark", accent: "#e8478f" }, fresh), { mode: "dark", accent: "#e8478f" });
+  assert.equal(legacyChange({ mode: "blue", accent: "pink" }, fresh), null);
+  assert.equal(legacyChange({ mode: null, accent: null }, fresh), null);
+  assert.deepEqual(legacyChange({ mode: "light", accent: "#e8478f" }, { mode: "dark", accent: null }), { accent: "#e8478f" });
+  assert.deepEqual(legacyChange({ mode: "light", accent: "#e8478f" }, { mode: "auto", accent: "#12b5a0" }), { mode: "light" });
+  assert.equal(legacyChange({ mode: "light", accent: "#e8478f" }, { mode: "light", accent: "#12b5a0" }), null);
+});
+
+test("a saved paint is read back, and a bad or oversized one is ignored", async () => {
+  const { parsePaint } = await import("../gui/src/theme.js");
+  const good = JSON.stringify({ vars: { "--bg": "#000000" }, mode: "dark" });
+  assert.deepEqual(parsePaint(good), { vars: { "--bg": "#000000" }, mode: "dark" });
+  assert.equal(parsePaint(null), null);
+  assert.equal(parsePaint("{not json"), null);
+  assert.equal(parsePaint(JSON.stringify({ vars: { "--bg": "#000" }, mode: "sepia" })), null);
+  assert.equal(parsePaint(JSON.stringify({ vars: { background: "red" }, mode: "dark" })), null);
+  assert.equal(parsePaint(JSON.stringify({ vars: { "--bg": 1 }, mode: "dark" })), null);
+  assert.equal(parsePaint(JSON.stringify({ vars: { "--bg": "x".repeat(5000) }, mode: "dark" })), null);
+});

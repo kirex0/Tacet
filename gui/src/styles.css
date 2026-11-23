@@ -40,7 +40,24 @@
 }
 
 :root[data-theme="light"] {
-  /* Colours come from the chosen theme (see theme.ts); only what is derived from the accent, and the shadow, are per mode here. */
+  /* The built-in tacet light colours, as a fallback; theme.ts sets the chosen theme's colours on the root over these. */
+  --bg: #ffffff;
+  --card: #f3f3f5;
+  --field: #ffffff;
+  --hover: #ededf0;
+  --border: #e1e1e6;
+  --border-strong: #c9c9d1;
+  --text: #17171b;
+  --text-2: #5a5a66;
+  --text-3: #868692;
+  --accent: color-mix(in srgb, var(--accent-base) 86%, black);
+  --green: #1c9558;
+  --green-tint: rgb(28 149 88 / 12%);
+  --amber: #b06f0c;
+  --amber-tint: rgb(214 148 30 / 18%);
+  --red: #cf4a3c;
+  --red-tint: rgb(207 74 60 / 10%);
+  --neutral-tint: rgb(23 23 27 / 7%);
   --accent-strong: color-mix(in srgb, var(--accent-base) 72%, black);
   --accent-fg: color-mix(in srgb, var(--accent-base) 80%, black);
   --accent-tint: color-mix(in srgb, var(--accent-base) 13%, transparent);
