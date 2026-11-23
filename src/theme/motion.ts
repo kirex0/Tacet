@@ -15,12 +15,12 @@ export function frameAt(frames: Frames, elapsedMs: number, once = false): string
   return frames.frames[once ? Math.min(step, count - 1) : step % count] ?? "";
 }
 
-/** The glyph for a worker now: its finish flourish while one is playing, else its state's frame. */
+/** The glyph for a worker now: its finish flourish while one is playing and the state still matches it, else its state's frame. */
 export function workerGlyph(theme: ResolvedTheme, state: DisplayState, nowMs: number, motion: Motion, finish?: { kind: "done" | "failed"; startedMs: number }): string {
   const own = theme.worker[state];
   if (motion === "off") return own.frames[0] ?? "";
   const flourish = finish ? theme.finish[finish.kind] : undefined;
-  if (finish && flourish && flourish.frames.length > 0) {
+  if (finish && finish.kind === state && flourish && flourish.frames.length > 0) {
     const elapsed = nowMs - finish.startedMs;
     if (elapsed < flourish.frames.length * flourish.interval) return frameAt(flourish, elapsed, true);
   }

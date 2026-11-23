@@ -1,17 +1,20 @@
 import { Box, Text, useAnimation, useApp, useInput } from "ink";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { Card, ChatBlock, ConductorState, GatewayEvent, ModelChoice, ModelSettings, ScheduleInfo, ScheduleRun, WorkerInfo } from "../core/types.js";
-import { effectiveMotion, type Appearance, type AppearanceState } from "../theme/appearance.js";
+import { effectiveMotion, sceneRows, type Appearance, type AppearanceState } from "../theme/appearance.js";
 import { isTerminalReply } from "../theme/detect.js";
 import { resolveTheme, type Capabilities } from "../theme/resolve.js";
 import { calmActive, frameAt, workerGlyph } from "../theme/motion.js";
 import type { DisplayState } from "../theme/schema.js";
+import { createScene, type Scene } from "../theme/scene.js";
+import type { ResolvedScene } from "../theme/resolve.js";
 import { displayState } from "../theme/states.js";
 import type { ThemeEntry } from "../theme/store.js";
 import { complete, parseCommand } from "../core/commands.js";
 import { blockLines, wrap } from "./blocks.js";
 import { accepted, enterAccepts, fresh, helpText, move, Popup, popupLines, type Pick } from "./complete.js";
-import { borderProps, paint, ThemeContext, titledTop, workerRow } from "./theme.js";
+import { GridRows, isIdle } from "./scene.js";
+import { borderProps, isFresh, paint, ThemeContext, thinkingSince as startOfThinking, titledTop, workerRow } from "./theme.js";
 
 /** The part of the gateway the TUI needs. An HTTP client can stand in for it later. */
 export interface TuiGateway {
@@ -97,6 +100,14 @@ export function App({ gateway, title, initialMessages = [], openUrl, caps, backg
   /** Anything the gateway replays on start is older than this and gets no flourish. */
   const mountedAt = useRef(Date.now());
   const lastShown = useRef(new Map<string, DisplayState>());
+  const conductorSeen = useRef<{ state: ConductorState; since: number }>({ state: "idle", since: 0 });
+  /** Set by a merged pull request or passing checks; the next scene tick celebrates once. */
+  const celebrate = useRef(false);
+  /** The last key or conductor, card or failure event: the idle screen counts from here. */
+  const [lastActivity, setLastActivity] = useState(() => Date.now());
+  const [clock, setClock] = useState(() => Date.now());
+  const sceneRef = useRef<{ source: ResolvedScene; scene: Scene; columns: number; rows: number } | undefined>(undefined);
+  const lastTime = useRef(0);
 
   const add = (entry: Entry) => setEntries((all) => [...all, entry].slice(-500));
 
@@ -122,7 +133,16 @@ export function App({ gateway, title, initialMessages = [], openUrl, caps, backg
       const next = displayState(worker);
       const before = lastShown.current.get(worker.id);
       lastShown.current.set(worker.id, next);
-      if ((next !== "done" && next !== "failed") || before === next || Date.parse(at) <= mountedAt.current) return;
+      if (next !== "done" && next !== "failed") {
+        // A new turn ends the finish; its flourish must not play on over the new state.
+        setFinishes((all) => {
+          if (!all.has(worker.id)) return all;
+          const rest = new Map(all);
+          rest.delete(worker.id);
+          return rest;
+        });
+      }
+      if ((next !== "done" && next !== "failed") || before === next || !isFresh(at, mountedAt.current)) return;
       const startedMs = Date.now();
       setFinishes((all) => new Map(all).set(worker.id, { kind: next, startedMs }));
       setTimeout(() => {
@@ -135,6 +155,7 @@ export function App({ gateway, title, initialMessages = [], openUrl, caps, backg
       }, FINISH_MS).unref();
     };
     const handle = (event: GatewayEvent) => {
+      if (event.type.startsWith("chat.") || event.type === "card.raised" || (event.type === "worker.ended" && event.worker.state === "failed")) setLastActivity(Date.now());
       switch (event.type) {
         case "chat.message":
           setStreaming("");
@@ -153,7 +174,8 @@ export function App({ gateway, title, initialMessages = [], openUrl, caps, backg
           break;
         case "conductor.state":
           setConductor(event.state);
-          setThinkingSince(Date.parse(event.at));
+          conductorSeen.current = { state: event.state, since: startOfThinking(conductorSeen.current, event.state, Date.parse(event.at)) };
+          setThinkingSince(conductorSeen.current.since);
           break;
         case "worker.started":
           putWorker({ ...event.worker, state: "running" }, event.at);
@@ -181,6 +203,7 @@ export function App({ gateway, title, initialMessages = [], openUrl, caps, backg
           add({ who: "info", text: `schedule "${event.name}" is due; the conductor has been sent it` });
           break;
         case "pr.changed":
+          if (event.pr.state === "merged" && isFresh(event.at, mountedAt.current)) celebrate.current = true;
           add({ who: "info", text: `pull request #${event.pr.number} for ${event.pr.task}: ${event.note} (${event.pr.url})` });
           break;
         case "worker.overlap": {
@@ -200,6 +223,7 @@ export function App({ gateway, title, initialMessages = [], openUrl, caps, backg
           break;
         case "worker.checks": {
           const { status, checks } = event.verification;
+          if (status === "passed" && isFresh(event.at, mountedAt.current)) celebrate.current = true;
           if (status === "passed") add({ who: "info", text: `checks passed on worker ${event.workerId}'s branch` });
           if (status === "failed") add({ who: "info", text: `checks failed on worker ${event.workerId}'s branch: ${checks.filter((c) => !c.passed).map((c) => c.name).join(", ")}` });
           break;
@@ -398,6 +422,9 @@ export function App({ gateway, title, initialMessages = [], openUrl, caps, backg
     () => resolveTheme(shownTheme.id, shownTheme.file!, { mode, caps, accent: appearance.accent }),
     [shownTheme.id, shownTheme.file, mode, caps, appearance.accent],
   );
+  const motion = effectiveMotion(appearance.motion, { ...signals, explicit: explicitMotion });
+  const stripRows = theme.scene ? sceneRows(appearance, motion, size) : 0;
+  const idle = isIdle({ motion, idleMinutes: appearance.idleMinutes, hasScene: Boolean(theme.scene), msSinceActivity: clock - lastActivity, openCards: cards.length, conductor });
   const painted = appearance.paintBackground && caps.depth !== "none";
   const bg = painted ? theme.colors.bg : undefined;
   const surface = painted ? theme.colors.surface : undefined;
@@ -413,6 +440,14 @@ export function App({ gateway, title, initialMessages = [], openUrl, caps, backg
       .catch(() => {});
   }, [input, gateway]);
 
+  // Nothing else redraws a quiet screen, so one timer wakes it when the quiet spell is over.
+  useEffect(() => {
+    if (!theme.scene || motion !== "full" || appearance.idleMinutes <= 0 || idle) return;
+    const wait = Math.max(1000, lastActivity + appearance.idleMinutes * 60_000 - Date.now());
+    const timer = setTimeout(() => setClock(Date.now()), Math.min(wait, 60_000));
+    return () => clearTimeout(timer);
+  }, [theme.scene, motion, appearance.idleMinutes, idle, lastActivity, clock]);
+
   useInput((typed, key) => {
     // A terminal's late answer to the background query arrives as typing; it is not for the input line.
     if (isTerminalReply(typed)) return;
@@ -420,6 +455,9 @@ export function App({ gateway, title, initialMessages = [], openUrl, caps, backg
       void gateway.shutdown().finally(() => exit());
       return;
     }
+    setLastActivity(Date.now());
+    // The key that ends the idle screen is not typed anywhere.
+    if (idle) return;
     if (open && key.tab) {
       if (highlighted) setInput(accepted(input, shown!, highlighted));
     } else if (open && (key.upArrow || key.downArrow)) {
@@ -457,7 +495,7 @@ export function App({ gateway, title, initialMessages = [], openUrl, caps, backg
 
   // The list of commands takes its rows from the chat area, so nothing below it moves while it is open.
   const popup = popupLines(input, shown, active, flows.agent ?? undefined, flows.workflows, size.columns - 2);
-  const chatHeight = Math.max(4, size.rows - 4 - (card ? cardLines.length + 2 : 0) - popup.length);
+  const chatHeight = Math.max(4, size.rows - 4 - stripRows - (card ? cardLines.length + 2 : 0) - popup.length);
   const lines = useMemo(() => {
     const all: Array<{ who: Entry["who"]; text: string }> = [];
     const push = (entry: Entry) => {
@@ -474,11 +512,33 @@ export function App({ gateway, title, initialMessages = [], openUrl, caps, backg
     return all.slice(-chatHeight);
   }, [entries, streaming, workers, chatWidth, chatHeight, theme]);
 
-  // Ink's one shared timer redraws only while something is moving, so an idle screen is never repainted.
-  const motion = effectiveMotion(appearance.motion, { ...signals, explicit: explicitMotion });
-  useAnimation({ interval: 80, isActive: motion !== "off" && calmActive(workers.values(), conductor, finishes.size > 0) });
+  // Ink's one shared timer redraws only while something is moving, so a quiet screen is never repainted.
+  useAnimation({ interval: 80, isActive: motion !== "off" && !idle && calmActive(workers.values(), conductor, finishes.size > 0) });
   const now = Date.now();
   const list = [...workers.values()];
+  const sceneShown = Boolean(theme.scene) && (stripRows > 0 || idle);
+  const sceneSize = { columns: size.columns, rows: idle ? Math.max(1, size.rows - 2) : stripRows };
+  const { time } = useAnimation({ interval: 125, isActive: sceneShown });
+  let grid: ReturnType<Scene["draw"]> | undefined;
+  if (sceneShown && theme.scene) {
+    let held = sceneRef.current;
+    if (!held || held.source !== theme.scene) {
+      held = { source: theme.scene, scene: createScene(theme.scene, sceneSize, mountedAt.current >>> 0), ...sceneSize };
+      sceneRef.current = held;
+    } else if (held.columns !== sceneSize.columns || held.rows !== sceneSize.rows) {
+      held.scene.resize(sceneSize);
+      held.columns = sceneSize.columns;
+      held.rows = sceneSize.rows;
+    }
+    // The timer's clock restarts at zero when it is switched back on; a render with no new tick adds nothing.
+    const delta = time >= lastTime.current ? time - lastTime.current : time;
+    lastTime.current = time;
+    if (delta > 0) {
+      held.scene.tick(delta, list.map((w) => ({ id: w.id, taskId: w.taskId, state: displayState(w) })), celebrate.current ? { celebrate: true } : undefined);
+      celebrate.current = false;
+    }
+    grid = held.scene.draw();
+  } else lastTime.current = 0;
   const running = list.filter((w) => w.state === "running" || w.state === "starting").length;
   const thinking = motion !== "off" && (conductor === "thinking" || conductor === "starting");
   const conductorText = thinking ? `${frameAt(theme.thinking, now)} conductor ${conductor} ${Math.max(0, Math.floor((now - thinkingSince) / 1000))}s` : `conductor ${conductor}`;
@@ -492,9 +552,23 @@ export function App({ gateway, title, initialMessages = [], openUrl, caps, backg
   const edge = paint(theme, "border");
   const roleOf = (who: Entry["who"]) => paint(theme, who === "you" ? "accent" : who === "info" ? "textFaint" : "text");
 
+  if (idle && grid) {
+    return (
+      <ThemeContext.Provider value={theme}>
+        <Box flexDirection="column" width={size.columns} height={size.rows - 1} backgroundColor={bg}>
+          <GridRows grid={grid} />
+          <Box paddingX={1}>
+            <Text {...paint(theme, "textFaint")} wrap="truncate">{status}</Text>
+          </Box>
+        </Box>
+      </ThemeContext.Provider>
+    );
+  }
+
   return (
     <ThemeContext.Provider value={theme}>
       <Box flexDirection="column" width={size.columns} height={size.rows - 1} backgroundColor={bg}>
+        {grid && stripRows > 0 ? <GridRows grid={grid} /> : null}
         <Box flexGrow={1}>
           <Box flexDirection="column" flexGrow={1}>
             <Text {...edge} wrap="truncate">{titledTop(theme, title, chatPane)}</Text>
@@ -510,7 +584,7 @@ export function App({ gateway, title, initialMessages = [], openUrl, caps, backg
             <Text {...edge} wrap="truncate">{titledTop(theme, "Workers", WORKER_PANE)}</Text>
             <Box flexDirection="column" flexGrow={1} {...borderProps(theme, "border")} borderTop={false} paddingX={1}>
               {list.length === 0 ? <Text {...paint(theme, "textFaint")}>none yet</Text> : null}
-              {list.slice(-(Math.max(4, size.rows - 7))).map((worker) => {
+              {list.slice(-(Math.max(4, size.rows - 7 - stripRows))).map((worker) => {
                 const shown = displayState(worker);
                 const row = workerRow(theme, worker, workerGlyph(theme, shown, now, motion, finishes.get(worker.id)), WORKER_PANE - 4);
                 const mark = paint(theme, row.role);
