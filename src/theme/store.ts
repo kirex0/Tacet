@@ -10,8 +10,10 @@ import { DEFAULT_APPEARANCE, parseAppearance, type Appearance, type AppearanceSt
 import { modesOf } from "./resolve.js";
 import { parseTheme, type ThemeFile, type ThemeProblem } from "./schema.js";
 
-export interface ThemeEntry { id: string; name: string; description?: string; source: "builtin" | "user" | "project"; modes: Array<"dark" | "light">; hasScene: boolean; file?: ThemeFile; problems?: ThemeProblem[] }
-export interface ThemeStoreOptions { builtinDir?: string; userDir?: string; projectDir?: string; /** Left out: choices are kept in memory only. */ appearanceFile?: string; watch?: boolean }
+export interface ThemeEntry { id: string; name: string; description?: string; source: "builtin" | "user" | "project"; modes: Array<"dark" | "light">; hasScene: boolean; file?: ThemeFile; problems?: ThemeProblem[];
+  /** Set with `problems` when the file that failed is not the one in use, so a surface can say "your forest.json could not be loaded; using the built-in". */
+  brokenSource?: "builtin" | "user" | "project" }
+export interface ThemeStoreOptions { builtinDir?: string; userDir?: string; projectDir?: string; /** Left out: choices are kept in memory only. */ appearanceFile?: string; /** Read appearanceFile once at start and never write it: a throwaway run starts from the saved look. */ readOnly?: boolean; watch?: boolean }
 
 // The same two levels up from src/theme/ under tsx and from dist/theme/ when built.
 export const builtinThemesDir = () => fileURLToPath(new URL("../../themes", import.meta.url));
@@ -38,6 +40,9 @@ export class ThemeStore {
   private poll: NodeJS.Timeout | undefined;
   private appearance: Appearance = { ...DEFAULT_APPEARANCE };
   private entries: ThemeEntry[] = [];
+  private readonly readOnly: boolean;
+  // Files already broken at start were noted before anyone could listen; the first listener is told.
+  private pendingNote: string | undefined;
 
   constructor(options: ThemeStoreOptions = {}) {
     this.dirs = [
@@ -46,7 +51,9 @@ export class ThemeStore {
       ...(options.projectDir ? [{ source: "project" as const, dir: options.projectDir }] : []),
     ];
     this.appearanceFile = options.appearanceFile;
-    this.scan();
+    this.readOnly = options.readOnly === true;
+    const noted = this.scan();
+    if (noted.length > 0) this.pendingNote = noted.join("; ");
     this.readAppearance();
     if (options.watch) this.startWatching();
   }
@@ -75,13 +82,23 @@ export class ThemeStore {
 
   onChange(listener: (state: AppearanceState, note?: string) => void): () => void {
     this.listeners.add(listener);
+    if (this.pendingNote !== undefined) {
+      const note = this.pendingNote;
+      this.pendingNote = undefined;
+      try {
+        listener(this.state(), note);
+      } catch {
+        // As in notify: a bad listener is its own problem.
+      }
+    }
     return () => void this.listeners.delete(listener);
   }
 
   reload(): void {
     const before = this.signature();
     const noted = this.scan();
-    this.readAppearance();
+    // A read-only store keeps the choices made during the run; the file was read once at start.
+    if (!this.readOnly) this.readAppearance();
     const note = noted.length > 0 ? noted.join("; ") : undefined;
     if (note !== undefined || this.signature() !== before) this.notify(this.state(), note);
   }
@@ -96,7 +113,9 @@ export class ThemeStore {
 
   private signature(): string {
     const s = this.state();
-    return JSON.stringify([s.appearance, s.theme]);
+    // The list is part of it: a theme file arriving, leaving or breaking changes what a surface can offer.
+    const list = this.entries.map((e) => [e.id, e.source, e.name, e.description, e.modes, e.hasScene, e.problems, e.brokenSource]);
+    return JSON.stringify([s.appearance, s.theme, list]);
   }
 
   private notify(state: AppearanceState, note?: string): void {
@@ -135,7 +154,14 @@ export class ThemeStore {
         }
         seen.add(key);
         const slot = this.slots.get(key) ?? { source, id };
-        const { theme, errors } = parseTheme(id, text);
+        let theme: ThemeFile | undefined;
+        let errors: ThemeProblem[];
+        try {
+          ({ theme, errors } = parseTheme(id, text));
+        } catch (e) {
+          // parseTheme is written not to throw; if it ever does, that one file is refused and the rest still load.
+          errors = [{ path: "file", message: `could not be checked: ${e instanceof Error ? e.message : String(e)}` }];
+        }
         const earlier = JSON.stringify(slot.problems ?? null);
         if (theme) {
           slot.good = theme;
@@ -167,7 +193,12 @@ export class ThemeStore {
       const entry: ThemeEntry = { id, name: slot.good?.name ?? id, source: slot.source, modes: slot.good ? modesOf(slot.good) : [], hasScene: slot.good?.scene !== undefined };
       if (slot.good?.description !== undefined) entry.description = slot.good.description;
       if (slot.good) entry.file = slot.good;
-      if (slot.problems) entry.problems = slot.problems;
+      // The file a person most recently meant to use, even when a lower one is what actually loads.
+      const broken = slots.slice(0, slots.indexOf(slot) + 1).find((s) => s.problems);
+      if (broken?.problems) {
+        entry.problems = broken.problems;
+        entry.brokenSource = broken.source;
+      }
       out.push(entry);
     }
     return out.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
@@ -191,7 +222,7 @@ export class ThemeStore {
 
   // Written beside the target and renamed, so a crash never leaves half a file.
   private writeAppearance(value: Appearance): void {
-    if (!this.appearanceFile) return;
+    if (!this.appearanceFile || this.readOnly) return;
     const tmp = `${this.appearanceFile}.${process.pid}.tmp`;
     mkdirSync(dirname(this.appearanceFile), { recursive: true });
     try {
@@ -205,7 +236,7 @@ export class ThemeStore {
 
   private startWatching(): void {
     const missing = new Set(this.dirs.map((d) => d.dir));
-    if (this.appearanceFile) missing.add(dirname(this.appearanceFile));
+    if (this.appearanceFile && !this.readOnly) missing.add(dirname(this.appearanceFile));
     const attach = (): boolean => {
       for (const dir of [...missing]) {
         try {

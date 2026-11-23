@@ -207,3 +207,57 @@ test("empty or enormous sprites and animations give errors, never a throw", () =
   const frames = load((t) => (t.motion.worker.running.frames = []));
   assert.ok(frames.errors.length > 0);
 });
+
+test("a left sprite may not have a left of its own, and a deep chain is an error, not a crash", () => {
+  const out = load((t) => (t.scene.actors.sprites[0].left = { art: ["<><"], left: { art: ["><>"] } }));
+  assert.ok(hasPath(out.errors, "scene.actors.sprites[0].left.left"), JSON.stringify(out.errors));
+  assert.equal(out.theme, undefined);
+
+  // Built as text: JSON.stringify itself cannot take a chain this deep.
+  const depth = 5000;
+  const chain = '{"art":["x"],"left":'.repeat(depth) + '{"art":["x"]}' + "}".repeat(depth);
+  const base = good();
+  base.scene.actors.sprites[0] = "__DEEP__";
+  const text = JSON.stringify(base).replace('"__DEEP__"', () => chain);
+  assert.ok(text.length > 100_000);
+  const result = parseTheme("deep", text);
+  assert.ok(result.errors.length > 0);
+  assert.equal(result.theme, undefined);
+});
+
+test("parseTheme never throws, whatever the file holds", () => {
+  for (const text of ["", "[]", "null", "\u0000", "[".repeat(200_000), JSON.stringify({ tacetTheme: 1, x: "[".repeat(100) })]) {
+    const out = parseTheme("x", text);
+    assert.ok(out.errors.length > 0, text.slice(0, 20));
+  }
+});
+
+test("name, description and author are checked like other theme text", () => {
+  assert.ok(hasPath(load((t) => (t.name = "Aqua\u001b[31mrium")).errors, "name"));
+  assert.ok(hasPath(load((t) => (t.description = "two\nlines")).errors, "description"));
+  assert.ok(hasPath(load((t) => (t.author = "a\u009bb")).errors, "author"));
+  assert.ok(load((t) => (t.description = "x".repeat(201))).errors.length > 0);
+  assert.ok(load((t) => (t.author = "x".repeat(61))).errors.length > 0);
+  assert.ok(load((t) => (t.name = "x".repeat(61))).errors.length > 0);
+  assert.deepEqual(load((t) => (t.description = "x".repeat(200))).errors, []);
+});
+
+test("no problem or warning carries a control character", () => {
+  const hasControl = (list: Problems) => list.some((p) => /[\u0000-\u001f\u007f-\u009f]/.test(`${p.path}${p.message}`));
+  const badJson = parseTheme("x", '{"tacetTheme": 1, "a\u001b[2J": }');
+  assert.ok(badJson.errors.length > 0);
+  assert.ok(!hasControl(badJson.errors), JSON.stringify(badJson.errors));
+  const unknown = load((t) => (t["evil\u001b[2Jkey"] = 1));
+  assert.ok(unknown.warnings.some((w) => w.path.includes("evilkey") || w.path.includes("[2Jkey")), JSON.stringify(unknown.warnings));
+  assert.ok(!hasControl(unknown.warnings));
+  const badValue = load((t) => (t.colors.dark.accent = "bl\u001b[31murple"));
+  assert.ok(badValue.errors.length > 0);
+  assert.ok(!hasControl(badValue.errors));
+});
+
+test("East Asian wide symbols outside the emoji blocks are refused", () => {
+  for (const ch of ["⌚", "⏩", "⏰", "◽", "☔", "♈", "♿", "⚓", "⚡", "⚪", "⚽", "⛄", "⛎", "⛔", "⛪", "⛲", "⛵", "⛺", "⛽", "✅", "✊", "✨", "❌", "❎", "❓", "❗", "➕", "➰", "➿", "⬛", "⭐", "⭕", "︐", "︙"]) {
+    assert.match(charProblem(ch) ?? "", /wide/, `U+${ch.codePointAt(0)!.toString(16)}`);
+  }
+  assert.equal(charProblem("★●•"), null, "narrow symbols stay allowed");
+});
