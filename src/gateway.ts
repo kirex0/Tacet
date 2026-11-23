@@ -2749,7 +2749,13 @@ export class Gateway {
     // Only a new session on the agent's own default shows the list as it really is: Claude Code, for one,
     // renames the selected model in a session's list ("claude-fable-5-2" becomes "fable"), which would
     // make an id that was valid a minute ago look unknown.
-    if (!options.model && !options.resumeSessionId) this.noteModels(profile.name, session.availableModels, false, session.models);
+    try {
+      if (fresh) this.noteModels(profile.name, session.availableModels, false, session.models);
+    } catch (error) {
+      // The agent is already running and nobody else holds it: left open, every retry would leave another one behind.
+      await session.close().catch(() => {});
+      throw error;
+    }
     return session;
   }
 
