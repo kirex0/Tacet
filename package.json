@@ -4,6 +4,11 @@
   "description": "One conductor chat over any coding agent: parallel workers, standing rules, and questions only when you are needed",
   "private": true,
   "license": "MIT",
+  "author": "Kade Shockey",
+  "homepage": "https://github.com/kirex0/Tacet#readme",
+  "bugs": {
+    "url": "https://github.com/kirex0/Tacet/issues"
+  },
   "repository": {
     "type": "git",
     "url": "git+https://github.com/kirex0/Tacet.git"

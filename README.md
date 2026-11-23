@@ -1,5 +1,7 @@
 # Tacet
 
+[![CI](https://github.com/kirex0/Tacet/actions/workflows/ci.yml/badge.svg)](https://github.com/kirex0/Tacet/actions/workflows/ci.yml) [![Licence: MIT](https://img.shields.io/badge/licence-MIT-blue.svg)](LICENSE)
+
 **One chat that runs your coding agents in parallel.**
 
 Tacet is a conductor layer over coding agents such as Kiro, Claude Code and Codex. You talk to one conductor. It hands work to worker agents, each in its own git worktree, and reports back. Your chat stays free while they work, and you are interrupted only when a decision is yours to make.
@@ -675,6 +677,10 @@ src/
 gui/                web GUI (React, Vite)
 test/               tests by milestone
 ```
+
+## Contributing
+
+Bug reports, fixes and reports from other platforms and agents are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) for how to set up and what a pull request needs, and [CHANGELOG.md](CHANGELOG.md) for what has changed. Report security problems privately, as [SECURITY.md](SECURITY.md) describes.
 
 ## Security notes
 

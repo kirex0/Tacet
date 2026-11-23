@@ -1,0 +1,48 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: ${{ matrix.os }} · Node ${{ matrix.node }}
+    runs-on: ${{ matrix.os }}
+    # Tacet has only been run on Windows so far. The other systems are here to find out what breaks,
+    # and do not fail the run until they have passed once.
+    continue-on-error: ${{ matrix.experimental }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, node: 22, experimental: false }
+          - { os: windows-latest, node: 24, experimental: false }
+          - { os: ubuntu-latest, node: 22, experimental: true }
+          - { os: macos-latest, node: 22, experimental: true }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+      # The tests make real git repositories and commits.
+      - name: Give git an identity
+        run: |
+          git config --global user.name "Tacet CI"
+          git config --global user.email "ci@example.invalid"
+          git config --global init.defaultBranch main
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+      - name: Check what the package would contain
+        run: npm pack --dry-run --ignore-scripts
