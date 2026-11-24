@@ -86,6 +86,12 @@ test("the API refuses requests that are not signed in", async () => {
   assert.equal((await call("GET", "/v1/state", undefined, { authorization: "Bearer wrong" })).status, 401);
 });
 
+test("meta needs no sign-in and says the gateway is local", async () => {
+  const response = await fetch(`${gateway.url}/v1/meta`);
+  assert.equal(response.status, 200);
+  assert.deepEqual(await json(response), { ok: true, result: { api: 1, mode: "local" } });
+});
+
 test("a sign-in link works once, sets an HttpOnly same-site cookie, and then expires", async () => {
   const link = new URL(gateway.loginLink());
   const first = await call("GET", link.pathname);

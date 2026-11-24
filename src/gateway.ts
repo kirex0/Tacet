@@ -51,7 +51,8 @@ import { resolveModel } from "./models.js";
 import { parseScope, RuleStore } from "./rules/store.js";
 import { describeSchedule, isDue, nextDue, parseSchedule, ScheduleStore, type Schedule } from "./schedules.js";
 import { createApi } from "./server/api.js";
-import { startToolServer, type ToolServer } from "./server/http.js";
+import { startPublicServer, startToolServer, type ToolServer } from "./server/http.js";
+import type { ServerSettings } from "./server/settings.js";
 import { describeTickets, detectTickets } from "./tickets.js";
 import { workflowOf } from "./core/commands.js";
 import type { Appearance, AppearanceState } from "./theme/appearance.js";
@@ -149,8 +150,12 @@ export interface GatewayOptions {
   schedulesFile?: string;
   /** How often schedules are checked. Default 30 seconds. */
   scheduleTickMs?: number;
-  /** Preferred port for the API and GUI. Default: any free port. */
+  /** Preferred port for the API and GUI. Default: any free port. In hosted mode, the public port when the settings name none. */
   port?: number;
+  /** Hosted mode: a second, public listener with these settings. The loopback listener then takes any free port. */
+  server?: ServerSettings;
+  /** Who may use the public listener. Required with `server`; the loopback listener keeps `auth`. */
+  publicAuth?: AuthProvider;
   budget?: Budget;
   /** Commands run on a worker's branch before its "done" is believed. Empty or absent: nothing is checked. */
   checks?: Check[];
@@ -417,6 +422,7 @@ export class Gateway {
   private readonly alwaysHuman: Set<string>;
   private available: string[] = [];
   private toolServer?: ToolServer;
+  private publicServer?: ToolServer;
   private closing = false;
   /** Serialises event writes so sequence numbers match arrival order. */
   private eventChain: Promise<unknown> = Promise.resolve();
@@ -455,6 +461,7 @@ export class Gateway {
   private pendingThemeNote: string | undefined;
 
   constructor(private readonly options: GatewayOptions) {
+    if (options.server && !options.publicAuth) throw new Error("hosted mode needs publicAuth: the sign-in provider for the public listener");
     // The default must not touch the real ~/.tacet, so it looks in a folder that is never created.
     this.themes = options.themes ?? new ThemeStore({ watch: false, userDir: join(tmpdir(), "tacet-no-user-themes") });
     this.unwatchThemes = this.themes.onChange((state, note) => {
@@ -501,7 +508,7 @@ export class Gateway {
         return this.handleTool(caller, tool, args);
       },
       {
-        port: this.options.port,
+        port: this.options.server ? 0 : this.options.port,
         routes: createApi(this, guiDir),
         tools: (token, server) => {
           const caller = this.tokens.get(token);
@@ -510,6 +517,19 @@ export class Gateway {
         },
       },
     );
+    const settings = this.options.server;
+    if (settings && !this.publicServer) {
+      try {
+        this.publicServer = await startPublicServer(createApi(this, guiDir, { kind: "public", settings }), {
+          bind: settings.bind,
+          port: settings.port ?? this.options.port ?? 4747,
+        });
+      } catch (error) {
+        await this.toolServer.close();
+        this.toolServer = undefined;
+        throw error;
+      }
+    }
     await this.loadRuns();
     await this.files.load();
     // Read before workers are reopened: a resumed worker's servers are judged by what is declared now.
@@ -537,8 +557,24 @@ export class Gateway {
 
   // ---- sign-in and state for front ends -----------------------------------
 
-  authenticate(token: string | undefined): Promise<Principal | null> {
+  /** Checks a token with the provider of the listener it arrived on. The public one never accepts the local token. */
+  async authenticate(token: string | undefined, via: "local" | "public" = "local"): Promise<Principal | null> {
+    if (via === "public") return (await this.options.publicAuth?.authenticate({ token })) ?? null;
     return this.options.auth.authenticate({ token });
+  }
+
+  /** The address people use in hosted mode, from the server settings. Undefined in local mode. */
+  get publicUrl(): string | undefined {
+    return this.options.server?.publicUrl;
+  }
+
+  /** The port the public listener is bound to, once listening. Undefined in local mode. */
+  get publicPort(): number | undefined {
+    return this.publicServer?.port;
+  }
+
+  get publicAuth(): AuthProvider | undefined {
+    return this.options.publicAuth;
   }
 
   /** A link that signs a browser in once. It expires after five minutes. */
@@ -1431,6 +1467,8 @@ export class Gateway {
       this.appearanceListeners.clear();
       this.themes.close();
     }
+    await this.publicServer?.close();
+    this.publicServer = undefined;
     await this.toolServer?.close();
     this.toolServer = undefined;
     await Promise.allSettled([...this.reading]);

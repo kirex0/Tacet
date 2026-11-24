@@ -4,7 +4,15 @@ import { extname, join, normalize, sep } from "node:path";
 import type { ModelChoice } from "../core/types.js";
 import { contentTypeOf } from "../files/kinds.js";
 import type { Gateway } from "../gateway.js";
+import type { Principal } from "../providers/auth.js";
 import { readJson, sendJson, type RouteHandler } from "./http.js";
+import type { ServerSettings } from "./settings.js";
+
+/** Which listener an API serves: the loopback one, or the public one of hosted mode with its settings. */
+export type ApiAccess = { kind: "local" } | { kind: "public"; settings: ServerSettings };
+
+/** The session cookie of the public listener. It holds a Tacet token, never the site's. */
+export const SESSION_COOKIE = "tacet_session";
 
 /**
  * Browsers scope cookies by host, not port, so two gateways on one machine would overwrite
@@ -34,15 +42,21 @@ class HttpError extends Error {
   }
 }
 
-function tokenFrom(req: IncomingMessage): string | undefined {
-  const bearer = /^Bearer (.+)$/.exec(req.headers.authorization ?? "")?.[1];
-  if (bearer) return bearer;
+const bearerFrom = (req: IncomingMessage): string | undefined => /^Bearer (.+)$/.exec(req.headers.authorization ?? "")?.[1];
+
+function cookieFrom(req: IncomingMessage, wanted: string): string | undefined {
   for (const part of (req.headers.cookie ?? "").split(";")) {
     const [name, ...rest] = part.trim().split("=");
-    if (name === cookieName(req)) return decodeURIComponent(rest.join("="));
+    if (name === wanted) return decodeURIComponent(rest.join("="));
   }
   return undefined;
 }
+
+function tokenFrom(req: IncomingMessage): string | undefined {
+  return bearerFrom(req) ?? cookieFrom(req, cookieName(req));
+}
+
+const META_LOCAL = { api: 1, mode: "local" };
 
 /**
  * The public API under /v1 and the built GUI. Both front ends use only this.
@@ -52,7 +66,8 @@ function tokenFrom(req: IncomingMessage): string | undefined {
  * - the Host header must be a loopback name, which blocks DNS-rebinding;
  * - a request that carries an Origin must come from this server's own origin, which blocks other sites.
  */
-export function createApi(gateway: Gateway, staticDir: string): RouteHandler {
+export function createApi(gateway: Gateway, staticDir: string, access: ApiAccess = { kind: "local" }): RouteHandler {
+  if (access.kind === "public") return createPublicApi(gateway, staticDir, access.settings);
   const isLoopbackHost = (host: string | undefined) => /^(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/.test(host ?? "");
 
   return async (req, res, url) => {
@@ -85,11 +100,16 @@ export function createApi(gateway: Gateway, staticDir: string): RouteHandler {
       return true;
     }
 
+    if (path === "/v1/meta" && req.method === "GET") {
+      sendJson(res, 200, { ok: true, result: META_LOCAL });
+      return true;
+    }
+
     if (path.startsWith("/v1/")) {
       try {
         const principal = await gateway.authenticate(tokenFrom(req));
         if (!principal) throw new HttpError(401, "not signed in");
-        await route(gateway, req, res, url);
+        await route(gateway, req, res, url, principal);
       } catch (error) {
         const status = error instanceof HttpError ? error.status : 400;
         if (!res.headersSent) sendJson(res, status, { ok: false, error: error instanceof Error ? error.message : String(error) });
@@ -102,7 +122,114 @@ export function createApi(gateway: Gateway, staticDir: string): RouteHandler {
   };
 }
 
-async function route(gateway: Gateway, req: IncomingMessage, res: ServerResponse, url: URL): Promise<void> {
+/**
+ * The public listener of hosted mode. Every request passes these checks in this order:
+ * health, Host, base path, Origin, then for /v1 the credentials, the sign-in and the machine-only routes.
+ * The local token is never accepted here: the gateway checks credentials with its public provider.
+ */
+function createPublicApi(gateway: Gateway, staticDir: string, settings: ServerSettings): RouteHandler {
+  const base = settings.basePath;
+  const ancestors = settings.frameAncestors.length > 0 ? settings.frameAncestors.join(" ") : "'none'";
+  const pagePolicy = `default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors ${ancestors}`;
+  const signInUrl = settings.signInUrl;
+  const meta = {
+    api: 1,
+    mode: "hosted",
+    signIn: {
+      tokens: settings.issuers.length > 0,
+      passes: settings.serverKeyHashes.length > 0,
+      login: settings.login !== undefined,
+      ...(signInUrl ? { signInUrl } : {}),
+    },
+    frameAncestors: settings.frameAncestors,
+  };
+  const fail = (res: ServerResponse, status: number, error: string) => sendJson(res, status, { ok: false, error });
+
+  return async (req, res, url) => {
+    const method = req.method ?? "GET";
+
+    // 1. Health: load balancers probe by address, so this comes before the Host check.
+    if (method === "GET" && url.pathname === `${base}/healthz`) {
+      res.writeHead(200, { "content-type": "text/plain", "cache-control": "no-store" });
+      res.end("ok");
+      return true;
+    }
+
+    // 2. Host: only the names in the settings, which blocks DNS rebinding.
+    if (!settings.hosts.includes((req.headers.host ?? "").toLowerCase())) {
+      fail(res, 403, "unexpected Host header");
+      return true;
+    }
+
+    // 3. Base path: everything public sits under it. The rest of the pipeline sees the path without it.
+    if (base && url.pathname !== base && !url.pathname.startsWith(`${base}/`)) return false;
+    const inner = new URL(url.href);
+    inner.pathname = url.pathname.slice(base.length) || "/";
+    const path = inner.pathname;
+
+    // 4. Origin: Tacet's own, or a site allowed to call with a bearer token. Those get headers naming that site, never cookies.
+    const origin = req.headers.origin;
+    if (origin !== undefined && origin !== settings.origin) {
+      if (!settings.allowedOrigins.includes(origin)) {
+        fail(res, 403, "cross-origin requests are not accepted");
+        return true;
+      }
+      res.setHeader("access-control-allow-origin", origin);
+      res.setHeader("vary", "Origin");
+      res.setHeader("access-control-expose-headers", "x-tacet-truncated");
+      if (method === "OPTIONS") {
+        res.writeHead(204, {
+          "access-control-allow-methods": "GET, POST, PUT, DELETE",
+          "access-control-allow-headers": "authorization, content-type, last-event-id",
+          "access-control-max-age": "600",
+        });
+        res.end();
+        return true;
+      }
+    }
+
+    // Sign-in routes go here, after the Origin check and before credentials: /auth/..., POST /v1/passes, POST /v1/session/end.
+
+    // 5. Discovery, with no sign-in.
+    if (method === "GET" && path === "/v1/meta") {
+      sendJson(res, 200, { ok: true, result: meta });
+      return true;
+    }
+
+    if (path.startsWith("/v1/")) {
+      try {
+        // 6. Credentials: a bearer header, else the session cookie. Browsers send cookies on their own,
+        // so a cookie counts only from Tacet's own origin, and for a write only when that Origin is present.
+        let token = bearerFrom(req);
+        if (token === undefined) {
+          token = cookieFrom(req, SESSION_COOKIE);
+          const ownOrigin = origin === settings.origin;
+          const read = method === "GET" || method === "HEAD";
+          if (token !== undefined && (origin !== undefined ? !ownOrigin : !read)) {
+            throw new HttpError(403, "a request signed in by cookie must carry this site's own Origin header");
+          }
+        }
+        // 7. Sign-in, with the public provider only.
+        const principal = await gateway.authenticate(token, "public");
+        if (!principal) throw new HttpError(401, "not signed in");
+        // 8. Routes for other `tacet` commands on the same machine.
+        if (method === "POST" && (path === "/v1/login-link" || path === "/v1/shutdown")) throw new HttpError(403, "only available on this machine");
+        // 9. The API itself.
+        await route(gateway, req, res, inner, principal);
+      } catch (error) {
+        const status = error instanceof HttpError ? error.status : 400;
+        if (!res.headersSent) fail(res, status, error instanceof Error ? error.message : String(error));
+      }
+      return true;
+    }
+
+    if (method === "GET") return serveStatic(staticDir, path, res, pagePolicy);
+    return false;
+  };
+}
+
+/** `principal` is who is asking, as the listener's sign-in found it. */
+async function route(gateway: Gateway, req: IncomingMessage, res: ServerResponse, url: URL, principal: Principal): Promise<void> {
   const method = req.method ?? "GET";
   const parts = url.pathname.split("/").filter(Boolean).slice(1);
   const key = `${method} /${parts.map((p, i) => (i % 2 === 1 ? ":id" : p)).join("/")}`;
@@ -357,9 +484,10 @@ function scheduleName(gateway: Gateway, encoded: string): string {
   return found.name;
 }
 
-function serveStatic(staticDir: string, path: string, res: ServerResponse): boolean {
+/** `policy` replaces the page's own policy; given, it is sent on every answer, the "not built" one included. */
+function serveStatic(staticDir: string, path: string, res: ServerResponse, policy?: string): boolean {
   if (!existsSync(join(staticDir, "index.html"))) {
-    res.writeHead(503, { "content-type": "text/plain; charset=utf-8" });
+    res.writeHead(503, { "content-type": "text/plain; charset=utf-8", ...(policy ? { "content-security-policy": policy } : {}) });
     res.end("The Tacet web GUI has not been built yet. Run: npm run build:gui");
     return true;
   }
@@ -372,7 +500,7 @@ function serveStatic(staticDir: string, path: string, res: ServerResponse): bool
     "content-type": MIME[extname(file)] ?? "application/octet-stream",
     "cache-control": file.includes(`${sep}assets${sep}`) ? "public, max-age=31536000, immutable" : "no-store",
     "x-content-type-options": "nosniff",
-    "content-security-policy": "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'",
+    "content-security-policy": policy ?? "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'",
   });
   createReadStream(file).pipe(res);
   return true;
