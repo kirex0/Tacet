@@ -121,7 +121,13 @@ export async function startToolServer(handle: ToolHandler, options: ServerOption
 export async function startPublicServer(routes: RouteHandler, options: { bind: string; port: number }): Promise<{ url: string; port: number; close(): Promise<void> }> {
   const server = createServer(async (req, res) => {
     try {
-      const url = new URL(req.url ?? "/", "http://127.0.0.1");
+      // Only a path with one leading "/": a target starting "//" would be read as a host name, and an
+      // absolute-form target names its own host, so a front proxy's path rules could disagree with what is served.
+      if (!/^\/(?!\/)/.test(req.url ?? "")) {
+        sendJson(res, 400, { ok: false, error: "the request target must be a path starting with a single /" });
+        return;
+      }
+      const url = new URL(req.url!, "http://127.0.0.1");
       if (await routes(req, res, url)) return;
       sendJson(res, 404, { ok: false, error: "not found" });
     } catch (error) {

@@ -113,8 +113,22 @@ test("meta says how to sign in and needs no sign-in", async () => {
   // Other spellings are not the open meta route: they need a sign-in like the rest of /v1.
   assert.equal((await raw(port, "GET", "/v1/meta/", h)).status, 401);
   assert.equal((await raw(port, "GET", "/v1//meta", h)).status, 401);
-  // A path that does not start with /v1/ never reaches the API, whatever it looks like after normalizing.
-  assert.equal((await raw(port, "POST", "//v1/shutdown", { ...h, ...auth }, "{}")).status, 404);
+  // A request target that does not start with exactly one "/" is refused before any route is read.
+  assert.equal((await raw(port, "POST", "//v1/shutdown", { ...h, ...auth }, "{}")).status, 400);
+});
+
+test("a request target must start with exactly one slash on the public listener", async () => {
+  for (const target of ["//x/v1/state", "//healthz/v1/state", "//v1/passes", "//v1/state", "http://tacet.test/v1/state", "//healthz"]) {
+    for (const method of ["GET", "POST"]) {
+      const r = await raw(port, method, target, { ...h, ...auth }, method === "POST" ? "{}" : undefined);
+      assert.equal(r.status, 400, `${method} ${target}`);
+      assert.deepEqual(JSON.parse(r.body), { ok: false, error: "the request target must be a path starting with a single /" }, target);
+    }
+  }
+  assert.equal((await raw(port, "GET", "/v1/state", { ...h, ...auth })).status, 200);
+  // The loopback listener is unchanged: there the same target still reads "x" as a host and serves /v1/state.
+  const local = new URL(gateway.url);
+  assert.equal((await raw(Number(local.port), "GET", "//x/v1/state", { host: local.host, authorization: `Bearer ${localToken}` })).status, 200);
 });
 
 test("under a base path only that path is served", async () => {

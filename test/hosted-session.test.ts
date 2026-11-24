@@ -136,10 +136,12 @@ test("every spelling of a sign-in path reaches the same route or none", async ()
     assert.match(String((await raw(port, "POST", path, h, "{}")).headers["set-cookie"]), /Max-Age=0/, path);
   }
   // Spellings that name no route are never handled as one.
-  for (const path of ["//v1/passes", "/v1/passes/x", "/v1/pass%65s", "/v1/session", "/v1/session/end/x"]) {
+  for (const path of ["/v1/passes/x", "/v1/pass%65s", "/v1/session", "/v1/session/end/x"]) {
     const r = await raw(port, "POST", path, server, '{"userId":"u1"}');
-    assert.ok(r.status === 401 || r.status === 404, `${path} gave ${r.status}`);   // `//v1/...` reads as a host name, so it is a 404
+    assert.ok(r.status === 401 || r.status === 404, `${path} gave ${r.status}`);
   }
+  // A target starting "//" is refused before any route is read.
+  assert.equal((await raw(port, "POST", "//v1/passes", server, '{"userId":"u1"}')).status, 400);
   assert.notEqual((await raw(port, "GET", "/v1/passes", server)).status, 200);
   const spelled = await raw(port, "GET", `/auth//${code}/`, h);
   assert.equal(spelled.status, 302);

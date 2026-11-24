@@ -260,8 +260,8 @@ test("trailing and doubled slashes reach the same routes", async () => {
     assert.equal(done.headers.location, "/", spelling);
   }
   assert.equal((await raw(port, "GET", "/auth/callback/x", h)).status !== 302, true);
-  // A leading "//" makes the rest an address's host, as for /v1 routes: it is not a sign-in route.
-  assert.equal((await raw(port, "GET", "//auth/login", h)).status !== 302, true);
+  // A target starting "//" is refused before any route is read: it is not a sign-in route.
+  assert.equal((await raw(port, "GET", "//auth/login", h)).status, 400);
 });
 
 test("a pass's one-time address is still the pass route", async () => {
