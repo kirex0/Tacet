@@ -6,61 +6,45 @@ import type { MascotState } from "../../src/theme/mascot.ts";
 
 // Kept apart from mascot.tsx so tests can render it under node: nothing here touches the DOM.
 
-/** What the vector figure shows for a state: eye shape, the arm's tilt, how far the eyes sit off centre, z's. */
-export interface MascotPose { eyes: "open" | "shut" | "smile"; /** Degrees the right cap (his arm, baton on it) is turned, or null when there is no baton. */ arm: number | null; eyeShift: number; zs: boolean }
-
-/**
- * The still shape of each pose. Anything that moves is CSS keyed off data-state and data-motion; these values are what
- * he holds at motion off, where a bow is just the waiting pose. At calm and full the arm starts untilted and the eyes
- * centred, and the keyframes take over.
- */
-export function mascotPose(state: MascotState, motion: Motion): MascotPose {
-  const still = motion === "off";
-  switch (state) {
-    case "conducting": return { eyes: "open", arm: still ? -9 : 0, eyeShift: 0, zs: false };
-    case "thinking": return { eyes: "open", arm: null, eyeShift: still ? -4 : 0, zs: false };
-    case "asleep": return { eyes: "shut", arm: null, eyeShift: 0, zs: true };
-    case "bow": return { eyes: still ? "open" : "smile", arm: null, eyeShift: 0, zs: false };
-    case "waiting": return { eyes: "open", arm: null, eyeShift: 0, zs: false };
-  }
-}
-
 /** A theme author's art is text and is shown as written; only the built-in mascot is drawn as a vector figure. */
 export const mascotIsText = (custom: boolean): boolean => custom;
 
-// The bar and caps are the multi-bar rest, as in RestMark. Eyes are cut out in the page colour so they read as holes.
-const EYES = [21, 33] as const;
-
-/** The built-in figure. Static markup: every movement is a CSS animation selected by data-state and data-motion. */
+/**
+ * The built-in figure. The markup is the same for every state: CSS shows the baton, the z's and the right set of eyes
+ * and runs every movement, all keyed off data-state and data-motion. Body is currentColor; the eyes are holes in --bg.
+ */
 export function MascotFigure({ state, motion, bowMs, color }: { state: MascotState; motion: Motion; bowMs: number; color?: string }) {
-  const pose = mascotPose(state, motion);
   const style = { ...(color ? { color } : {}), "--bow-ms": `${bowMs}ms` } as CSSProperties;
   return (
-    <svg className="mascot-svg" viewBox="0 0 64 30" data-state={state} data-motion={motion} aria-hidden="true" style={style}>
+    <svg className="mascot-svg" viewBox="52 70 216 110" data-state={state} data-motion={motion} aria-hidden="true" style={style}>
+      <g className="m-zs" fill="none" stroke="var(--text)" strokeLinecap="round" strokeLinejoin="round">
+        <path className="m-z m-z1" d="M245 50 H259 L245 64 H259" strokeWidth="3.6" />
+        <path className="m-z m-z2" d="M265 32 H284 L265 53 H284" strokeWidth="4.4" />
+      </g>
       <g className="m-body">
-        <rect x="10" y="8.5" width="34" height="13" fill="currentColor" />
-        <rect x="2" y="2" width="11" height="26" rx="5.5" fill="currentColor" />
-        {/* While conducting the right cap is his arm: it and the baton turn together (origin set in CSS), the baton swinging further. */}
-        {pose.arm === null ? <rect x="41" y="2" width="11" height="26" rx="5.5" fill="currentColor" /> : (
-          <g className="m-arm" transform={pose.arm ? `rotate(${pose.arm})` : undefined}>
-            <rect x="41" y="2" width="11" height="26" rx="5.5" fill="currentColor" />
-            <line className="m-baton" x1="47" y1="5" x2="57" y2="-7" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
+        <line className="m-baton" x1="247" y1="78" x2="275" y2="20" stroke="var(--text)" strokeWidth="5.5" strokeLinecap="round" />
+        <g fill="currentColor">
+          <rect x="59" y="77" width="28" height="96" rx="14" />
+          <rect x="233" y="77" width="28" height="96" rx="14" />
+          <rect x="73" y="103" width="174" height="44" />
+        </g>
+        <g className="m-eyes">
+          <g className="m-blink">
+            <g className="m-eyes-open" fill="var(--bg)">
+              <circle cx="136" cy="125" r="11" />
+              <circle cx="184" cy="125" r="11" />
+            </g>
+            <g className="m-eyes-bow" fill="none" stroke="var(--bg)" strokeWidth="6.5" strokeLinecap="round">
+              <path d="M124 128 A12 11 0 0 1 148 128" />
+              <path d="M172 128 A12 11 0 0 1 196 128" />
+            </g>
+            <g className="m-eyes-shut" fill="var(--bg)">
+              <rect x="124" y="121.75" width="24" height="6.5" rx="3.25" />
+              <rect x="172" y="121.75" width="24" height="6.5" rx="3.25" />
+            </g>
           </g>
-        )}
-        <g className="m-eyes" transform={pose.eyeShift ? `translate(${pose.eyeShift} 0)` : undefined}>
-          {EYES.map((cx) =>
-            pose.eyes === "open" ? <circle key={cx} className="m-eye" cx={cx} cy="15" r="3.2" fill="var(--bg)" />
-            : pose.eyes === "shut" ? <path key={cx} d={`M${cx - 3.1} 15h6.2`} fill="none" stroke="var(--bg)" strokeWidth="2.4" strokeLinecap="round" />
-            : <path key={cx} d={`M${cx - 3} 13.4Q${cx} 17.8 ${cx + 3} 13.4`} fill="none" stroke="var(--bg)" strokeWidth="2.2" strokeLinecap="round" />,
-          )}
         </g>
       </g>
-      {pose.zs && (
-        <g className="m-zs" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
-          <path className="m-z m-z1" d="M47 -5h4l-4 4.5h4" />
-          <path className="m-z m-z2" d="M52 -12h5.5l-5.5 6h5.5" />
-        </g>
-      )}
     </svg>
   );
 }

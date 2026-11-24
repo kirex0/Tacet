@@ -9,7 +9,7 @@ import { parseTheme } from "../src/theme/schema.js";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { resolveMascot, type MascotState } from "../src/theme/mascot.js";
-import { MascotFigure, mascotIsText, mascotPose } from "../gui/src/mascot-figure.js";
+import { MascotFigure, mascotIsText } from "../gui/src/mascot-figure.js";
 import { cssVariables, parsePaint, THEME_VARIABLES } from "../gui/src/theme.js";
 
 const resolve = (id: string, mode: "dark" | "light", accent: string | null = null) => {
@@ -195,10 +195,12 @@ test("bowAt is set only when the last active worker ends done on a live event af
   assert.equal(later.bowAt, bowed.bowAt);
 });
 
-// The vector mascot: which poses hold at each motion level, and what the static markup contains.
+// The vector mascot: static markup, and the CSS that decides every movement from data-state and data-motion.
 const POSES: MascotState[] = ["waiting", "conducting", "thinking", "bow", "asleep"];
-const svg = (state: MascotState, motion: "off" | "calm" | "full") => renderToStaticMarkup(createElement(MascotFigure, { state, motion, bowMs: 1000 }));
+const MOTIONS = ["off", "calm", "full"] as const;
+const svg = (state: MascotState, motion: "off" | "calm" | "full", color?: string) => renderToStaticMarkup(createElement(MascotFigure, { state, motion, bowMs: 1000, ...(color ? { color } : {}) }));
 const count = (s: string, re: RegExp) => (s.match(re) ?? []).length;
+const stripData = (s: string) => s.replace(/ data-state="[^"]*"/, "").replace(/ data-motion="[^"]*"/, "");
 
 test("the mascot is text only when the theme drew its own frames", () => {
   assert.equal(mascotIsText(resolveMascot(undefined, false).custom), false);
@@ -206,37 +208,47 @@ test("the mascot is text only when the theme drew its own frames", () => {
   assert.equal(mascotIsText(resolveMascot({ waiting: { frames: ["x"] } }, false).custom), true);
 });
 
-test("mascotPose: an arm only while conducting, z's only asleep, off holds a still pose, a bow at off is waiting", () => {
-  for (const s of POSES) for (const m of ["off", "calm", "full"] as const) {
-    const p = mascotPose(s, m);
-    assert.equal(p.arm !== null, s === "conducting", `${s} ${m}`);
-    assert.equal(p.zs, s === "asleep", `${s} ${m}`);
-  }
-  assert.equal(mascotPose("conducting", "off").arm, -9);
-  assert.equal(mascotPose("conducting", "calm").arm, 0);
-  assert.notEqual(mascotPose("thinking", "off").eyeShift, 0);
-  assert.equal(mascotPose("thinking", "full").eyeShift, 0);
-  assert.deepEqual(mascotPose("bow", "off"), mascotPose("waiting", "off"));
-  assert.equal(mascotPose("bow", "calm").eyes, "smile");
-  assert.equal(mascotPose("asleep", "calm").eyes, "shut");
-});
-
-test("the figure's markup: two eyes in every state, a baton, z's and smiles only where the pose has them", () => {
-  for (const s of POSES) for (const m of ["off", "calm", "full"] as const) {
+test("the figure's markup is the same in every state, with the state and motion on the root", () => {
+  const reference = stripData(svg("waiting", "off"));
+  for (const s of POSES) for (const m of MOTIONS) {
     const out = svg(s, m);
     assert.ok(out.includes(`data-state="${s}"`) && out.includes(`data-motion="${m}"`) && out.includes('aria-hidden="true"'), `${s} ${m}`);
     assert.ok(!out.includes("<animate") && !out.includes("<script"), `${s} ${m}`);
-    const pose = mascotPose(s, m);
-    const eyes = pose.eyes === "open" ? count(out, /class="m-eye"/g) : count(out, /<path d="M/g);
-    assert.equal(eyes, 2, `${s} ${m} eyes`);
-    assert.equal(out.includes("m-baton"), s === "conducting", `${s} ${m} baton`);
-    assert.equal(out.includes("m-arm"), s === "conducting", `${s} ${m} arm`);
-    assert.equal(count(out, /<rect/g), 3, `${s} ${m} bar and two caps`);
-    if (s === "conducting") assert.match(out, /<g class="m-arm"[^>]*>(?:(?!<\/g>).)*<line class="m-baton"/, `${s} ${m} baton inside the arm`);
-    assert.equal(out.includes("m-zs"), s === "asleep", `${s} ${m} z`);
+    for (const cls of ["m-eyes-open", "m-eyes-bow", "m-eyes-shut", "m-baton", "m-body", "m-zs"]) assert.ok(out.includes(`class="${cls}"`), `${s} ${m} ${cls}`);
+    assert.equal(count(out, /class="m-z m-z\d"/g), 2, `${s} ${m} z's`);
+    assert.equal(stripData(out), reference, `${s} ${m} markup`);
   }
   assert.ok(svg("bow", "calm").includes("--bow-ms:1000ms"));
-  assert.ok(svg("conducting", "off").includes('class="m-arm" transform="rotate(-9)"'));
-  assert.ok(svg("thinking", "off").includes('transform="translate(-4 0)"'));
-  assert.ok(renderToStaticMarkup(createElement(MascotFigure, { state: "waiting", motion: "calm", bowMs: 1000, color: "#ff0000" })).includes("color:#ff0000"));
+  assert.ok(svg("waiting", "calm", "#ff0000").includes("color:#ff0000"));
+});
+
+const css = readFileSync("gui/src/styles.css", "utf8").replace(/\r\n/g, "\n");
+const mascotCss = css.slice(css.indexOf(".mascot-svg {"), css.indexOf("@media (prefers-reduced-motion: reduce)"));
+// Each rule as [selector, body], keyframes excluded.
+const mascotRules = (): Array<[string, string]> => {
+  const flat = mascotCss.replace(/@keyframes [\w-]+ \{(?:[^{}]*\{[^{}]*\})*[^{}]*\}/g, "");
+  return [...flat.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map((m) => [m[1]!.trim(), m[2]!] as [string, string]);
+};
+const animated = () => mascotRules().filter(([, body]) => /(^|[\s;])animation\s*:/.test(body));
+
+test("the mascot's CSS declares every animation under an explicit motion and state", () => {
+  const rules = animated();
+  assert.ok(rules.length > 0);
+  for (const [sel] of rules) for (const part of sel.split(",")) {
+    assert.ok(part.includes("data-motion=") && part.includes("data-state="), part.trim());
+    assert.ok(!part.includes('data-motion="off"'), part.trim());
+  }
+  assert.ok(css.includes("prefers-reduced-motion: reduce"));
+});
+
+test("the mascot's CSS runs waiting and asleep at full only, and conducting, thinking and bow at calm and full", () => {
+  const sels = animated().flatMap(([sel]) => sel.split(",").map((s) => s.trim()));
+  const has = (motion: string, state: string) => sels.some((s) => s.includes(`data-motion="${motion}"`) && s.includes(`data-state="${state}"`));
+  for (const s of ["waiting", "asleep"]) { assert.ok(has("full", s), s); assert.ok(!has("calm", s), `${s} at calm`); }
+  for (const s of ["conducting", "thinking", "bow"]) { assert.ok(has("calm", s), s); assert.ok(has("full", s), s); }
+});
+
+test("the mascot's CSS has no keyframes from the old figure", () => {
+  for (const old of ["m-arm", "m-swing", "m-bob", "m-pace", "m-bow", "m-drift"]) assert.ok(!new RegExp(`@keyframes ${old}\b|animation:[^;]*\b${old}\b`).test(mascotCss), old);
+  for (const name of ["m-waiting-bob", "m-blink", "m-conduct-baton", "m-conduct-body", "m-conduct-eyes", "m-think-body", "m-think-eyes", "m-bow-body", "m-bow-eyes-open", "m-bow-eyes-bow", "m-breath", "m-float-z1", "m-float-z2"]) assert.ok(mascotCss.includes(`@keyframes ${name} `), name);
 });
