@@ -213,7 +213,8 @@ function createPublicApi(gateway: Gateway, staticDir: string, settings: ServerSe
         const principal = await gateway.authenticate(token, "public");
         if (!principal) throw new HttpError(401, "not signed in");
         // 8. Routes for other `tacet` commands on the same machine.
-        if (method === "POST" && (path === "/v1/login-link" || path === "/v1/shutdown")) throw new HttpError(403, "only available on this machine");
+        // Decided on the key `route` itself dispatches on, so no spelling of the path (`/v1/shutdown/`, `/v1//shutdown`) slips past.
+        if (MACHINE_ONLY.has(routeOf(method, path).key)) throw new HttpError(403, "only available on this machine");
         // 9. The API itself.
         await route(gateway, req, res, inner, principal);
       } catch (error) {
@@ -228,11 +229,22 @@ function createPublicApi(gateway: Gateway, staticDir: string, settings: ServerSe
   };
 }
 
+/**
+ * What `route` dispatches on for a /v1 path: the segments after `v1`, empty ones dropped, and the key that
+ * names the route, with every second segment as `:id`. Every check on which route a request reaches uses this.
+ */
+function routeOf(method: string, pathname: string): { parts: string[]; key: string } {
+  const parts = pathname.split("/").filter(Boolean).slice(1);
+  return { parts, key: `${method} /${parts.map((p, i) => (i % 2 === 1 ? ":id" : p)).join("/")}` };
+}
+
+/** Routes for other `tacet` commands on the same machine, which the public listener refuses. */
+const MACHINE_ONLY = new Set(["POST /login-link", "POST /shutdown"]);
+
 /** `principal` is who is asking, as the listener's sign-in found it. */
 async function route(gateway: Gateway, req: IncomingMessage, res: ServerResponse, url: URL, principal: Principal): Promise<void> {
   const method = req.method ?? "GET";
-  const parts = url.pathname.split("/").filter(Boolean).slice(1);
-  const key = `${method} /${parts.map((p, i) => (i % 2 === 1 ? ":id" : p)).join("/")}`;
+  const { parts, key } = routeOf(method, url.pathname);
   const id = parts[1] ?? "";
   const ok = (result: unknown = {}) => sendJson(res, 200, { ok: true, result });
 

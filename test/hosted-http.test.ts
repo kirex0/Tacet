@@ -61,7 +61,14 @@ test("machine-only routes are refused in public and served on loopback", async (
   const shutdown = await raw(port, "POST", "/v1/shutdown", { ...h, ...auth }, "{}");
   assert.equal(shutdown.status, 403);
   assert.equal(JSON.parse(shutdown.body).error, "only available on this machine");
-  assert.equal((await raw(port, "POST", "/v1/login-link", { ...h, ...auth }, "{}")).status, 403);
+  // Every spelling that reaches the same route is refused: route() drops empty segments.
+  for (const name of ["login-link", "shutdown"]) {
+    for (const path of [`/v1/${name}`, `/v1/${name}/`, `/v1//${name}`, `/v1//${name}//`]) {
+      const r = await raw(port, "POST", path, { ...h, ...auth }, "{}");
+      assert.equal(r.status, 403, path);
+      assert.equal(JSON.parse(r.body).error, "only available on this machine", path);
+    }
+  }
   const local = new URL(gateway.url);
   assert.equal((await raw(Number(local.port), "POST", "/v1/login-link", { host: local.host, authorization: `Bearer ${localToken}` }, "{}")).status, 200);
 });
@@ -103,6 +110,11 @@ test("a cookie is not honoured for a write without the gateway's own Origin", as
 test("meta says how to sign in and needs no sign-in", async () => {
   const r = JSON.parse((await raw(port, "GET", "/v1/meta", h)).body);
   assert.deepEqual(r, { ok: true, result: { api: 1, mode: "hosted", signIn: { tokens: false, passes: false, login: false }, frameAncestors: [] } });
+  // Other spellings are not the open meta route: they need a sign-in like the rest of /v1.
+  assert.equal((await raw(port, "GET", "/v1/meta/", h)).status, 401);
+  assert.equal((await raw(port, "GET", "/v1//meta", h)).status, 401);
+  // A path that does not start with /v1/ never reaches the API, whatever it looks like after normalizing.
+  assert.equal((await raw(port, "POST", "//v1/shutdown", { ...h, ...auth }, "{}")).status, 404);
 });
 
 test("under a base path only that path is served", async () => {
@@ -112,6 +124,10 @@ test("under a base path only that path is served", async () => {
     assert.equal((await raw(p2, "GET", "/tacet/v1/state", { ...h, ...auth })).status, 200);
     assert.equal((await raw(p2, "GET", "/v1/state", { ...h, ...auth })).status, 404);
     assert.equal((await raw(p2, "GET", "/tacetx/v1/state", { ...h, ...auth })).status, 404);
+    for (const name of ["login-link", "shutdown"]) {
+      assert.equal((await raw(p2, "POST", `/tacet/v1/${name}/`, { ...h, ...auth }, "{}")).status, 403);
+      assert.equal((await raw(p2, "POST", `/tacet//v1/${name}`, { ...h, ...auth }, "{}")).status, 404, "a doubled slash after the base path is not /v1");
+    }
     assert.equal((await raw(p2, "GET", "/tacet/healthz", { host: "x" })).status, 200);
     assert.equal((await raw(p2, "GET", "/healthz", { host: "x" })).status, 403, "health is only under the base path");
     assert.equal(JSON.parse((await raw(p2, "GET", "/tacet/v1/meta", h)).body).result.mode, "hosted");
