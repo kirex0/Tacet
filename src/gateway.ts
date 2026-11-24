@@ -378,7 +378,8 @@ export class Gateway {
   private readonly questions = new Map<string, Question>();
   private readonly questionTimers = new Map<string, NodeJS.Timeout>();
   private readonly ledger = new Map<string, LedgerEntry>();
-  private readonly loginCodes = new Map<string, number>();
+  /** One-time codes: a local sign-in link (no principal) or a hosted pass (with one). */
+  private readonly loginCodes = new Map<string, { expires: number; principal?: Principal }>();
   private readonly workflows = new Map<string, { at: number; commands: AgentCommand[] }>();
   private readonly workflowProbes = new Map<string, Promise<AgentCommand[]>>();
   /** Each agent's model list as last seen, and when. Also kept in storage so a restart has it at once. */
@@ -580,17 +581,38 @@ export class Gateway {
   /** A link that signs a browser in once. It expires after five minutes. */
   loginLink(): string {
     if (!this.options.auth.sessionToken) throw new Error("this auth provider does not support sign-in links");
-    const code = randomBytes(16).toString("hex");
-    this.loginCodes.set(code, Date.now() + 5 * 60_000);
+    const code = this.newCode(5 * 60_000);
     return `${this.url}/auth/${code}`;
   }
 
-  /** Trades a sign-in code for the session token. Each code works once. */
+  /** Trades a sign-in code for the session token. Each code works once. A pass is not one of these: `redeemPass` takes it. */
   redeemLoginCode(code: string): string | undefined {
-    const expires = this.loginCodes.get(code);
+    const entry = this.loginCodes.get(code);
+    if (entry?.principal) return undefined;   // a pass: left for `redeemPass`
     this.loginCodes.delete(code);
-    if (!expires || expires < Date.now()) return undefined;
+    if (!entry || entry.expires < Date.now()) return undefined;
     return this.options.auth.sessionToken?.();
+  }
+
+  /** A one-time code for `principal`, valid for 60 seconds. Hosted mode only; the public listener redeems it. */
+  issuePass(principal: Principal): string {
+    return this.newCode(60_000, principal);
+  }
+
+  /** Who a pass signs in. Each pass works once: the first of any number of racing callers gets it. A local sign-in code is not one of these. */
+  redeemPass(code: string): Principal | undefined {
+    const entry = this.loginCodes.get(code);
+    if (!entry?.principal) return undefined;   // unknown, or a local code: left for `redeemLoginCode`
+    this.loginCodes.delete(code);   // no await between the read and the delete, so exactly one caller gets here with the entry
+    return entry.expires < Date.now() ? undefined : entry.principal;
+  }
+
+  private newCode(lifetimeMs: number, principal?: Principal): string {
+    const now = Date.now();
+    for (const [code, entry] of this.loginCodes) if (entry.expires < now) this.loginCodes.delete(code);
+    const code = randomBytes(16).toString("hex");
+    this.loginCodes.set(code, { expires: now + lifetimeMs, ...(principal ? { principal } : {}) });
+    return code;
   }
 
   /** Set by the process that owns this gateway, so `tacet stop` can ask it to exit cleanly. */

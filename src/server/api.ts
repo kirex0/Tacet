@@ -5,7 +5,9 @@ import type { ModelChoice } from "../core/types.js";
 import { contentTypeOf } from "../files/kinds.js";
 import type { Gateway } from "../gateway.js";
 import type { Principal } from "../providers/auth.js";
+import { HostedAuth } from "../providers/hosted-auth.js";
 import { readJson, sendJson, type RouteHandler } from "./http.js";
+import { handleSession } from "./session.js";
 import type { ServerSettings } from "./settings.js";
 
 /** Which listener an API serves: the loopback one, or the public one of hosted mode with its settings. */
@@ -144,6 +146,8 @@ function createPublicApi(gateway: Gateway, staticDir: string, settings: ServerSe
     frameAncestors: settings.frameAncestors,
   };
   const fail = (res: ServerResponse, status: number, error: string) => sendJson(res, status, { ok: false, error });
+  // The sign-in routes need the provider that mints Tacet's own tokens; with another provider they are not offered.
+  const hosted = gateway.publicAuth instanceof HostedAuth ? gateway.publicAuth : undefined;
 
   return async (req, res, url) => {
     const method = req.method ?? "GET";
@@ -188,7 +192,8 @@ function createPublicApi(gateway: Gateway, staticDir: string, settings: ServerSe
       }
     }
 
-    // Sign-in routes go here, after the Origin check and before credentials: /auth/..., POST /v1/passes, POST /v1/session/end.
+    // Sign-in routes: /auth/<code>, POST /v1/passes, POST /v1/session/end. They read the path by its segments, as `routeOf` does.
+    if (hosted && (await handleSession(gateway, hosted, settings, req, res, path))) return true;
 
     // 5. Discovery, with no sign-in.
     if (method === "GET" && path === "/v1/meta") {
