@@ -815,3 +815,19 @@ test("a card answered after a restart clears the stored wait and delivers the re
   await until(() => g.readWorker(id).worker.waitingOn === undefined, "waiting to clear");
   assert.deepEqual(reached(w), ["write_thing"]);
 });
+
+test("the conductor's file changes are refused in every trust mode, and its other tool calls are not", async () => {
+  for (const trustMode of ["ask", "standard", "trust"] as const) {
+    const w = world();
+    const g = await open(w, {}, { conductorProfile: "alpha", trustMode });
+    g.chat("hello");
+    await until(() => w.agent.sessions.length === 1, "the conductor's session");
+    const session = w.agent.sessions[0]!;
+    for (const toolKind of ["edit", "delete", "move"]) {
+      const decision = await session.options.hooks.onPermission({ toolCallId: `t-${(counter += 1)}`, title: "src/app.ts", toolKind, options: optionsFor });
+      assert.deepEqual(decision, { outcome: "selected", optionId: "reject", reason: "the conductor does not change files; start a worker for it" }, `${trustMode} ${toolKind}`);
+    }
+    const run = await session.options.hooks.onPermission({ toolCallId: `t-${(counter += 1)}`, title: "gh issue view 1", toolKind: "execute", options: optionsFor });
+    assert.equal(run.outcome === "selected" ? run.optionId : "", "allow", `${trustMode} execute`);
+  }
+});

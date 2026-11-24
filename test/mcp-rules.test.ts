@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { decide, globMatches, isReadOnly } from "../src/mcp/rules.js";
-import { forwardedToolTitle } from "../src/policy/trust.js";
+import { conductorMayNot, forwardedToolTitle } from "../src/policy/trust.js";
 
 const read = { name: "read_thing", annotations: { readOnlyHint: true } };
 const write = { name: "write_thing", annotations: { readOnlyHint: false } };
@@ -83,4 +83,19 @@ test("a permission title names a forwarded tool only when the whole trimmed titl
   }
   assert.equal(forwardedToolTitle(undefined, servers), undefined);
   assert.equal(forwardedToolTitle("things: write_thing", []), undefined);
+});
+
+test("the conductor may not edit, delete or move; any other kind passes through", () => {
+  const withReject = [
+    { optionId: "allow", name: "Allow", kind: "allow_once" as const },
+    { optionId: "no", name: "No", kind: "reject_once" as const },
+  ];
+  const reason = "the conductor does not change files; start a worker for it";
+  for (const toolKind of ["edit", "delete", "move"]) {
+    assert.deepEqual(conductorMayNot({ toolCallId: "t", title: "x", toolKind, options: withReject }), { outcome: "selected", optionId: "no", reason }, toolKind);
+    assert.deepEqual(conductorMayNot({ toolCallId: "t", toolKind, options: [withReject[0]!] }), { outcome: "cancelled", reason }, `${toolKind} with no reject option`);
+  }
+  for (const toolKind of ["execute", "other", "read", "search", "think", "fetch", undefined]) {
+    assert.equal(conductorMayNot({ toolCallId: "t", toolKind, options: withReject }), undefined, String(toolKind));
+  }
 });

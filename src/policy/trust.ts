@@ -50,6 +50,20 @@ export function forwardedToolTitle(title: string | undefined, servers: Array<{ n
 
 const READ_KINDS = new Set(["read", "search", "think", "fetch"]);
 
+const CONDUCTOR_FORBIDDEN_KINDS = new Set(["edit", "delete", "move"]);
+
+/**
+ * The conductor's brief says it does not edit the project; this makes the gateway hold it to that. Only the
+ * kinds that change files are refused, since the conductor's own tools and read-only commands arrive as
+ * "other" or "execute". Refused as the blocklist is: the request's reject option if it has one.
+ */
+export function conductorMayNot(request: PermissionRequest): PermissionDecision | undefined {
+  if (!request.toolKind || !CONDUCTOR_FORBIDDEN_KINDS.has(request.toolKind)) return undefined;
+  const reject = request.options.find((o) => o.kind === "reject_once");
+  const reason = "the conductor does not change files; start a worker for it";
+  return reject ? { outcome: "selected", optionId: reject.optionId, reason } : { outcome: "cancelled", reason };
+}
+
 /** Either a decision the gateway can give at once, or "card": a human must decide. */
 export function evaluatePermission(
   mode: TrustMode,

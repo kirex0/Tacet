@@ -653,6 +653,8 @@ If the agent does ask permission for a forwarded tool, Tacet answers for it when
 | `standard` (default) | Allowed | Allowed once, never as a standing grant |
 | `trust` | Allowed | Allowed, including standing grants |
 
+In every mode the gateway refuses the conductor's own file edits, deletes and moves. This relies on the agent asking permission for edits over ACP; an agent that edits without asking is not stopped.
+
 ### Rule scopes
 
 `all`, `tag:<name>`, `agent:<name>` or `phase:<name>`. The conductor tags each worker when it starts one. Manage rules by asking the conductor, or on the Rules screen of the web GUI.

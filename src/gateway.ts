@@ -41,7 +41,7 @@ import { taskChanges, workerChanges } from "./git/changes.js";
 import { commitAll, mergeIntoIntegration } from "./git/merge.js";
 import { holdsOnlyCommitted, prepareWorkspace, removeIfUntouched, slug } from "./git/worktree.js";
 import { GhPullRequests, type PullRequestComment, type PullRequestProvider, type PullRequestStatus } from "./providers/pullrequests.js";
-import { defaultBlocklist, evaluatePermission, forwardedToolTitle, type TrustMode } from "./policy/trust.js";
+import { conductorMayNot, defaultBlocklist, evaluatePermission, forwardedToolTitle, type TrustMode } from "./policy/trust.js";
 import { decide as decideMcpRule, isReadOnly as isReadOnlyMcpTool } from "./mcp/rules.js";
 import type { AuthProvider, Principal } from "./providers/auth.js";
 import type { RunnerProvider } from "./providers/runner.js";
@@ -3867,6 +3867,8 @@ export class Gateway {
           onPermission: async (request) => {
             const forwarded = this.forwardedAllow(this.conductor.mcp, request);
             if (forwarded) return forwarded;
+            const refused = conductorMayNot(request);
+            if (refused) return refused;
             const mode = this.trustMode === "ask" ? "standard" : this.trustMode;
             const verdict = evaluatePermission(mode, request, this.options.blocklist ?? defaultBlocklist);
             return verdict === "card" ? { outcome: "cancelled", reason: "not available to the conductor" } : verdict;
