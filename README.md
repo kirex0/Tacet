@@ -426,6 +426,18 @@ Checks are listed in `.tacet/config.json`. If you list none, Tacet uses the `typ
 
 Check runs are done one at a time across workers, since test suites often share ports and caches.
 
+#### Conditions for one task
+
+Your checks are the same for every task. The conductor can also state what "done" means for one worker, when starting it. Tacet checks these itself when the worker reports done. It never runs a command for them; it only looks at files.
+
+- `file`: a path, such as `docs/plan.md`, that must exist in the worker's directory.
+- `changed`: at least one file the worker changed must match a pattern, such as `src/auth/**`.
+- `only`: every file the worker changed must match one of a list of patterns, such as `src/auth/**` and `test/**`. A worker that changed nothing passes.
+
+In a pattern, `**` matches any run of characters including `/`, `*` matches any run without `/`, and `?` matches one character that is not `/`. Paths are compared with forward slashes and the case must match.
+
+A condition that is not met is handled like a failing check: the worker is sent back to fix it, using the same limit (`maxFixRounds`), and then the conductor is told the work is not done and which condition failed. A worker with conditions is checked even when your project has no checks and even when it changed no files. `changed` and `only` need the worker to have its own worktree; without one they count as not met. Work with an unmet condition cannot be merged.
+
 ### Pull requests
 
 When a task's work is merged into its integration branch, the conductor can open a pull request for it, and Tacet then follows the pull request to the end.
