@@ -42,6 +42,7 @@ This document adds two hooks for piece 2: a gateway can be limited to named owne
 - Tacet accepts a website's existing sign-in in two ways: by checking the site's signed token, or by the site's server vouching for a user.
 - Tacet records who did what.
 - A gateway can be limited to its owners, and reads its secrets through a provider.
+- A company can set a standard MCP list and standard rules for everyone, and can stop people adding their own MCP servers.
 - Local mode behaves exactly as it does today, with no configuration.
 
 ## Non-goals
@@ -114,6 +115,8 @@ Server settings (names are the builder's to finalise):
 | `signInUrl` | Where the GUI sends a signed-out user on a dedicated route | none: the GUI shows a plain "signed out" message |
 | `auth.issuers` | Sign-in services whose tokens are accepted: issuer address, audience, which claim holds the audience, which claim names the user, required claims | none |
 | `auth.serverKeys` | Hashes of keys that a site's server may use to request passes | none |
+| `standard.mcp`, `standard.rules` | The company's MCP servers and rules, applied to everyone | none |
+| `policy.mcpSources` | Which MCP servers may run besides the company's: `all`, `company-and-project`, or `company-only` | `all` |
 | `sessionSecret` | Secret Tacet signs its own tokens with; read from an environment variable or a file, never written in the settings file | required in hosted mode |
 
 ### The server
@@ -159,6 +162,30 @@ Today secrets are read straight from the gateway's environment: the `${env:NAME}
 - MCP entries get their values from the provider instead of from `process.env` directly. The code already takes the map as a parameter, so this is a small change.
 - Agent profiles get the credential variables they name from the provider.
 - Nothing else changes in this version. A provider that reads a person's saved secrets from a store arrives with the front door, which is also where saving them belongs.
+
+### Company standards
+
+A company may want one standard setup for everyone, in place of each person's own: a fixed list of MCP servers and house rules such as its design standards. Today Tacet has two layers, the project (in the repository) and the person (in their home folder), and the person always has the last word. This version adds a third layer above both, set by whoever deploys the gateway, in the server settings.
+
+| Layer | Set by | Where | Who can change it |
+|---|---|---|---|
+| Company | The deployer | Server settings, outside any repository | Only the deployer |
+| Project | The team | `.tacet/` in the repository | Anyone who can commit |
+| Person | Each person | Their own settings | That person |
+
+What the company layer holds in this version:
+
+- **Standard MCP servers.** Same shape as a project entry. They start without an approval card, because the deployer controls the settings file. Their names are reserved: a project or personal entry with the same name is ignored and listed as overridden by the company.
+- **Which other MCP servers are allowed.** One setting with three values: company, project and personal (the default, and today's behaviour); company and project only; or company only. Under "company only" a project's `mcp` entries and a person's own list are ignored and listed as not allowed, and no approval card is raised for them.
+- **Standard rules.** Standing rules given to every matching worker, in the same form as today's rules. They are shown as the company's, cannot be removed from the chat, and sit beside the project's own rules in `.tacet/rules.json`, which keep working as now.
+
+How it meets the gateway-per-person plan: the front door hands the same company layer to every person's gateway, so the standard is one file for the whole deployment. A standard MCP server can still use each person's own token: the entry names the secret, and the secrets provider decides whether that name is filled from the company's secrets or the person's. In this version both come from the environment.
+
+Not in this version (my calls):
+
+- **Standard steering and agent files.** These already work with no code: a file in the repository applies to that project, and one in the gateway's home folder (`~/.kiro/steering/`, `~/.claude/`) applies to every project on that gateway. The front door and the worker image will carry the company's copies later.
+- **Company control of agent choice, models and trust level.** Left to the project settings for now.
+- **Local mode.** The company layer exists only where server settings exist. A developer running Tacet on their own machine is not affected.
 
 ### How identity arrives in each mode
 
@@ -242,6 +269,7 @@ Appearance stays one setting for the whole deployment in this version. (My call;
   - Local-only routes refused on the public listener and served on loopback; internal endpoints absent from the public listener; the local token refused on the public listener.
   - Same-machine commands (`status`, `stop`, the "already running" guard) against a hosted gateway.
   - Required claims: each test, the refusal to start without them, and `allowAnyUser`. Owners: a valid user who is not listed is refused.
+  - Company standards: a standard MCP server starts with no approval card; a project or personal entry of the same name is ignored and reported; each `policy.mcpSources` value; a standard rule reaches a worker and cannot be removed through the API.
   - Secrets provider: MCP entries and agent profiles read through it; a missing value behaves as a missing environment variable does today.
   - `actor` recorded on each kind of event, and the three new event types.
   - The client module's stream reader: resume after a dropped connection.
@@ -256,7 +284,8 @@ Appearance stays one setting for the whole deployment in this version. (My call;
 
 1. **Redirect sign-in on a dedicated route.** The owner asked for my view; I recommended including it and it is in the design. Strike the "Redirect sign-in" section at approval to leave it out.
 2. **First sign-in service: Cognito**, provided it can be mocked; otherwise a home-grown login. It can be mocked for token checking (see "Cognito and the mock"). A home-grown login is covered by passes in any case.
-3. **Personal agent logins and MCP tokens.** The owner asked whether these are in scope and whether adapters are enough. Answer agreed in conversation: in scope; the gateway stays single-identity and each person gets a gateway of their own, with a separate front door. The owner then asked which design to go with, and this document is my recommendation.
+3. **Personal agent logins and MCP tokens.** The owner asked whether these are in scope and whether adapters are enough. Answer agreed in conversation: in scope; the gateway stays single-identity and each person gets a gateway of their own, with a separate front door. The owner then asked which design to go with, and this document is my recommendation. The owner accepted it ("That works").
+4. **Company standards.** The owner added that a company may want its standard setup and MCP list used in place of individual setups. The "Company standards" section is my answer; its details are my calls.
 
 ## Left to the builder
 
@@ -276,4 +305,5 @@ Appearance stays one setting for the whole deployment in this version. (My call;
 6. Token mode in the GUI: files, downloads and previews without a cookie.
 7. Embedding: frame policy, token hand-off, helper script.
 8. `actor` on events and in the GUI; the three new event types.
-9. API reference and hosted-mode guide.
+9. Company standards: the MCP list, the allowed-sources setting, standard rules.
+10. API reference and hosted-mode guide.
