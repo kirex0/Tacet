@@ -2,6 +2,7 @@
 /** @jsxImportSource react */
 import type { CSSProperties } from "react";
 import type { Motion } from "../../src/theme/appearance.ts";
+import type { ConductorState } from "../../src/core/types.ts";
 import type { MascotState } from "../../src/theme/mascot.ts";
 
 // Kept apart from mascot.tsx so tests can render it under node: nothing here touches the DOM.
@@ -11,6 +12,25 @@ export const mascotIsText = (custom: boolean): boolean => custom;
 
 /** How long the vector figure's bow runs. It is drawn for this length; a theme's text bow keeps its own. */
 export const FIGURE_BOW_MS = 3200;
+
+/** The words beside the mascot, from the connection, the conductor and then the pose he is in. `running` is how many workers he counts as working. */
+export function conductorLine({ live, conductor, tool, state, running }: { live: boolean; conductor: ConductorState; tool: string | null | undefined; state: MascotState; running: number }): string {
+  if (!live) return "Reconnecting…";
+  if (conductor === "failed") return "Stopped";
+  if (conductor === "starting") return "Starting";
+  switch (state) {
+    case "conducting":
+      return running === 1 ? "1 worker running" : `${running} workers running`;
+    case "thinking":
+      return tool ? tool.replace(/_/g, " ") : "Thinking";
+    case "bow":
+      return "Done";
+    case "asleep":
+      return "Asleep";
+    case "waiting":
+      return "Quiet";
+  }
+}
 
 /**
  * The built-in figure. The markup is the same for every state: CSS shows the baton, the z's and the right set of eyes

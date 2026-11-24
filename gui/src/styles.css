@@ -427,7 +427,7 @@ select {
   gap: 12px;
   padding: 0 6px;
 }
-/* The built-in vector mascot. The box is fixed so the baton and z's never shift the brand row; --bg is what .side sits on,
+/* The built-in vector mascot. The box is fixed so the baton and z's never shift the Conductor status row; --bg is what .side sits on,
    so the eyes read as holes in both themes. What is shown (baton, z's, which eyes) follows data-state at every motion
    level. Every state has its own loop at calm and full; each animation is declared only
    under the state and motion that want it, so at off nothing moves. */
@@ -781,9 +781,6 @@ nav {
 .worker[data-phase="ready"] .glyph,
 .worker[data-phase="stopped"] .glyph {
   color: var(--text-3);
-}
-.conductor-status .glyph {
-  margin-right: 6px;
 }
 .worker-phase {
   font-size: 12px;

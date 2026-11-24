@@ -9,7 +9,7 @@ import { parseTheme } from "../src/theme/schema.js";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { resolveMascot, type MascotState } from "../src/theme/mascot.js";
-import { MascotFigure, mascotIsText } from "../gui/src/mascot-figure.js";
+import { conductorLine, MascotFigure, mascotIsText } from "../gui/src/mascot-figure.js";
 import { cssVariables, parsePaint, THEME_VARIABLES } from "../gui/src/theme.js";
 
 const resolve = (id: string, mode: "dark" | "light", accent: string | null = null) => {
@@ -193,6 +193,22 @@ test("bowAt is set only when the last active worker ends done on a live event af
   // A later event that is not a worker ending leaves an earlier bow in place.
   const later = reduce(bowed, { type: "event", event: { type: "rule.changed", seq: ++seq, at: at(), rules: [] } as never });
   assert.equal(later.bowAt, bowed.bowAt);
+});
+
+test("the conductor line follows the connection, the conductor, then the mascot's state", () => {
+  const base = { live: true, conductor: "idle", tool: undefined, state: "waiting", running: 0 } as const;
+  const line = (over: Partial<Parameters<typeof conductorLine>[0]>) => conductorLine({ ...base, ...over } as Parameters<typeof conductorLine>[0]);
+  assert.equal(line({ live: false, conductor: "failed", state: "conducting", running: 2 }), "Reconnecting…");
+  assert.equal(line({ conductor: "failed", state: "conducting", running: 2 }), "Stopped");
+  assert.equal(line({ conductor: "starting", state: "thinking" }), "Starting");
+  assert.equal(line({ state: "conducting", running: 1 }), "1 worker running");
+  assert.equal(line({ state: "conducting", running: 3 }), "3 workers running");
+  assert.equal(line({ conductor: "thinking", state: "conducting", running: 2 }), "2 workers running");
+  assert.equal(line({ conductor: "thinking", state: "thinking", tool: "read_file" }), "read file");
+  assert.equal(line({ conductor: "thinking", state: "thinking" }), "Thinking");
+  assert.equal(line({ state: "bow" }), "Done");
+  assert.equal(line({ state: "asleep" }), "Asleep");
+  assert.equal(line({ state: "waiting" }), "Quiet");
 });
 
 // The vector mascot: static markup, and the CSS that decides every movement from data-state and data-motion.

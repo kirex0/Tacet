@@ -1,16 +1,20 @@
-import { useContext, useEffect, useRef, useState } from "react";
+import { useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import type { ConductorState, WorkerInfo } from "../../src/core/types.ts";
 import { mascotFrame, mascotMoving, mascotRole, mascotState, SLEEP_AFTER_MS } from "../../src/theme/mascot.ts";
-import { displayState } from "../../src/theme/states.ts";
-import { FIGURE_BOW_MS, MascotFigure, mascotIsText } from "./mascot-figure.tsx";
+import { displayState, isActive } from "../../src/theme/states.ts";
+import { conductorLine, FIGURE_BOW_MS, MascotFigure, mascotIsText } from "./mascot-figure.tsx";
+import { StatusDot } from "./parts.tsx";
 import { MotionContext, useClock } from "./scene.tsx";
 
 /**
- * The conductor mascot beside the wordmark. A theme that drew its own frames is shown as that text, with a redraw clock
+ * The Conductor status row of the sidebar footer: the mascot where the status dot was, and beside him words that follow
+ * his state. Out of touch with the gateway, still starting up, or failed, he has no pose for it, so the failed dot shows
+ * instead. A theme that drew its own frames is shown as that text, with a redraw clock
  * only while it moves. Otherwise the vector figure moves by CSS alone: no clock, so the only timers are the one that
  * lets him fall asleep while he rests awake and the one that ends a bow.
  */
-export function Mascot({ workers, conductor, bowAt, live, lines, cards, streaming }: { workers: Record<string, WorkerInfo>; conductor: ConductorState; bowAt: number | null; live: boolean; lines: unknown; cards: unknown; streaming: string }) {
+export function ConductorStatus({ workers, conductor, tool, bowAt, connected, ready, lines, cards, streaming }: { workers: Record<string, WorkerInfo>; conductor: ConductorState; tool: string | null | undefined; bowAt: number | null; connected: boolean; ready: boolean; lines: unknown; cards: unknown; streaming: string }) {
+  const live = connected && ready;
   const { theme, motion } = useContext(MotionContext);
   const [, setNudge] = useState(0);
   // Activity is any change to what the gateway shows (chat, cards, conductor, workers) or the person's own key or pointer.
@@ -60,15 +64,29 @@ export function Mascot({ workers, conductor, bowAt, live, lines, cards, streamin
     const timer = setTimeout(() => setNudge((n) => n + 1), bowLeft);
     return () => clearTimeout(timer);
   }, [bowLeft > 0, bowAt]);
-  if (!theme) return null;
-  const { mascot } = theme;
-  // Out of touch with the gateway he says nothing about its state, so he wears no state colour either.
-  const color = live ? theme.colors[mascotRole(state, mascot.role)] : undefined;
-  if (!text) return <MascotFigure state={state} motion={live ? motion : "calm"} bowMs={bowMs} color={color} />;
-  const frame = live ? mascotFrame(mascot, state, time, motion, bowing ? time - elapsed : undefined) : mascotFrame(mascot, "waiting", 0, "calm");
+  const running = shown.filter(isActive).length;
+  const words = conductorLine({ live: connected, conductor, tool, state, running });
+  let figure: ReactNode;
+  if (!live || conductor === "failed") figure = <StatusDot phase="failed" />;
+  else if (!theme) figure = <StatusDot phase={conductor} />;
+  else {
+    const { mascot } = theme;
+    const color = theme.colors[mascotRole(state, mascot.role)];
+    if (!text) figure = <MascotFigure state={state} motion={motion} bowMs={bowMs} color={color} />;
+    else
+      figure = (
+        <span className="mascot" aria-hidden="true" style={{ minWidth: `${mascot.width}ch`, color }}>
+          {mascotFrame(mascot, state, time, motion, bowing ? time - elapsed : undefined)}
+        </span>
+      );
+  }
   return (
-    <span className="mascot" aria-hidden="true" style={{ minWidth: `${mascot.width}ch`, ...(color ? { color } : {}) }}>
-      {frame}
-    </span>
+    <div className="conductor-status">
+      {figure}
+      <div>
+        <strong>Conductor</strong>
+        <span>{words}</span>
+      </div>
+    </div>
   );
 }
