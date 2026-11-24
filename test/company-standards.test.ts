@@ -303,3 +303,15 @@ test("in local mode nothing in the rules file makes a company rule", async () =>
   assert.equal(rules.some((rule) => rule.source === "company" || rule.id.startsWith("company-")), false);
   for (const rule of rules) assert.ok(((await gateway.handleTool({ role: "conductor" }, "rule_remove", { rule_id: rule.id })) as { pending_card?: string }).pending_card);
 });
+
+test("an entry in the rules file that is not an object is skipped, not fatal", async () => {
+  const dir = folder();
+  const rulesFile = join(dir, "odd-rules.json");
+  const content = JSON.stringify({
+    rules: [null, { id: "r1", text: "One", scope: "all", kind: "instruction", createdAt: "2026-11-24T10:00:00.000Z" }, "two", 3, [], { id: "r2", text: "Two", scope: "all", kind: "lesson", createdAt: "2026-11-24T10:00:00.000Z" }],
+  });
+  writeFileSync(rulesFile, content);
+  const { gateway } = await open({ rulesFile });
+  assert.deepEqual(gateway.listRules().map((rule) => rule.text), ["One", "Two"]);
+  assert.equal(readFileSync(rulesFile, "utf8"), content, "loading leaves the file as written");
+});

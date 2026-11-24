@@ -300,8 +300,9 @@ export function plainHttpWarning(settings: Pick<ServerSettings, "publicUrl">): s
 
 /**
  * Removes the environment variables the settings read secrets from, so agents, checks and MCP servers
- * started later by this process cannot read them. Only the process that serves calls this, once its
+ * started later by this process are not handed them. Only the process that serves calls this, once its
  * settings are loaded: a process that starts the server in the background must keep them for its child.
+ * Limit: this stops inheritance only; it does not hide the secrets from same-account processes (for example /proc/<pid>/environ).
  */
 export function forgetSecretEnv(settings: Pick<ServerSettings, "secretEnv">, env: NodeJS.ProcessEnv = process.env): void {
   for (const name of settings.secretEnv) delete env[name];

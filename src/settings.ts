@@ -170,7 +170,7 @@ export function createGateway(flags: Flags, options: { hosted?: boolean } = {}):
   const file = options.hosted ? serverConfigPath(flags) : undefined;
   // Read first, so a settings error is raised before anything is opened or started.
   const server = file ? loadServerSettings(file) : undefined;
-  // This is the serving process: no agent, check or MCP server it starts may read the secrets' variables.
+  // This is the serving process: no agent, check or MCP server it starts is handed the secrets' variables. That stops inheritance only; same-account processes can still read them.
   if (server) forgetSecretEnv(server);
   const { config } = settings;
   const storage: StorageProvider = flags.memory ? new MemoryStorage() : new SqliteStorage(databasePath(settings.projectRoot));

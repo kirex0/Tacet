@@ -132,6 +132,16 @@ test("a request target must start with exactly one slash on the public listener"
       assert.deepEqual(JSON.parse(r.body), { ok: false, error: "the request target must be a path starting with a single /" }, target);
     }
   }
+  // The URL parser reads a backslash as a slash, so a target with one anywhere is refused too.
+  for (const target of ["/\\x/v1/state", "/\\\\x/v1/state", "/v1\\shutdown", "/v1\\state"]) {
+    for (const method of ["GET", "POST"]) {
+      const r = await raw(port, method, target, { ...h, ...auth }, method === "POST" ? "{}" : undefined);
+      assert.equal(r.status, 400, `${method} ${target}`);
+      assert.deepEqual(JSON.parse(r.body), { ok: false, error: "the request target must be a path starting with a single /" }, target);
+    }
+  }
+  // Node's own HTTP parser already refuses a target that starts with a backslash, before Tacet sees it.
+  assert.equal((await raw(port, "GET", "\\v1/state", { ...h, ...auth })).status, 400);
   assert.equal((await raw(port, "GET", "/v1/state", { ...h, ...auth })).status, 200);
   // The loopback listener is unchanged: there the same target still reads "x" as a host and serves /v1/state.
   const local = new URL(gateway.url);

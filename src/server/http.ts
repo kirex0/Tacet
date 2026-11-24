@@ -114,6 +114,9 @@ export async function startToolServer(handle: ToolHandler, options: ServerOption
   };
 }
 
+/** The base a public request target is parsed against; a target that changes this origin is refused. */
+const PLACEHOLDER = "http://127.0.0.1";
+
 /**
  * The public listener of hosted mode. It serves `routes` and nothing else: the internal tool endpoints
  * stay on the loopback listener. A taken port is an error; there is no fallback to another one.
@@ -121,13 +124,15 @@ export async function startToolServer(handle: ToolHandler, options: ServerOption
 export async function startPublicServer(routes: RouteHandler, options: { bind: string; port: number }): Promise<{ url: string; port: number; close(): Promise<void> }> {
   const server = createServer(async (req, res) => {
     try {
-      // Only a path with one leading "/": a target starting "//" would be read as a host name, and an
-      // absolute-form target names its own host, so a front proxy's path rules could disagree with what is served.
-      if (!/^\/(?!\/)/.test(req.url ?? "")) {
+      // Only a path with one leading "/" and no backslash: a target starting "//" would be read as a host name, the
+      // URL parser reads "\\" as "/", and an absolute-form target names its own host, so a front proxy's path rules
+      // could disagree with what is served. The origin check catches any other spelling the parser reads as a host.
+      const target = req.url ?? "";
+      const url = /^\/(?!\/)/.test(target) && !target.includes("\\") ? new URL(target, PLACEHOLDER) : undefined;
+      if (!url || url.origin !== PLACEHOLDER) {
         sendJson(res, 400, { ok: false, error: "the request target must be a path starting with a single /" });
         return;
       }
-      const url = new URL(req.url!, "http://127.0.0.1");
       if (await routes(req, res, url)) return;
       sendJson(res, 404, { ok: false, error: "not found" });
     } catch (error) {

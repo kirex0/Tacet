@@ -31,12 +31,15 @@ export function ruleMatches(rule: Rule, target: RuleTarget): boolean {
 
 /**
  * Rules as read from the file. Only the store marks a rule as the company's, so a `source` in the
- * file is dropped, and an id in the fixed rules' `company-` form is renamed so it cannot shadow one.
+ * file is dropped, an id in the fixed rules' `company-` form is renamed so it cannot shadow one, and an
+ * entry that is not an object is skipped.
  * The file itself is not rewritten here; a later save writes the cleaned rules.
  */
 function fromFile(rules: Rule[]): Rule[] {
-  const taken = new Set(rules.map((rule) => rule?.id));
-  return rules.map((rule) => {
+  // An entry that is not an object is skipped rather than stopping the gateway from starting.
+  const entries = rules.filter((rule): rule is Rule => typeof rule === "object" && rule !== null && !Array.isArray(rule));
+  const taken = new Set(entries.map((rule) => rule.id));
+  return entries.map((rule) => {
     const { source: _ignored, ...own } = rule;
     if (typeof own.id !== "string" || !own.id.startsWith("company-")) return own;
     let id = `project-${own.id}`;
