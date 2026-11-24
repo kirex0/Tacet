@@ -278,6 +278,18 @@ tacet serve --server-config ./emulator.json
 
 The `issuer` must be the address in the emulator's discovery document, character for character. If the emulator has no discovery document you can use, set `jwksUri` on the entry to the address of its keys.
 
+### Running the optional check
+
+`test/cloud/cognito-emulator.test.ts` signs in two users against the emulator's Cognito and checks that `HostedAuth` accepts one and refuses the other. It uses the AWS CLI, so the CLI must be installed. Start the emulator, then in a shell set up as in step 4 of `reports/AWS mock setup guide.md` (`AWS_ENDPOINT_URL`, `AWS_SHARED_CREDENTIALS_FILE` and `AWS_CONFIG_FILE` from the emulator's folder, `AWS_CA_BUNDLE` and `NODE_EXTRA_CA_CERTS` both set to its `ca.pem`, and `AWS_REGION` and `AWS_DEFAULT_REGION` set to `us-east-1`), run:
+
+```sh
+TACET_AWS_EMULATOR=1 npm run test:cloud
+```
+
+Without `TACET_AWS_EMULATOR=1` the test is skipped. Before it creates anything it checks that the AWS account is the emulator's `000000000000` and that `AWS_ENDPOINT_URL` is this machine, and it deletes its user pool afterwards.
+
+If it fails, do not change the sign-in code to suit the emulator. Write down what differed (the issuer, the key address, a claim) in this section, and change only a setting if the difference is a setting. The result of a run is not yet recorded here, so the statement above that this has not been run still stands.
+
 ## Owners
 
 By default a gateway belongs to everyone the sign-in rules allow. List user ids in `owners` and only those people get in, even with a valid token or a pass. Use this for a gateway that is one person's. The id is the one the sign-in service puts in `userClaim` (default `sub`), or the `userId` your server gives when it buys a pass.
