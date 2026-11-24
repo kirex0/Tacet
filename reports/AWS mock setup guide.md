@@ -19,17 +19,25 @@ Two things to know before you start:
 
 ## Part 1: Set up the mock
 
-### 1. Check the machine
+### 1. Set the machine up as Linux
 
-- **Linux (x86_64 or Arm, glibc 2.17 or later):** install the native package. Check with `ldd --version`.
-- **Windows or macOS:** the emulator runs natively on Linux only, so use the Docker path in step 4.
+Use Linux, and I suggest Ubuntu 24.04 LTS. The reasons:
+
+- **The emulator runs natively on Linux only.** On Windows it has to run inside Docker, which adds a layer and puts its files at different paths.
+- **A hosted Tacet runs on Linux.** Tacet has only been run on Windows so far, so a Linux machine also shows you what breaks there.
+- **The optional container mock in part 3 needs Linux containers.**
+- **It is what I checked.** The package I verified is the Debian one, on Ubuntu 24.04.
+
+What the machine needs:
+
+- **Processor:** x86_64 or Arm, with glibc 2.17 or later (any current Ubuntu has it).
 - **Room:** the Debian package is a 219 MB download and unpacks to about 1.2 GB (measured here). AWS says it uses about 160 MiB of memory when idle and grows as you create things.
 - **Privacy:** AWS says to run it on a machine nobody else can sign in to. Other users and programs on the same machine can reach its ports.
-- **Tools:** the AWS CLI version 2, Node 22.13 or later, and git.
+- **Tools:** the AWS CLI version 2, Node 22.13 or later, git, and Docker if you want part 3.
 
-### 2. Install it (Linux)
+### 2. Install it
 
-Download the package and its signature, then check the signature before installing. Swap `amd64` for `arm64` on Arm. On RPM systems the file is `aws-emulator-x86_64.rpm` (or `aarch64`) and you install with `sudo dnf install -y ./<file>`.
+Download the package and its signature, then check the signature before installing. Swap `amd64` for `arm64` on an Arm machine.
 
 ```bash
 BASE=https://downloads.aws.com/aws-emulator/packages/aws-emulator/LTS/latest
@@ -64,35 +72,9 @@ It stays in that terminal and serves HTTPS on `127.0.0.1:9297`, reachable only f
 - **Nothing is kept.** Everything you create lives in memory and is gone when it stops (Ctrl+C). That is why part 2 puts the layout in a script you can re-run.
 - **Memory cap (optional):** `systemd-run --user --scope -p MemoryMax=2G -p MemorySwapMax=0 aws-emulator --telemetry off`.
 
-### 4. Windows or macOS: run it in Docker instead
+### 4. Point a shell at it
 
-AWS publishes no ready-made image; you build one from this Dockerfile in an empty folder. On Apple silicon or other Arm machines, use `aws-emulator-aarch64.rpm` in the `ADD` line.
-
-```dockerfile
-FROM public.ecr.aws/amazonlinux/amazonlinux:2023-minimal
-ADD https://downloads.aws.com/aws-emulator/packages/aws-emulator/LTS/latest/aws-emulator-x86_64.rpm /tmp/aws-emulator.rpm
-RUN rpm -i /tmp/aws-emulator.rpm && rm /tmp/aws-emulator.rpm \
-    && mkdir -p /home/emulator && chown 1000 /home/emulator
-USER 1000
-ENV HOME=/home/emulator EMULATOR_BIND_ADDRESS=0.0.0.0
-ENTRYPOINT ["aws-emulator"]
-```
-
-```powershell
-docker build -t aws-emulator .
-New-Item -ItemType Directory -Force "$env:USERPROFILE\.aws\emulator"
-$port = 9297
-docker run --rm --memory=2g --memory-swap=2g -p "127.0.0.1:${port}:${port}" `
-  -e EMULATOR_TELEMETRY=off `
-  -v "$env:USERPROFILE\.aws\emulator:/home/emulator/.aws/emulator" `
-  aws-emulator -p $port
-```
-
-Keep the `127.0.0.1:` in front of the port. Without it Docker opens the emulator to your whole network.
-
-### 5. Point a shell at it
-
-In a second terminal on the same machine (Linux or macOS):
+In a second terminal on the same machine:
 
 ```bash
 export AWS_ENDPOINT_URL=https://127.0.0.1:9297
@@ -107,7 +89,7 @@ export AWS_DEFAULT_REGION=us-east-1
 unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN AWS_PROFILE
 ```
 
-On Windows PowerShell the same variables are set as `$env:NAME = "value"`, with paths under `$env:USERPROFILE\.aws\emulator\9297\`.
+Save these lines as a file such as `~/emulator-env.sh` and run `source ~/emulator-env.sh` in each new terminal.
 
 - **`NODE_EXTRA_CA_CERTS` is the one Tacet needs.** Node ignores `AWS_CA_BUNDLE`, and it must be set before the Node process starts.
 - **Use `127.0.0.1`, not `localhost`.** With `localhost` the JavaScript SDK puts the bucket name in the host name and S3 requests miss the emulator.
@@ -122,12 +104,12 @@ aws sts get-caller-identity
 
 The first prints `ok`. The second must show account `000000000000`. If it shows your own account number, stop: you are talking to real AWS.
 
-### 6. Reaching it from your main machine (optional)
+### 5. Reaching it from your main machine (optional)
 
 The emulator only listens on the machine it runs on, and AWS says not to open it to the network. Two ways to work with it from elsewhere, neither tested:
 
 - **Simplest:** sign in to the spare machine over SSH and work there.
-- **Tunnel:** on your main machine run `ssh -N -L 9297:127.0.0.1:9297 <user>@<spare-machine>`, copy `emulator_credentials` and `ca.pem` from the spare machine's `~/.aws/emulator/9297/` with `scp`, and set the variables from step 5 to the copies. Leave `AWS_CONFIG_FILE` unset, because the emulator's `config` file holds paths from the other machine. The files change on every emulator start, so copy them again each time.
+- **Tunnel:** on your main machine run `ssh -N -L 9297:127.0.0.1:9297 <user>@<spare-machine>`, copy `emulator_credentials` and `ca.pem` from the spare machine's `~/.aws/emulator/9297/` with `scp`, and set the variables from step 4 to the copies. Leave `AWS_CONFIG_FILE` unset, because the emulator's `config` file holds paths from the other machine. The files change on every emulator start, so copy them again each time.
 
 ## Part 2: What a hosted Tacet would look like
 
@@ -139,10 +121,12 @@ This is a proposal. The resource names are mine and nothing here exists in Tacet
 |---|---|---|
 | Steering files, `AGENTS.md`, `CLAUDE.md`, the `.claude/` and `.kiro/` folders | In your repository | **Stay in the repository.** Each worker clones the repo into its own container, so the agent loads them exactly as it does now. |
 | Your personal steering and agent settings (`~/.kiro/steering/`, `~/.claude/`, `~/.codex/`) | Your home folder | **These do not exist in a worker container.** Team-wide ones get built into the worker image; personal ones go to the file bucket per user and are copied into the worker's home folder when it starts. Kiro's own docs say its cloud sandbox cannot read the personal steering folder and offer an upload for the same reason. |
-| Project settings, agent profiles, project MCP servers | `.tacet/config.json` in the repo | Stay in the repository. |
+| Project settings and agent profiles | `.tacet/config.json` in the repo | Stay in the repository. |
+| MCP servers the project declares | The `mcp` part of `.tacet/config.json` | Stay in the repository. |
 | MCP servers you use in every project | `~/.tacet/mcp.json` | Database, one record per user. |
 | Your approvals of project MCP servers | `~/.tacet/approved-mcp.json` | Database, one record per user. Today's rule that approval is kept outside the project still holds. |
 | Secrets that MCP entries read with `${env:NAME}` | The gateway's environment | Secrets Manager, one secret per name. |
+| Where MCP servers run | Started by the gateway, on your machine | Started by the gateway, in the gateway's container. Workers reach them through the gateway, as they do now. |
 | Standing rules and lessons | `.tacet/rules.json` in the repo | Database. Tacet writes these while it runs, and a hosted gateway has no checkout to write into. Export to the repo could stay as an option. |
 | Schedules | `.tacet/schedules.json` plus a 30-second timer | EventBridge Scheduler, firing into a queue the gateway reads. |
 | Event log and worker, card, question and pull-request records | SQLite at `.tacet/local/tacet.db` | Database (DynamoDB). |
@@ -155,11 +139,15 @@ This is a proposal. The resource names are mine and nothing here exists in Tacet
 | Logs | `.tacet/local/gateway.log` | CloudWatch Logs. |
 | Workers | Processes on your machine | ECS tasks. |
 
-I have read "maps" in your question as MCP server settings. If you meant something else, tell me and I will add it.
+Three things change for MCP servers once the gateway is no longer on your own machine:
+
+- **Servers that drive something on your computer stop working.** A desktop app or a local browser is not reachable from a hosted gateway. Servers reached by URL, and ones that only need a command and a secret, carry over.
+- **Servers that need to see a worker's files will not see them.** The server runs beside the gateway and the files are in the worker's container. This limit exists today for worktrees; hosting makes it stricter.
+- **Commands a server needs must be in the gateway's image.** An entry such as `npx -y @modelcontextprotocol/server-postgres` needs Node and network access wherever the gateway runs.
 
 ### Build that layout in the mock
 
-Save this as a script on the spare machine and run it in the shell from step 5. Re-run it after every emulator restart. `demo` stands for one project.
+Save this as a script on the spare machine and run it in the shell from step 4. Re-run it after every emulator restart. `demo` stands for one project.
 
 ```bash
 #!/usr/bin/env bash
@@ -217,7 +205,7 @@ If a command answers with HTTP 501, the emulator has not implemented that operat
 
 ### Check that Node can reach it
 
-Tacet is a Node program, and AWS's own release checks skip the JavaScript SDK, so confirm this early. In a scratch folder outside the Tacet checkout, in the shell from step 5:
+Tacet is a Node program, and AWS's own release checks skip the JavaScript SDK, so confirm this early. In a scratch folder outside the Tacet checkout, in the shell from step 4:
 
 ```bash
 mkdir ~/tacet-mock-check && cd ~/tacet-mock-check
@@ -289,7 +277,7 @@ The third item in the left column is worth doing on a Linux machine for its own 
 
 ## Sources
 
-- AWS Emulator User Guide, read 2026-11-24: [Setting up](https://docs.aws.amazon.com/emulator/latest/userguide/setting-up.html), [Linux](https://docs.aws.amazon.com/emulator/latest/userguide/getting-started-linux.html), [Docker](https://docs.aws.amazon.com/emulator/latest/userguide/getting-started-docker.html), [Pointing your SDK](https://docs.aws.amazon.com/emulator/latest/userguide/point-sdk-to-emulator.html), [Command reference](https://docs.aws.amazon.com/emulator/latest/userguide/cli-reference.html), [Versions](https://docs.aws.amazon.com/emulator/latest/userguide/versioning.html), [Security](https://docs.aws.amazon.com/emulator/latest/userguide/security.html), [Telemetry](https://docs.aws.amazon.com/emulator/latest/userguide/telemetry.html)
+- AWS Emulator User Guide, read 2026-11-24: [Setting up](https://docs.aws.amazon.com/emulator/latest/userguide/setting-up.html), [Linux](https://docs.aws.amazon.com/emulator/latest/userguide/getting-started-linux.html), [Docker, if you ever need it on Windows or macOS](https://docs.aws.amazon.com/emulator/latest/userguide/getting-started-docker.html), [Pointing your SDK](https://docs.aws.amazon.com/emulator/latest/userguide/point-sdk-to-emulator.html), [Command reference](https://docs.aws.amazon.com/emulator/latest/userguide/cli-reference.html), [Versions](https://docs.aws.amazon.com/emulator/latest/userguide/versioning.html), [Security](https://docs.aws.amazon.com/emulator/latest/userguide/security.html), [Telemetry](https://docs.aws.amazon.com/emulator/latest/userguide/telemetry.html)
 - [Floci README](https://github.com/floci-io/floci), read 2026-11-24
 - [Kiro steering docs](https://kiro.dev/docs/steering/), read 2026-11-24
 - Tacet's current storage locations: `research_notes/Tacet cloud testing with AWS emulation/tacet_codebase_cloud_seams.md`, section 3
