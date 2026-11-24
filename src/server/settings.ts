@@ -37,6 +37,8 @@ export interface ServerSettings {
   issuers: IssuerSettings[]; serverKeyHashes: string[];
   login?: { issuer: IssuerSettings; clientId: string; clientSecret?: string; scopes: string[] };
   sessionSecret: Uint8Array;
+  /** The environment variables secrets were read from. The serving process removes them; see forgetSecretEnv. */
+  secretEnv: string[];
   standardMcp: Record<string, unknown>; standardRules: StandardRule[]; mcpSources: McpSources;
 }
 
@@ -191,6 +193,7 @@ export function loadServerSettings(file: string, env: NodeJS.ProcessEnv = proces
 
   // ---- sign-in
   const issuers: IssuerSettings[] = [];
+  const secretEnv: string[] = [];
   const serverKeyHashes: string[] = [];
   let login: ServerSettings["login"];
   const auth = raw.auth;
@@ -211,12 +214,12 @@ export function loadServerSettings(file: string, env: NodeJS.ProcessEnv = proces
         }
       }
     }
-    if (auth.login !== undefined) login = readLogin(auth.login, issuers, file, env, problems);
+    if (auth.login !== undefined) login = readLogin(auth.login, issuers, file, env, problems, secretEnv);
   }
   if (issuers.length === 0 && serverKeyHashes.length === 0) problems.push("auth has no issuers and no serverKeys: nobody could sign in");
 
   // ---- session secret
-  const sessionSecret = readSecret("sessionSecret", raw.sessionSecretEnv, raw.sessionSecretFile, true, file, env, problems);
+  const sessionSecret = readSecret("sessionSecret", raw.sessionSecretEnv, raw.sessionSecretFile, true, file, env, problems, secretEnv);
   if (sessionSecret !== undefined && sessionSecret.length < MIN_SECRET) problems.push(`the session secret must be at least ${MIN_SECRET} characters`);
 
   // ---- standard setup and policy
@@ -273,14 +276,24 @@ export function loadServerSettings(file: string, env: NodeJS.ProcessEnv = proces
     serverKeyHashes,
     ...(login ? { login } : {}),
     sessionSecret: new Uint8Array(Buffer.from(sessionSecret, "utf8")),
+    secretEnv,
     standardMcp,
     standardRules,
     mcpSources,
   };
 }
 
+/**
+ * Removes the environment variables the settings read secrets from, so agents, checks and MCP servers
+ * started later by this process cannot read them. Only the process that serves calls this, once its
+ * settings are loaded: a process that starts the server in the background must keep them for its child.
+ */
+export function forgetSecretEnv(settings: Pick<ServerSettings, "secretEnv">, env: NodeJS.ProcessEnv = process.env): void {
+  for (const name of settings.secretEnv) delete env[name];
+}
+
 /** Reads a secret named by an environment variable or a file. Never puts the value in a problem. */
-function readSecret(label: string, envName: unknown, fileName: unknown, required: boolean, settingsFile: string, env: NodeJS.ProcessEnv, problems: string[]): string | undefined {
+function readSecret(label: string, envName: unknown, fileName: unknown, required: boolean, settingsFile: string, env: NodeJS.ProcessEnv, problems: string[], secretEnv: string[]): string | undefined {
   const envKey = `${label}Env`;
   const fileKey = `${label}File`;
   if (envName !== undefined && fileName !== undefined) {
@@ -301,6 +314,7 @@ function readSecret(label: string, envName: unknown, fileName: unknown, required
       problems.push(`${envKey} names ${envName}, which is not set`);
       return undefined;
     }
+    secretEnv.push(envName);
     return value;
   }
   if (!isText(fileName)) {
@@ -363,7 +377,7 @@ function readIssuer(entry: unknown, where: string, problems: string[]): IssuerSe
   return problems.length === before ? (entry as unknown as IssuerSettings) : undefined;
 }
 
-function readLogin(value: unknown, issuers: IssuerSettings[], settingsFile: string, env: NodeJS.ProcessEnv, problems: string[]): ServerSettings["login"] {
+function readLogin(value: unknown, issuers: IssuerSettings[], settingsFile: string, env: NodeJS.ProcessEnv, problems: string[], secretEnv: string[]): ServerSettings["login"] {
   const before = problems.length;
   if (!isObject(value)) {
     problems.push("auth.login must be an object");
@@ -388,7 +402,7 @@ function readLogin(value: unknown, issuers: IssuerSettings[], settingsFile: stri
   }
   let clientSecret: string | undefined;
   if (value.clientSecretEnv !== undefined && value.clientSecretFile !== undefined) problems.push("auth.login: give only one of clientSecretEnv and clientSecretFile");
-  else clientSecret = readSecret("clientSecret", value.clientSecretEnv, value.clientSecretFile, false, settingsFile, env, problems);
+  else clientSecret = readSecret("clientSecret", value.clientSecretEnv, value.clientSecretFile, false, settingsFile, env, problems, secretEnv);
   if (problems.length > before || !issuer) return undefined;
   return { issuer, clientId: value.clientId as string, ...(clientSecret !== undefined ? { clientSecret } : {}), scopes };
 }

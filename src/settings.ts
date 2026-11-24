@@ -11,7 +11,7 @@ import type { TrustMode } from "./policy/trust.js";
 import { LocalTokenAuth } from "./providers/auth.js";
 import { HostedAuth } from "./providers/hosted-auth.js";
 import { EnvSecrets } from "./providers/secrets.js";
-import { loadServerSettings, type ServerSettings } from "./server/settings.js";
+import { forgetSecretEnv, loadServerSettings, type ServerSettings } from "./server/settings.js";
 import { LocalProcessRunner } from "./providers/runner.js";
 import { appearancePath, ThemeStore } from "./theme/store.js";
 import { SqliteStorage } from "./providers/sqlite.js";
@@ -166,6 +166,8 @@ export function createGateway(flags: Flags, options: { hosted?: boolean } = {}):
   const file = options.hosted ? serverConfigPath(flags) : undefined;
   // Read first, so a settings error is raised before anything is opened or started.
   const server = file ? loadServerSettings(file) : undefined;
+  // This is the serving process: no agent, check or MCP server it starts may read the secrets' variables.
+  if (server) forgetSecretEnv(server);
   const { config } = settings;
   const storage: StorageProvider = flags.memory ? new MemoryStorage() : new SqliteStorage(databasePath(settings.projectRoot));
   const auth = new LocalTokenAuth();

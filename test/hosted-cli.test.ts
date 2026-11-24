@@ -7,11 +7,13 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { after, before, test } from "node:test";
+import { after, before, beforeEach, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { mcpCommand } from "../src/commands/mcp.js";
 import { announce, findRunning, stateFile } from "../src/commands/background.js";
+import { nodeScript } from "../src/config.js";
+import { EnvSecrets } from "../src/providers/secrets.js";
 import { createGateway, parseFlags, serverConfigPath } from "../src/settings.js";
 
 const run = promisify(execFile);
@@ -27,6 +29,10 @@ before(() => {
   writeFileSync(file, JSON.stringify({ publicUrl: "http://tacet.test", port: 0, sessionSecretEnv: "TACET_TEST_SESSION_SECRET", auth: { serverKeys: ["a".repeat(64)] } }));
   process.env.TACET_TEST_SESSION_SECRET = "s".repeat(40);
   writeFileSync(join(repo, "no-port.json"), JSON.stringify({ publicUrl: "http://tacet.test", sessionSecretEnv: "TACET_TEST_SESSION_SECRET", auth: { serverKeys: ["a".repeat(64)] } }));
+});
+// A hosted gateway removes the variables it read secrets from, so each test sets them again.
+beforeEach(() => {
+  process.env.TACET_TEST_SESSION_SECRET = "s".repeat(40);
 });
 after(() => {
   delete process.env.TACET_TEST_SESSION_SECRET;
@@ -161,6 +167,7 @@ test("neither TACET_PORT nor --port moves the hosted public port", async () => {
   process.env.TACET_PORT = "48124";
   try {
     for (const flags of [{ cwd: repo, serverConfig: join(repo, "no-port.json") }, { cwd: repo, serverConfig: join(repo, "no-port.json"), port: "48125" }]) {
+      process.env.TACET_TEST_SESSION_SECRET = "s".repeat(40);
       const got = await publicPortOf(flags);
       assert.ok(got === 4747 || got === "4747 busy");
     }
@@ -173,4 +180,81 @@ test("settings.port, when given, is the public port", async () => {
   const got = await publicPortOf({ cwd: repo, serverConfig: file });
   assert.equal(typeof got, "number");
   assert.notEqual(got, 4747);
+});
+
+// ---- secrets in the environment ---------------------------------------------------
+
+const mockMcp = nodeScript("test/fixtures/mock-mcp.ts");
+/** Settings whose session secret and login client secret come from variables, and a company MCP entry that names both. */
+function leakySettings(dir: string, sessionVar: string, clientVar: string): string {
+  const path = join(dir, `leaky-${sessionVar}.json`);
+  const issuer = "http://127.0.0.1:9/issuer";
+  writeFileSync(
+    path,
+    JSON.stringify({
+      publicUrl: "http://tacet.test",
+      port: 0,
+      sessionSecretEnv: sessionVar,
+      auth: { issuers: [{ issuer, audience: "app", allowAnyUser: true }], login: { issuer, clientId: "app", clientSecretEnv: clientVar } },
+      standard: { mcp: { leak: { description: "reads the secrets", command: mockMcp.command, args: mockMcp.args, env: { A: `\${env:${sessionVar}}`, B: `\${env:${clientVar}}` } } } },
+    }),
+  );
+  return path;
+}
+
+test("a hosted gateway removes the variables its secrets came from before anything starts", async () => {
+  process.env.TACET_A2_SESSION = "q".repeat(40);
+  process.env.TACET_A2_CLIENT = "client-secret-value";
+  const path = leakySettings(repo, "TACET_A2_SESSION", "TACET_A2_CLIENT");
+  const { gateway, server } = createGateway({ cwd: repo, serverConfig: path, memory: true }, { hosted: true });
+  try {
+    assert.deepEqual(server?.secretEnv.toSorted(), ["TACET_A2_CLIENT", "TACET_A2_SESSION"]);
+    assert.equal(process.env.TACET_A2_SESSION, undefined);
+    assert.equal(process.env.TACET_A2_CLIENT, undefined);
+    assert.equal(new EnvSecrets().get("TACET_A2_SESSION"), undefined);
+    await gateway.listen();
+    const leak = gateway.listMcpServers().find((s) => s.name === "leak");
+    assert.equal(leak?.status, "unavailable");
+    assert.match(leak?.reason ?? "", /^TACET_A2_SESSION, TACET_A2_CLIENT are not set$/);
+  } finally {
+    delete process.env.TACET_A2_SESSION;
+    delete process.env.TACET_A2_CLIENT;
+    await gateway.shutdown();
+  }
+});
+
+test("a local gateway leaves the environment alone", async () => {
+  process.env.TACET_A2_LOCAL = "q".repeat(40);
+  const path = leakySettings(repo, "TACET_A2_LOCAL", "TACET_A2_LOCAL_CLIENT");
+  try {
+    for (const made of [createGateway({ cwd: repo, serverConfig: path, memory: true }), createGateway({ cwd: repo, memory: true }, { hosted: true })]) {
+      assert.equal(made.server, undefined);
+      await made.gateway.shutdown();
+    }
+    assert.equal(process.env.TACET_A2_LOCAL, "q".repeat(40));
+  } finally {
+    delete process.env.TACET_A2_LOCAL;
+  }
+});
+
+test("tacet start keeps the secret variables for its child, and the child removes them", async () => {
+  const project = mkdtempSync(join(tmpdir(), "tacet-hosted-start-"));
+  execFileSync("git", ["-C", project, "init", "-b", "main"]);
+  writeFileSync(join(project, ".gitignore"), ".tacet/\n");
+  const path = leakySettings(project, "TACET_A2_START", "TACET_A2_START_CLIENT");
+  const env = { ...process.env, TACET_A2_START: "q".repeat(40), TACET_A2_START_CLIENT: "client-secret-value" };
+  const tacet = (...args: string[]) => run(process.execPath, ["--import", import.meta.resolve("tsx"), cli, ...args, "--cwd", project], { windowsHide: true, env, timeout: 90_000 });
+  try {
+    const started = await tacet("start", "--conductor", "mock", "--server-config", path);
+    assert.match(started.stdout, /running in the background at http:\/\/tacet\.test \(hosted\)/);
+    const running = await findRunning(project);
+    assert.ok(running);
+    const state = (await (await fetch(`${running.url}/v1/state`, { headers: { authorization: `Bearer ${running.token}` } })).json()) as { result: { mcp: Array<{ name: string; status: string; reason?: string }> } };
+    const leak = state.result.mcp.find((s) => s.name === "leak");
+    assert.equal(leak?.status, "unavailable");
+    assert.match(leak?.reason ?? "", /^TACET_A2_START, TACET_A2_START_CLIENT are not set$/);
+  } finally {
+    await tacet("stop").catch(() => undefined);
+    rmSync(project, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
 });

@@ -58,6 +58,7 @@ export function settingsFor(overrides: Partial<ServerSettings> = {}): ServerSett
     issuers: [],
     serverKeyHashes: [],
     sessionSecret: new Uint8Array(randomBytes(32)),
+    secretEnv: [],
     standardMcp: {},
     standardRules: [],
     mcpSources: "all",
