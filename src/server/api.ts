@@ -1,7 +1,7 @@
 import { createReadStream, existsSync, statSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { extname, join, normalize, sep } from "node:path";
-import type { ModelChoice } from "../core/types.js";
+import type { Actor, ModelChoice } from "../core/types.js";
 import { contentTypeOf } from "../files/kinds.js";
 import type { Gateway } from "../gateway.js";
 import type { Principal } from "../providers/auth.js";
@@ -197,7 +197,7 @@ function createPublicApi(gateway: Gateway, staticDir: string, settings: ServerSe
     // Sign-in routes: /auth/<code>, POST /v1/passes, POST /v1/session/end, and with login settings GET /auth/login
     // and GET /auth/callback. They read the path by its segments, as `routeOf` does.
     if (hosted && (await handleSession(gateway, hosted, settings, req, res, path))) return true;
-    if (login && hosted && (await handleLogin(hosted, settings, req, res, path, inner))) return true;
+    if (login && hosted && (await handleLogin(gateway, hosted, settings, req, res, path, inner))) return true;
     if (!login && isLoginRoute(method, path)) {
       fail(res, 404, "not found");
       return true;
@@ -256,6 +256,7 @@ const MACHINE_ONLY = new Set(["POST /login-link", "POST /shutdown"]);
 
 /** `principal` is who is asking, as the listener's sign-in found it. */
 async function route(gateway: Gateway, req: IncomingMessage, res: ServerResponse, url: URL, principal: Principal): Promise<void> {
+  const actor: Actor = { userId: principal.userId, ...(principal.name ? { name: principal.name } : {}) };
   const method = req.method ?? "GET";
   const { parts, key } = routeOf(method, url.pathname);
   const id = parts[1] ?? "";
@@ -315,23 +316,27 @@ async function route(gateway: Gateway, req: IncomingMessage, res: ServerResponse
 
     case "POST /chat/:id": {
       if (id === "messages") {
-        gateway.chat(text((await readJson(req)).text, "text"));
+        gateway.chat(text((await readJson(req)).text, "text"), actor);
         return ok();
       }
       if (id === "interrupt") {
-        await gateway.interruptConductor();
+        await gateway.interruptConductor(actor);
         return ok();
       }
-      if (id === "clear") return ok(await gateway.clearConversation());
+      if (id === "clear") return ok(await gateway.clearConversation(actor));
       break;
     }
 
     case "POST /cards/:id/answer": {
       const body = await readJson(req);
-      await gateway.answerCard(id, {
-        optionId: typeof body.optionId === "string" ? body.optionId : undefined,
-        text: typeof body.text === "string" ? body.text : undefined,
-      });
+      await gateway.answerCard(
+        id,
+        {
+          optionId: typeof body.optionId === "string" ? body.optionId : undefined,
+          text: typeof body.text === "string" ? body.text : undefined,
+        },
+        actor,
+      );
       return ok();
     }
 
@@ -349,12 +354,12 @@ async function route(gateway: Gateway, req: IncomingMessage, res: ServerResponse
       return ok(diff);
     }
     case "POST /workers/:id/messages":
-      await gateway.sendToWorker(id, text((await readJson(req)).text, "text"), "human");
+      await gateway.sendToWorker(id, text((await readJson(req)).text, "text"), "human", actor);
       return ok();
     case "POST /workers/:id/stop": {
       // A worker stopped part-way first writes a summary, which can take a minute, so this does not wait for it.
       const now = (await readJson(req)).now === true;
-      const finished = gateway.stopWorker(id, { now });
+      const finished = gateway.stopWorker(id, { now, actor });
       finished.catch(() => {});
       return ok({ stopping: gateway.readWorker(id).worker.stopping === true });
     }
@@ -386,7 +391,7 @@ async function route(gateway: Gateway, req: IncomingMessage, res: ServerResponse
         throw new HttpError(400, `"${name}" must be a string or null`);
       };
       if ("workerModel" in body) throw new HttpError(400, "there is no default model for workers: name a model for a piece of work in chat, or add a routing rule");
-      return ok(await gateway.setModels({ conductorModel: field("conductorModel") }));
+      return ok(await gateway.setModels({ conductorModel: field("conductorModel") }, actor));
     }
 
     // No route creates a schedule: the conductor proposes one in chat and the human confirms it on a card.
@@ -395,30 +400,33 @@ async function route(gateway: Gateway, req: IncomingMessage, res: ServerResponse
     case "GET /schedules/:id/runs":
       return ok(gateway.listScheduleRuns(scheduleName(gateway, id)));
     case "POST /schedules/:id/run":
-      return ok(await gateway.runScheduleNow(scheduleName(gateway, id)));
+      return ok(await gateway.runScheduleNow(scheduleName(gateway, id), actor));
     case "POST /schedules/:id/pause":
-      return ok(await gateway.setSchedulePaused(scheduleName(gateway, id), true));
+      return ok(await gateway.setSchedulePaused(scheduleName(gateway, id), true, actor));
     case "POST /schedules/:id/resume":
-      return ok(await gateway.setSchedulePaused(scheduleName(gateway, id), false));
+      return ok(await gateway.setSchedulePaused(scheduleName(gateway, id), false, actor));
     case "DELETE /schedules/:id":
-      await gateway.removeSchedule(scheduleName(gateway, id));
+      await gateway.removeSchedule(scheduleName(gateway, id), actor);
       return ok({ removed: true });
 
     case "POST /rules": {
       const body = await readJson(req);
       const kind = body.kind === "routing" ? "routing" : "instruction";
       return ok(
-        await gateway.addRule({
-          text: text(body.text, "text"),
-          scope: text(body.scope, "scope"),
-          kind,
-          agent: typeof body.agent === "string" && body.agent ? body.agent : undefined,
-          model: typeof body.model === "string" && body.model ? body.model : undefined,
-        }),
+        await gateway.addRule(
+          {
+            text: text(body.text, "text"),
+            scope: text(body.scope, "scope"),
+            kind,
+            agent: typeof body.agent === "string" && body.agent ? body.agent : undefined,
+            model: typeof body.model === "string" && body.model ? body.model : undefined,
+          },
+          actor,
+        ),
       );
     }
     case "DELETE /rules/:id":
-      if (!(await gateway.removeRule(id))) throw new HttpError(404, `no rule with id "${id}"`);
+      if (!(await gateway.removeRule(id, actor))) throw new HttpError(404, `no rule with id "${id}"`);
       return ok();
   }
   throw new HttpError(404, "not found");

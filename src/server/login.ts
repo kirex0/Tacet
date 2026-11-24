@@ -14,6 +14,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type * as Jose from "jose";
 import type * as OpenIdClient from "openid-client";
+import type { Gateway } from "../gateway.js";
 import type { HostedAuth } from "../providers/hosted-auth.js";
 import { cookieFrom } from "./api.js";
 import { SESSION_SECONDS, sessionCookie } from "./session.js";
@@ -96,12 +97,12 @@ function redirect(res: ServerResponse, location: string, cookies: string[]): voi
  * `path` is the request's path with the base path removed; `url` is the whole request address. Call it only
  * when `settings.login` is set. Origin has already been checked.
  */
-export async function handleLogin(auth: HostedAuth, settings: ServerSettings, req: IncomingMessage, res: ServerResponse, path: string, url: URL): Promise<boolean> {
+export async function handleLogin(gateway: Gateway, auth: HostedAuth, settings: ServerSettings, req: IncomingMessage, res: ServerResponse, path: string, url: URL): Promise<boolean> {
   const name = routeName(req.method ?? "GET", path);
   const login = settings.login;
   if (!name || !login) return false;
   if (name === "login") await start(settings, login, res);
-  else await finish(auth, settings, login, req, res, url);
+  else await finish(gateway, auth, settings, login, req, res, url);
   return true;
 }
 
@@ -161,7 +162,7 @@ async function roundTrip(settings: ServerSettings, req: IncomingMessage): Promis
   }
 }
 
-async function finish(auth: HostedAuth, settings: ServerSettings, login: Login, req: IncomingMessage, res: ServerResponse, url: URL): Promise<void> {
+async function finish(gateway: Gateway, auth: HostedAuth, settings: ServerSettings, login: Login, req: IncomingMessage, res: ServerResponse, url: URL): Promise<void> {
   // The round trip's cookie is spent whatever happens next.
   const clear = loginCookie(settings, "", 0);
   const values = await roundTrip(settings, req);
@@ -195,5 +196,6 @@ async function finish(auth: HostedAuth, settings: ServerSettings, login: Login, 
   } catch {
     return page(res, 403, FAILED, [clear]);
   }
+  gateway.noteSignIn({ userId: verdict.principal.userId, ...(verdict.principal.name ? { name: verdict.principal.name } : {}) }, "login");
   redirect(res, `${settings.basePath}/`, [session, clear]);
 }

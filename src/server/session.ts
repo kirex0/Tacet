@@ -112,5 +112,6 @@ async function buyPass(gateway: Gateway, auth: HostedAuth, settings: ServerSetti
     return fail(res, 403, "a pass cannot be made for this user");
   }
   const url = `${settings.publicUrl}/auth/${gateway.issuePass(principal)}`;
+  gateway.noteSignIn({ userId, ...(name ? { name } : {}) }, "pass");
   sendJson(res, 200, { ok: true, result: { token: minted.token, expiresAt: minted.expiresAt, url } });
 }
