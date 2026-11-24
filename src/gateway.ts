@@ -50,11 +50,11 @@ import { EnvSecrets, type SecretsProvider } from "./providers/secrets.js";
 import type { StorageProvider } from "./providers/storage.js";
 import { sendNotice, type NotifyOptions } from "./notify.js";
 import { resolveModel } from "./models.js";
-import { parseScope, RuleStore } from "./rules/store.js";
+import { COMPANY_RULE_FIXED, parseScope, RuleStore } from "./rules/store.js";
 import { describeSchedule, isDue, nextDue, parseSchedule, ScheduleStore, type Schedule } from "./schedules.js";
 import { createApi } from "./server/api.js";
 import { startPublicServer, startToolServer, type ToolServer } from "./server/http.js";
-import type { ServerSettings } from "./server/settings.js";
+import type { McpSources, ServerSettings, StandardRule } from "./server/settings.js";
 import { describeTickets, detectTickets } from "./tickets.js";
 import { workflowOf } from "./core/commands.js";
 import type { Appearance, AppearanceState } from "./theme/appearance.js";
@@ -177,6 +177,12 @@ export interface GatewayOptions {
   userMcpFile?: string;
   /** Which project servers the human allowed. Used only when given; `createGateway` passes ~/.tacet/approved-mcp.json. */
   mcpApprovalsFile?: string;
+  /** The deployer's MCP servers, as written. Always approved; a project or user entry of the same name is not run. */
+  standardMcp?: Record<string, unknown>;
+  /** Which declarations besides the company's may run. Default "all". */
+  mcpSources?: McpSources;
+  /** The deployer's rules. Listed first, applied like the file's, never written to it and never removed. */
+  standardRules?: StandardRule[];
   /** How long `/internal/tools` waits for a server that is still starting. Default 20 seconds. */
   mcpReadyWaitMs?: number;
   /** Restart delays, queue limit and start timeout of MCP servers. For tests. */
@@ -480,7 +486,7 @@ export class Gateway {
     this.trustMode = options.trustMode ?? "standard";
     this.models = { conductor: options.conductorModel };
     this.alwaysHuman = new Set(options.alwaysHuman ?? DEFAULT_ALWAYS_HUMAN);
-    this.rules = new RuleStore(options.rulesFile ?? join(options.projectRoot, ".tacet", "rules.json"));
+    this.rules = new RuleStore(options.rulesFile ?? join(options.projectRoot, ".tacet", "rules.json"), options.standardRules);
     this.schedules = new ScheduleStore(options.schedulesFile ?? join(options.projectRoot, ".tacet", "schedules.json"));
     this.files = new FileTracker({
       projectRoot: options.projectRoot,
@@ -495,6 +501,7 @@ export class Gateway {
       project: options.mcp,
       userFile: options.userMcpFile,
       approvalsFile: options.mcpApprovalsFile,
+      ...(options.standardMcp !== undefined || options.mcpSources !== undefined ? { company: { entries: options.standardMcp ?? {}, sources: options.mcpSources ?? "all" } } : {}),
       tuning: options.mcpTuning,
       onStatus: (server, status, reason) => this.emit({ type: "mcp.status", server, status, ...(reason !== undefined ? { reason } : {}) }),
     });
@@ -2154,6 +2161,7 @@ export class Gateway {
         const id = asString(args.rule_id, "rule_id");
         const rule = this.rules.list().find((r) => r.id === id);
         if (!rule) throw new Error(`no rule with id "${id}"`);
+        if (rule.source === "company") throw new Error(COMPANY_RULE_FIXED);
         const card = this.raiseCard(
           {
             kind: "rule",
@@ -3014,6 +3022,13 @@ export class Gateway {
     return this.mcp.call(server, tool, args);
   }
 
+  /** Each server name once, as the declaration that runs under it: a blocked one only where nothing else has the name. */
+  private mcpByName(): Map<string, McpServerInfo> {
+    const byName = new Map<string, McpServerInfo>();
+    for (const info of this.mcp.list()) if (!byName.has(info.name)) byName.set(info.name, info);
+    return byName;
+  }
+
   /** Why a server cannot be used now, in words for the conductor; undefined when it can (ready or still starting). */
   private mcpWhy(info: McpServerInfo): string | undefined {
     if (info.status === "ready" || info.status === "starting") return undefined;
@@ -3028,8 +3043,8 @@ export class Gateway {
    * out and reported, so the worker's brief can say so.
    */
   private resolveMcp(tags: string[], named: string[]): McpResolution {
-    const infos = this.mcp.list();
-    const byName = new Map(infos.map((info) => [info.name, info]));
+    const byName = this.mcpByName();
+    const infos = [...byName.values()];
     const chosen = new Set<string>();
     for (const name of named) {
       const info = byName.get(name);
@@ -3077,7 +3092,7 @@ export class Gateway {
    * told in its next message, and an event says so. The stored set is kept so a later resume can restore it.
    */
   private sessionMcp(caller: Caller): string[] {
-    const infos = new Map(this.mcp.list().map((info) => [info.name, info]));
+    const infos = this.mcpByName();
     if (caller.role === "conductor") {
       const names = [...infos.values()].filter((i) => i.roles.includes("conductor") && !this.mcpWhy(i)).map((i) => i.name).sort();
       this.conductor.mcp = names;

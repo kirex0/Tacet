@@ -6,6 +6,7 @@ import { contentTypeOf } from "../files/kinds.js";
 import type { Gateway } from "../gateway.js";
 import type { Principal } from "../providers/auth.js";
 import { HostedAuth } from "../providers/hosted-auth.js";
+import { COMPANY_RULE_FIXED } from "../rules/store.js";
 import { readJson, sendJson, type RouteHandler } from "./http.js";
 import { handleLogin, isLoginRoute } from "./login.js";
 import { handleSession } from "./session.js";
@@ -426,6 +427,7 @@ async function route(gateway: Gateway, req: IncomingMessage, res: ServerResponse
       );
     }
     case "DELETE /rules/:id":
+      if (gateway.listRules().some((rule) => rule.id === id && rule.source === "company")) throw new HttpError(403, COMPANY_RULE_FIXED);
       if (!(await gateway.removeRule(id, actor))) throw new HttpError(404, `no rule with id "${id}"`);
       return ok();
   }

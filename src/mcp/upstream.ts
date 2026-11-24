@@ -17,6 +17,7 @@ import { version } from "../config.js";
 import type { McpServerInfo, McpStatus } from "../core/types.js";
 import {
   approvalHash,
+  BLOCKED_REASONS,
   describeForApproval,
   envReferences,
   expandLaunch,
@@ -25,6 +26,7 @@ import {
   type McpDeclaration,
   type McpLaunch,
   type McpServerConfig,
+  type McpSources,
 } from "./registry.js";
 import { EnvSecrets, type SecretsProvider } from "../providers/secrets.js";
 
@@ -466,6 +468,8 @@ export interface McpHubOptions {
   tuning?: Partial<McpTuning>;
   /** Where `${env:NAME}` values come from. Left out: the process environment. */
   secrets?: SecretsProvider;
+  /** The deployer's servers, always approved, and which other declarations may run. Left out: none, and all may. */
+  company?: { entries: Record<string, unknown>; sources: McpSources };
   /** Called on every change of any server's status, and once for each server when it is first known. */
   onStatus?: (server: string, status: McpStatus, reason?: string) => void;
 }
@@ -480,7 +484,10 @@ interface Slot {
 }
 
 export class McpHub {
+  /** The declaration that runs under each name. */
   readonly slots = new Map<string, Slot>();
+  /** Declarations that may not run: a company server's name taken, or a source the deployment does not allow. Listed, never started. */
+  blocked: McpDeclaration[] = [];
   /** Problems with a whole file, such as unreadable JSON. */
   fileProblems: string[] = [];
   private readonly approvals?: McpApprovals;
@@ -491,14 +498,20 @@ export class McpHub {
     this.approvals = options.approvalsFile ? new McpApprovals(options.approvalsFile) : undefined;
   }
 
-  /** Reads the project's servers and, when a user file is given, that file's. Nothing is started. */
+  /** Reads the project's servers, the user file's when one is given, and the company's when given. Nothing is started. */
   load(): void {
-    const { declarations, fileProblems } = loadMcpDeclarations(this.options.project, this.options.userFile ?? "");
+    const { declarations, fileProblems } = loadMcpDeclarations(this.options.project, this.options.userFile ?? "", this.options.company);
     this.fileProblems = fileProblems;
     this.slots.clear();
+    this.blocked = [];
     for (const declaration of declarations) {
+      if (declaration.blocked) {
+        this.blocked.push(declaration);
+        continue;
+      }
       const config = declaration.config;
-      const approved = declaration.source === "user" || (config !== undefined && (this.approvals?.isApproved(this.options.projectRoot, declaration.name, approvalHash(config)) ?? false));
+      const approved =
+        declaration.source !== "project" || (config !== undefined && (this.approvals?.isApproved(this.options.projectRoot, declaration.name, approvalHash(config)) ?? false));
       this.slots.set(declaration.name, { declaration, approved });
     }
   }
@@ -528,22 +541,30 @@ export class McpHub {
     return true;
   }
 
+  /** Every declaration that runs or may run, then the blocked ones; a name can therefore appear more than once. */
   list(): McpServerInfo[] {
-    return [...this.slots.values()].map((slot) => {
-      const { status, reason } = this.statusOf(slot);
-      const config = slot.declaration.config;
+    const info = (declaration: McpDeclaration, status: McpStatus, reason: string | undefined, toolCount: number): McpServerInfo => {
+      const config = declaration.config;
       return {
-        name: slot.declaration.name,
-        description: slot.declaration.description,
+        name: declaration.name,
+        description: declaration.description,
         runs: config?.runs ?? "gateway",
-        source: slot.declaration.source,
+        source: declaration.source,
         status,
         ...(reason !== undefined ? { reason } : {}),
         ...(config?.attach !== undefined ? { attach: config.attach } : {}),
         roles: config?.roles ?? ["worker"],
-        toolCount: status === "ready" ? slot.upstream!.tools.length : 0,
+        toolCount,
+        ...(config?.personalSecrets !== undefined ? { personalSecrets: [...config.personalSecrets] } : {}),
       };
-    });
+    };
+    return [
+      ...[...this.slots.values()].map((slot) => {
+        const { status, reason } = this.statusOf(slot);
+        return info(slot.declaration, status, reason, status === "ready" ? slot.upstream!.tools.length : 0);
+      }),
+      ...this.blocked.map((declaration) => info(declaration, "unavailable", BLOCKED_REASONS[declaration.blocked!], 0)),
+    ];
   }
 
   /** The declared settings of a valid entry: permissions, limits. Never expanded. */

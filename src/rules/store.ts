@@ -29,11 +29,20 @@ export function ruleMatches(rule: Rule, target: RuleTarget): boolean {
   return false;
 }
 
-/** Rules live in a JSON file in the project so a team can commit and share them. */
+export const COMPANY_RULE_FIXED = "this rule is set by the company and cannot be removed here";
+
+/**
+ * Rules live in a JSON file in the project so a team can commit and share them. A deployment's fixed
+ * rules sit before them: listed and matched like the file's, never written to it and never removed.
+ */
 export class RuleStore {
   private rules: Rule[] = [];
+  private readonly fixed: Rule[];
 
-  constructor(private readonly file: string) {}
+  constructor(private readonly file: string, fixed: Array<Omit<Rule, "id" | "createdAt" | "source">> = []) {
+    const createdAt = new Date().toISOString();
+    this.fixed = fixed.map((rule, index) => ({ ...rule, id: `company-${index + 1}`, createdAt, source: "company" }));
+  }
 
   async load(): Promise<void> {
     try {
@@ -46,11 +55,11 @@ export class RuleStore {
   }
 
   list(): Rule[] {
-    return this.rules.map((rule) => ({ ...rule }));
+    return [...this.fixed, ...this.rules].map((rule) => ({ ...rule }));
   }
 
   matching(target: RuleTarget, kind: Rule["kind"]): Rule[] {
-    return this.rules.filter((rule) => rule.kind === kind && ruleMatches(rule, target));
+    return [...this.fixed, ...this.rules].filter((rule) => rule.kind === kind && ruleMatches(rule, target));
   }
 
   async add(rule: Omit<Rule, "id" | "createdAt">): Promise<Rule> {
@@ -61,6 +70,7 @@ export class RuleStore {
   }
 
   async remove(id: string): Promise<boolean> {
+    if (this.fixed.some((rule) => rule.id === id)) throw new Error(COMPANY_RULE_FIXED);
     const before = this.rules.length;
     this.rules = this.rules.filter((rule) => rule.id !== id);
     if (this.rules.length === before) return false;

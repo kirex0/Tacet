@@ -4,7 +4,7 @@
  */
 import { createInterface } from "node:readline/promises";
 import type { McpServerInfo } from "../core/types.js";
-import { approvalHash, defaultApprovalsFile, defaultUserMcpFile, describeForApproval, expandLaunch, loadMcpDeclarations, McpApprovals, missingEnv, type McpDeclaration } from "../mcp/registry.js";
+import { approvalHash, BLOCKED_REASONS, defaultApprovalsFile, defaultUserMcpFile, describeForApproval, expandLaunch, loadMcpDeclarations, McpApprovals, missingEnv, type McpDeclaration } from "../mcp/registry.js";
 import { McpHub, probeUpstream } from "../mcp/upstream.js";
 
 export interface McpCommandOptions {
@@ -64,9 +64,15 @@ async function ask(question: string): Promise<boolean> {
 async function test(name: string | undefined, options: McpCommandOptions): Promise<number> {
   const out = say(options);
   const { declarations } = loadMcpDeclarations(options.project, options.userFile ?? defaultUserMcpFile());
-  const declaration = declarations.find((d) => d.name === name);
+  // A name can be declared more than once; the declaration that would run comes before any blocked one.
+  const declaration = declarations.find((d) => d.name === name && !d.blocked) ?? declarations.find((d) => d.name === name);
   if (!name || !declaration) {
-    out(`${name ? `There is no MCP server named "${name}".` : "Name the server to test: tacet mcp test <name>."} ${declarations.length > 0 ? `Declared: ${declarations.map((d) => d.name).join(", ")}.` : "None are declared."}`);
+    const names = [...new Set(declarations.map((d) => d.name))];
+    out(`${name ? `There is no MCP server named "${name}".` : "Name the server to test: tacet mcp test <name>."} ${names.length > 0 ? `Declared: ${names.join(", ")}.` : "None are declared."}`);
+    return 1;
+  }
+  if (declaration.blocked) {
+    out(`${name} is unavailable: ${BLOCKED_REASONS[declaration.blocked]}`);
     return 1;
   }
   const config = declaration.config;
@@ -140,6 +146,7 @@ export async function checkMcpServers(options: McpCommandOptions): Promise<McpCh
   const checks = declarations.map(async (declaration): Promise<McpCheck | undefined> => {
     const config = declaration.config;
     const name = declaration.name;
+    if (declaration.blocked) return undefined;
     if (!config) return { name, ok: false, detail: declaration.problem! };
     if (config.enabled === false || (config.runs ?? "gateway") === "agent") return undefined;
     if (declaration.source === "project" && !approvals.isApproved(options.projectRoot, name, approvalHash(config))) return undefined;

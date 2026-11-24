@@ -207,6 +207,8 @@ export interface Rule {
   agent?: string;
   model?: string;
   createdAt: string;
+  /** Set on rules the deployer fixed. */
+  source?: "company";
 }
 
 export interface CardOption {
@@ -338,13 +340,15 @@ export interface McpServerInfo {
   name: string;
   description: string;
   runs: "gateway" | "agent";
-  /** Which file declared it. The project wins over the user file. */
-  source: "project" | "user";
+  /** Where it was declared: the deployer's settings, the project or the user file. The company's wins over both, and the project over the user file. */
+  source: "company" | "project" | "user";
   status: McpStatus;
   reason?: string;
   attach?: "always" | { tags: string[] };
   roles: Array<"conductor" | "worker">;
   toolCount: number;
+  /** Variables the person must supply themselves, never a shared value. */
+  personalSecrets?: string[];
 }
 
 export type ConductorState = "off" | "starting" | "idle" | "thinking" | "failed";
