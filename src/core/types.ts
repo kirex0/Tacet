@@ -6,6 +6,8 @@ export interface AgentProfile {
   command: string;
   args?: string[];
   env?: Record<string, string>;
+  /** Names of secrets passed to the agent as environment variables. */
+  secrets?: string[];
   /** Shown by `tacet doctor` when the command is not installed. */
   installHint?: string;
   /** A workflow command, such as "/sdlc", that every worker on this profile is started with. */

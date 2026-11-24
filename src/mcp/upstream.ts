@@ -18,6 +18,7 @@ import type { McpServerInfo, McpStatus } from "../core/types.js";
 import {
   approvalHash,
   describeForApproval,
+  envReferences,
   expandLaunch,
   loadMcpDeclarations,
   McpApprovals,
@@ -25,6 +26,7 @@ import {
   type McpLaunch,
   type McpServerConfig,
 } from "./registry.js";
+import { EnvSecrets, type SecretsProvider } from "../providers/secrets.js";
 
 /** A tool as the server described it. The schema is JSON Schema, passed on as it came. */
 export interface McpTool {
@@ -462,7 +464,8 @@ export interface McpHubOptions {
   /** Left out: nothing counts as approved and approvals are not recorded. */
   approvalsFile?: string;
   tuning?: Partial<McpTuning>;
-  env?: NodeJS.ProcessEnv;
+  /** Where `${env:NAME}` values come from. Left out: the process environment. */
+  secrets?: SecretsProvider;
   /** Called on every change of any server's status, and once for each server when it is first known. */
   onStatus?: (server: string, status: McpStatus, reason?: string) => void;
 }
@@ -579,9 +582,20 @@ export class McpHub {
     return config !== undefined && config.enabled !== false && (config.runs ?? "gateway") === "gateway" && slot.approved && !slot.upstream && slot.fixed === undefined;
   }
 
+  /** The values an entry names, asked of the provider one by one; a name it does not have is left out. */
+  private secretsFor(config: McpServerConfig): NodeJS.ProcessEnv {
+    const secrets = this.options.secrets ?? new EnvSecrets();
+    const values: NodeJS.ProcessEnv = {};
+    for (const name of envReferences(config)) {
+      const value = secrets.get(name);
+      if (value !== undefined) values[name] = value;
+    }
+    return values;
+  }
+
   private begin(slot: Slot): void {
     const config = slot.declaration.config!;
-    const expanded = expandLaunch(config, this.options.env ?? process.env);
+    const expanded = expandLaunch(config, this.secretsFor(config));
     if (!expanded.ok) {
       slot.fixed = expanded.reason;
       return;

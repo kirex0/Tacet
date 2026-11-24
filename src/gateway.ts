@@ -45,6 +45,7 @@ import { defaultBlocklist, evaluatePermission, forwardedToolTitle, type TrustMod
 import { decide as decideMcpRule, isReadOnly as isReadOnlyMcpTool } from "./mcp/rules.js";
 import type { AuthProvider, Principal } from "./providers/auth.js";
 import type { RunnerProvider } from "./providers/runner.js";
+import { EnvSecrets, type SecretsProvider } from "./providers/secrets.js";
 import type { StorageProvider } from "./providers/storage.js";
 import { sendNotice, type NotifyOptions } from "./notify.js";
 import { resolveModel } from "./models.js";
@@ -116,6 +117,8 @@ export interface GatewayOptions {
   /** Themes and the human's appearance choices. Left out: the built-in themes only, kept in memory. */
   themes?: ThemeStore;
   auth: AuthProvider;
+  /** Where MCP entries and agent profiles read their secrets. Default: the process environment. */
+  secrets?: SecretsProvider;
   storage: StorageProvider;
   runner: RunnerProvider;
   adapter: AgentAdapter;
@@ -419,6 +422,7 @@ export class Gateway {
   /** Which files each worker made, merged from its tool calls, git, a sweep and the artifact tool. */
   private readonly files: FileTracker;
   private readonly mcp: McpHub;
+  private readonly secrets: SecretsProvider;
   private readonly trustMode: TrustMode;
   private readonly alwaysHuman: Set<string>;
   private available: string[] = [];
@@ -481,8 +485,10 @@ export class Gateway {
       storeDir: join(options.projectRoot, ".tacet", "local", "files"),
       log: (workerId, line) => this.emit({ type: "worker.log", workerId, line }),
     });
+    this.secrets = options.secrets ?? new EnvSecrets();
     this.mcp = new McpHub({
       projectRoot: options.projectRoot,
+      secrets: this.secrets,
       project: options.mcp,
       userFile: options.userMcpFile,
       approvalsFile: options.mcpApprovalsFile,
@@ -498,6 +504,7 @@ export class Gateway {
 
   /** Loads rules, detects usable agents, starts the HTTP server and picks up whatever an earlier run left behind. */
   async listen(): Promise<void> {
+    await this.secrets.load?.();
     await this.rules.load();
     const known = (await this.options.storage.get<Record<string, { at: number; models: string[] }>>("state", "models")) ?? {};
     for (const [profile, entry] of Object.entries(known)) this.catalogue.set(profile, entry);
@@ -1692,7 +1699,7 @@ export class Gateway {
 
   private async probeWorkflows(profileName: string): Promise<AgentCommand[]> {
     const session = await this.options.adapter.start({
-      profile: this.profile(profileName),
+      profile: this.withSecrets(this.profile(profileName)),
       cwd: this.options.projectRoot,
       runner: this.options.runner,
       hooks: { onUpdate: () => {}, onLog: () => {}, onPermission: async () => ({ outcome: "cancelled", reason: "listing workflows" }), onQuestion: async () => ({ action: "cancel" }) },
@@ -1724,7 +1731,7 @@ export class Gateway {
     if (running) return running;
     const probe = (async () => {
       const session = await this.options.adapter.start({
-        profile: this.profile(profileName),
+        profile: this.withSecrets(this.profile(profileName)),
         cwd: this.options.projectRoot,
         runner: this.options.runner,
         hooks: { onUpdate: () => {}, onLog: () => {}, onPermission: async () => ({ outcome: "cancelled", reason: "listing models" }), onQuestion: async () => ({ action: "cancel" }) },
@@ -2414,6 +2421,17 @@ export class Gateway {
 
   // ---- internals ----------------------------------------------------------
 
+  /** A copy of the profile whose environment also holds the secrets it names and the provider has. */
+  private withSecrets(profile: AgentProfile): AgentProfile {
+    if (!profile.secrets?.length) return profile;
+    const env = { ...profile.env };
+    for (const name of profile.secrets) {
+      const value = this.secrets.get(name);
+      if (value !== undefined) env[name] = value;
+    }
+    return { ...profile, env };
+  }
+
   private profile(name: string): AgentProfile {
     const profile = this.options.profiles.find((p) => p.name === name);
     if (!profile) {
@@ -2805,7 +2823,7 @@ export class Gateway {
     // A list that arrives after the session opened is as good as one that came with it, under the same rule as below.
     const fresh = !options.model && !options.resumeSessionId;
     const hooks = { ...options.hooks, onModels: (models: ModelChoice[]) => fresh && this.noteModels(profile.name, models.map((m) => m.id), false, models) };
-    const session = await this.options.adapter.start({ profile, ...options, hooks });
+    const session = await this.options.adapter.start({ profile: this.withSecrets(profile), ...options, hooks });
     // Only a new session on the agent's own default shows the list as it really is: Claude Code, for one,
     // renames the selected model in a session's list ("claude-fable-5-2" becomes "fable"), which would
     // make an id that was valid a minute ago look unknown.
