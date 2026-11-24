@@ -109,6 +109,7 @@ Flags, which override the config file:
 | `--cwd <dir>` | Project to work on (default: current folder) |
 | `--port <n>` | Port for the API and GUI (default 4747) |
 | `--memory` | Keep nothing on disk |
+| `--server-config <file>` | Hosted mode for `serve` and `start`, from this server settings file (or `TACET_SERVER_CONFIG`). See [HOSTED.md](HOSTED.md). |
 
 In the terminal UI:
 
@@ -684,10 +685,14 @@ Bug reports, fixes and reports from other platforms and agents are welcome. See 
 
 ## Security notes
 
-- The gateway listens on loopback only.
-- The API needs a session cookie from a one-time sign-in link, or a bearer token. Requests from other origins, or with a non-loopback `Host` header, are refused.
-- Each agent session gets its own token for calling back into the gateway. A worker's token cannot use conductor tools.
+- In local mode the gateway listens on loopback only. The API needs a session cookie from a one-time sign-in link, or a bearer token, and requests from other origins or with a non-loopback `Host` header are refused.
+- Hosted mode is off unless you name a server settings file. Nothing in `.tacet/config.json` can turn it on or loosen a check, and the terminal UI is always local.
+- Anyone allowed on a hosted gateway can make agents run commands on its machine, with its logins and tokens. A shared gateway is for a team that trusts its members; people with their own credentials get a gateway each. Put it behind HTTPS.
+- Hosted sessions and tokens cannot be ended early: they end at expiry, or for everyone when the session secret is changed.
+- Each agent session gets its own token for calling back into the gateway, on a loopback listener the public one never serves. A worker's token cannot use conductor tools.
 - A new rule always needs your confirmation, so text in a ticket or a worker's report cannot install a standing instruction.
+
+The settings, sign-in methods and security notes for hosted mode are in [HOSTED.md](HOSTED.md).
 
 ## Licence
 
