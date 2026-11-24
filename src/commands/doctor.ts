@@ -87,7 +87,7 @@ const LABEL: Record<AgentCheck["status"], string> = {
 };
 
 /** Prints the report and returns the process exit code: 0 when the agents this project uses are ready. */
-export async function doctor(profiles: AgentProfile[], needed: string[], mcp?: Pick<McpCommandOptions, "projectRoot" | "project" | "userFile" | "approvalsFile">): Promise<number> {
+export async function doctor(profiles: AgentProfile[], needed: string[], mcp?: Pick<McpCommandOptions, "projectRoot" | "project" | "userFile" | "approvalsFile" | "company">): Promise<number> {
   console.log("Checking agents (no prompts are sent)...\n");
   const checks = await checkAgents(profiles);
   const width = Math.max(...checks.map((c) => c.profile.length), 7);

@@ -374,6 +374,13 @@ function readLogin(value: unknown, issuers: IssuerSettings[], settingsFile: stri
   const issuer = typeof value.issuer === "string" ? issuers.find((i) => i.issuer === value.issuer) : undefined;
   if (!issuer) problems.push("auth.login.issuer must equal the issuer of one entry in auth.issuers");
   if (!isText(value.clientId)) problems.push("auth.login.clientId is required");
+  // The redirect sign-in checks an ID token, whose audience is the app id and is always in "aud".
+  if (issuer && issuer.audienceClaim !== undefined && issuer.audienceClaim !== "aud") {
+    problems.push(`auth.login: the issuer's audienceClaim must be "aud" (or unset): the redirect sign-in checks an ID token, whose audience is the app id and is always in aud`);
+  }
+  if (issuer && isText(value.clientId) && issuer.audience !== value.clientId) {
+    problems.push(`auth.login: the issuer's audience must equal auth.login.clientId: the redirect sign-in checks an ID token, whose audience is the app id`);
+  }
   let scopes = DEFAULT_SCOPES;
   if (value.scopes !== undefined) {
     if (!isStringList(value.scopes) || value.scopes.length === 0 || value.scopes.some((s) => !s.trim())) problems.push("auth.login.scopes must be a non-empty list of scope names");

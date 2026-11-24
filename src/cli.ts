@@ -16,16 +16,19 @@
  * Flags: --conductor <profile>  --worker <profile|ask>  --trust <ask|standard|trust>
  *        --conductor-model <name>
  *        --cwd <project>  --port <n>  --memory (keep nothing on disk)
+ *        --server-config <file>  hosted mode for serve and start (or TACET_SERVER_CONFIG)
  */
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { announce, findRunning, signInLink, startBackground, stopBackground } from "./commands/background.js";
 import { version } from "./config.js";
 import type { Card, WorkerInfo } from "./core/types.js";
+import type { McpSources } from "./mcp/registry.js";
 import type { Gateway } from "./gateway.js";
 import { SqliteStorage } from "./providers/sqlite.js";
 import { detectCapabilities, motionSignals, queryBackground } from "./theme/detect.js";
-import { createGateway, databasePath, parseFlags, resolveSettings } from "./settings.js";
+import { createGateway, databasePath, parseFlags, resolveSettings, serverConfigPath } from "./settings.js";
+import { loadServerSettings } from "./server/settings.js";
 
 const { flags, rest } = parseFlags(process.argv.slice(2));
 const COMMANDS = ["serve", "start", "stop", "open", "init", "doctor", "mcp", "theme", "status", "help", "version"];
@@ -43,10 +46,18 @@ async function refuseIfRunning(): Promise<boolean> {
   return true;
 }
 
+/** The company layer for `mcp` and `doctor`, when a server settings file is named. Without one they stay as they were. */
+function companyLayer(): { entries: Record<string, unknown>; sources: McpSources } | undefined {
+  const file = serverConfigPath(flags);
+  if (!file) return undefined;
+  const server = loadServerSettings(file);
+  return { entries: server.standardMcp, sources: server.mcpSources };
+}
+
 /** Records the listening gateway for other commands to find, and returns what undoes that. */
 function register(gateway: Gateway, token: string, background: boolean): () => void {
   if (flags.memory) return () => {};
-  return announce(projectRoot, { pid: process.pid, url: gateway.url, token, startedAt: new Date().toISOString(), background });
+  return announce(projectRoot, { pid: process.pid, url: gateway.url, ...(gateway.publicUrl ? { publicUrl: gateway.publicUrl } : {}), token, startedAt: new Date().toISOString(), background });
 }
 
 function openUrl(url: string): void {
@@ -82,7 +93,8 @@ Usage: tacet [command] [flags]
 
 Flags: --conductor <profile>  --worker <profile|ask>  --trust <ask|standard|trust>
        --conductor-model <name>
-       --cwd <project>  --port <n>  --memory`);
+       --cwd <project>  --port <n>  --memory
+       --server-config <file>  hosted mode for serve and start (or TACET_SERVER_CONFIG)`);
       return 0;
 
     case "version":
@@ -90,7 +102,10 @@ Flags: --conductor <profile>  --worker <profile|ask>  --trust <ask|standard|trus
       return 0;
 
     case "start": {
-      const passThrough = (["conductor", "worker", "trust", "port", "conductorModel"] as const).map((name) => [name, name.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)] as const).flatMap(([name, flag]) => (flags[name] ? [`--${flag}`, flags[name]!] : []));
+      const passThrough = (["conductor", "worker", "trust", "port", "conductorModel", "serverConfig"] as const).map((name) => [name, name.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)] as const).flatMap(([name, flag]) => (flags[name] ? [`--${flag}`, flags[name]!] : []));
+      // A settings error is better met here, in the terminal, than in the log of a process that exits.
+      const file = serverConfigPath(flags);
+      if (file) loadServerSettings(file);
       return startBackground(projectRoot, passThrough);
     }
 
@@ -102,6 +117,10 @@ Flags: --conductor <profile>  --worker <profile|ask>  --trust <ask|standard|trus
       if (!running) {
         console.error('tacet: Tacet is not running for this project. Start it with "tacet start".');
         return 1;
+      }
+      if (running.publicUrl) {
+        console.log(`Tacet is hosted at ${running.publicUrl}. Sign in there; no local sign-in link is made.`);
+        return 0;
       }
       const link = await signInLink(running);
       openUrl(link);
@@ -117,13 +136,13 @@ Flags: --conductor <profile>  --worker <profile|ask>  --trust <ask|standard|trus
     case "doctor": {
       const { doctor } = await import("./commands/doctor.js");
       const settings = resolveSettings(flags);
-      return doctor(settings.profiles, [settings.conductor, ...(settings.worker ? [settings.worker] : [])], { projectRoot: settings.projectRoot, project: settings.config.mcp });
+      return doctor(settings.profiles, [settings.conductor, ...(settings.worker ? [settings.worker] : [])], { projectRoot: settings.projectRoot, project: settings.config.mcp, company: companyLayer() });
     }
 
     case "mcp": {
       const { mcpCommand } = await import("./commands/mcp.js");
       const settings = resolveSettings(flags);
-      return mcpCommand(rest, { projectRoot: settings.projectRoot, project: settings.config.mcp });
+      return mcpCommand(rest, { projectRoot: settings.projectRoot, project: settings.config.mcp, company: companyLayer() });
     }
 
     case "theme": {
@@ -155,12 +174,13 @@ Flags: --conductor <profile>  --worker <profile|ask>  --trust <ask|standard|trus
 
     case "serve": {
       if (await refuseIfRunning()) return 1;
-      const { gateway, settings, token } = createGateway(flags);
+      const { gateway, settings, token, server } = createGateway(flags, { hosted: true });
       await gateway.listen();
       const withdraw = register(gateway, token, Boolean(flags.detached));
-      console.log(`Tacet gateway listening on ${gateway.url}`);
+      console.log(server ? `Tacet gateway listening on ${server.publicUrl} (hosted)` : `Tacet gateway listening on ${gateway.url}`);
       console.log(`conductor: ${settings.conductor}   workers: ${settings.workerLabel}   project: ${settings.projectRoot}`);
-      console.log(`\nOpen this one-time sign-in link in your browser:\n  ${gateway.loginLink()}\n`);
+      // Hosted mode signs people in through its own address; a one-time local link would be a second way in.
+      if (!server) console.log(`\nOpen this one-time sign-in link in your browser:\n  ${gateway.loginLink()}\n`);
       await new Promise<void>((resolve) => {
         process.once("SIGINT", resolve);
         process.once("SIGTERM", resolve);
@@ -178,6 +198,7 @@ Flags: --conductor <profile>  --worker <profile|ask>  --trust <ask|standard|trus
       }
       const [{ render }, { createElement }, { App }] = await Promise.all([import("ink"), import("react"), import("./tui/app.js")]);
       if (await refuseIfRunning()) return 1;
+      if (serverConfigPath(flags)) console.error('tacet: server settings are ignored by the terminal UI; use "tacet serve" for hosted mode.');
       const { gateway, settings, token } = createGateway(flags);
       await gateway.listen();
       const withdraw = register(gateway, token, false);

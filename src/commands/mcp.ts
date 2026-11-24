@@ -4,7 +4,7 @@
  */
 import { createInterface } from "node:readline/promises";
 import type { McpServerInfo } from "../core/types.js";
-import { approvalHash, BLOCKED_REASONS, defaultApprovalsFile, defaultUserMcpFile, describeForApproval, expandLaunch, loadMcpDeclarations, McpApprovals, missingEnv, type McpDeclaration } from "../mcp/registry.js";
+import { approvalHash, BLOCKED_REASONS, defaultApprovalsFile, defaultUserMcpFile, describeForApproval, expandLaunch, loadMcpDeclarations, McpApprovals, missingEnv, type McpDeclaration, type McpSources } from "../mcp/registry.js";
 import { McpHub, probeUpstream } from "../mcp/upstream.js";
 
 export interface McpCommandOptions {
@@ -13,6 +13,8 @@ export interface McpCommandOptions {
   project: unknown;
   userFile?: string;
   approvalsFile?: string;
+  /** The company layer of a hosted deployment, when a server settings file is named. */
+  company?: { entries: Record<string, unknown>; sources: McpSources };
   env?: NodeJS.ProcessEnv;
   /** Whether a person can be asked. Default: stdin is a terminal. */
   interactive?: boolean;
@@ -36,7 +38,7 @@ function shown(info: McpServerInfo, declarations: Map<string, McpDeclaration>, e
 
 function list(options: McpCommandOptions): number {
   const out = say(options);
-  const hub = new McpHub({ projectRoot: options.projectRoot, project: options.project, userFile: options.userFile ?? defaultUserMcpFile(), approvalsFile: options.approvalsFile ?? defaultApprovalsFile() });
+  const hub = new McpHub({ projectRoot: options.projectRoot, project: options.project, userFile: options.userFile ?? defaultUserMcpFile(), approvalsFile: options.approvalsFile ?? defaultApprovalsFile(), ...(options.company ? { company: options.company } : {}) });
   hub.load();
   for (const problem of hub.fileProblems) out(`warning: ${problem}`);
   const servers = hub.list();
@@ -63,7 +65,7 @@ async function ask(question: string): Promise<boolean> {
 
 async function test(name: string | undefined, options: McpCommandOptions): Promise<number> {
   const out = say(options);
-  const { declarations } = loadMcpDeclarations(options.project, options.userFile ?? defaultUserMcpFile());
+  const { declarations } = loadMcpDeclarations(options.project, options.userFile ?? defaultUserMcpFile(), options.company);
   // A name can be declared more than once; the declaration that would run comes before any blocked one.
   const declaration = declarations.find((d) => d.name === name && !d.blocked) ?? declarations.find((d) => d.name === name);
   if (!name || !declaration) {
@@ -141,7 +143,7 @@ export interface McpCheck {
 
 /** Connects once to every enabled, approved, gateway-placed server. Servers waiting for approval are not started. */
 export async function checkMcpServers(options: McpCommandOptions): Promise<McpCheck[]> {
-  const { declarations } = loadMcpDeclarations(options.project, options.userFile ?? defaultUserMcpFile());
+  const { declarations } = loadMcpDeclarations(options.project, options.userFile ?? defaultUserMcpFile(), options.company);
   const approvals = new McpApprovals(options.approvalsFile);
   const checks = declarations.map(async (declaration): Promise<McpCheck | undefined> => {
     const config = declaration.config;

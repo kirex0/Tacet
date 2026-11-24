@@ -6,6 +6,8 @@ import { dirname, join } from "node:path";
 export interface Running {
   pid: number;
   url: string;
+  /** Hosted mode only: the address people outside this machine use. `url` stays the loopback address. */
+  publicUrl?: string;
   /** The local session token. It sits beside the database it protects, readable by the same user only. */
   token: string;
   startedAt: string;
@@ -74,7 +76,8 @@ export async function startBackground(projectRoot: string, passThrough: string[]
   const existing = await findRunning(projectRoot);
   if (existing) {
     console.log(`Tacet is already running for this project at ${existing.url} (pid ${existing.pid}).`);
-    console.log(`Sign in: ${await signInLink(existing)}`);
+    if (existing.publicUrl) console.log(`It is hosted at ${existing.publicUrl}.`);
+    else console.log(`Sign in: ${await signInLink(existing)}`);
     return 0;
   }
   const log = logFile(projectRoot);
@@ -95,8 +98,9 @@ export async function startBackground(projectRoot: string, passThrough: string[]
     if (exited !== undefined) break;
     const running = await findRunning(projectRoot).catch(() => undefined);
     if (running && running.pid === child.pid) {
-      console.log(`Tacet is running in the background at ${running.url} (pid ${running.pid}).`);
-      console.log(`Sign in: ${await signInLink(running)}`);
+      console.log(`Tacet is running in the background at ${running.publicUrl ? `${running.publicUrl} (hosted)` : running.url} (pid ${running.pid}).`);
+      // Hosted mode signs people in at its public address; no local link is made.
+      if (!running.publicUrl) console.log(`Sign in: ${await signInLink(running)}`);
       console.log(`\nIt keeps working after you close this terminal. Stop it with: tacet stop\nLog: ${log}`);
       return 0;
     }

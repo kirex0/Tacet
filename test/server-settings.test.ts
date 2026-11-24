@@ -109,7 +109,7 @@ test("nobody could sign in", () => {
 });
 
 test("login names one of the issuers and defaults its scopes", () => {
-  const login = { issuer: "https://id.example", clientId: "web", clientSecretEnv: "CLIENT_SECRET" };
+  const login = { issuer: "https://id.example", clientId: "app", clientSecretEnv: "CLIENT_SECRET" };
   const s = loadServerSettings(write({ ...good, auth: { ...good.auth, login } }), { ...env, CLIENT_SECRET: "hush" });
   assert.deepEqual(s.login?.scopes, ["openid", "profile", "email"]);
   assert.equal(s.login?.issuer.audience, "app");
@@ -119,6 +119,15 @@ test("login names one of the issuers and defaults its scopes", () => {
     () => loadServerSettings(write({ ...good, auth: { ...good.auth, login: { ...login, clientSecretFile: "x" } } }), env),
     /clientSecretEnv and clientSecretFile/,
   );
+});
+
+test("login checks an ID token, so the issuer must use aud and the app id as audience", () => {
+  const login = { issuer: "https://id.example", clientId: "app" };
+  const withIssuer = (extra: object, clientId = "app") =>
+    write({ ...good, auth: { issuers: [{ ...good.auth.issuers[0], ...extra }], login: { ...login, clientId } } });
+  assert.equal(loadServerSettings(withIssuer({ audienceClaim: "aud" }), env).login?.clientId, "app");
+  assert.throws(() => loadServerSettings(withIssuer({ audienceClaim: "client_id" }), env), /audienceClaim.*"aud"|ID token/);
+  assert.throws(() => loadServerSettings(withIssuer({}, "other"), env), /audience.*clientId|ID token/);
 });
 
 test("origins and frame ancestors are scheme, host and port only", () => {

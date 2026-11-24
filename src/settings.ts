@@ -9,6 +9,9 @@ import { defaultApprovalsFile, defaultUserMcpFile, type McpServerConfig } from "
 import { Gateway, type Budget, type PullRequestOptions, type ReviewPolicy, type Watch } from "./gateway.js";
 import type { TrustMode } from "./policy/trust.js";
 import { LocalTokenAuth } from "./providers/auth.js";
+import { HostedAuth } from "./providers/hosted-auth.js";
+import { EnvSecrets } from "./providers/secrets.js";
+import { loadServerSettings, type ServerSettings } from "./server/settings.js";
 import { LocalProcessRunner } from "./providers/runner.js";
 import { appearancePath, ThemeStore } from "./theme/store.js";
 import { SqliteStorage } from "./providers/sqlite.js";
@@ -102,6 +105,8 @@ export interface Flags {
   memory?: boolean;
   /** Set on the process `tacet start` leaves running. */
   detached?: boolean;
+  /** The server settings file that turns on hosted mode. */
+  serverConfig?: string;
 }
 
 const camel = (name: string) => name.replace(/-([a-z])/g, (_, c: string) => c.toUpperCase());
@@ -114,7 +119,7 @@ export function parseFlags(argv: string[]): { flags: Flags; rest: string[] } {
     const arg = argv[i]!;
     if (arg === "--memory") flags.memory = true;
     else if (arg === "--detached") flags.detached = true;
-    else if (/^--(conductor|worker|trust|cwd|port|conductor-model)$/.test(arg) && argv[i + 1] !== undefined) flags[camel(arg.slice(2))] = argv[++i]!;
+    else if (/^--(conductor|worker|trust|cwd|port|conductor-model|server-config)$/.test(arg) && argv[i + 1] !== undefined) flags[camel(arg.slice(2))] = argv[++i]!;
     else rest.push(arg);
   }
   return { flags: flags as Flags, rest };
@@ -147,9 +152,20 @@ export function resolveSettings(flags: Flags): Resolved {
   };
 }
 
-/** Builds the gateway the way every command line entry point does: local providers, project config, then flags. */
-export function createGateway(flags: Flags): { gateway: Gateway; settings: Resolved; token: string } {
+/** The server settings file named by the flag, else by TACET_SERVER_CONFIG. Undefined means local mode. */
+export function serverConfigPath(flags: Flags, env: NodeJS.ProcessEnv = process.env): string | undefined {
+  return flags.serverConfig || env.TACET_SERVER_CONFIG || undefined;
+}
+
+/**
+ * Builds the gateway the way every command line entry point does: local providers, project config, then flags.
+ * Hosted mode comes only from a server settings file, and only when the caller asks for it.
+ */
+export function createGateway(flags: Flags, options: { hosted?: boolean } = {}): { gateway: Gateway; settings: Resolved; token: string; server?: ServerSettings } {
   const settings = resolveSettings(flags);
+  const file = options.hosted ? serverConfigPath(flags) : undefined;
+  // Read first, so a settings error is raised before anything is opened or started.
+  const server = file ? loadServerSettings(file) : undefined;
   const { config } = settings;
   const storage: StorageProvider = flags.memory ? new MemoryStorage() : new SqliteStorage(databasePath(settings.projectRoot));
   const auth = new LocalTokenAuth();
@@ -190,6 +206,16 @@ export function createGateway(flags: Flags): { gateway: Gateway; settings: Resol
     mcpApprovalsFile: defaultApprovalsFile(),
     // An address in the environment is enough to turn notifications on.
     notify: config.notify ?? (process.env.TACET_NOTIFY_URL ? {} : undefined),
+    ...(server
+      ? {
+          server,
+          publicAuth: new HostedAuth({ issuers: server.issuers, owners: server.owners, sessionSecret: server.sessionSecret, publicUrl: server.publicUrl }),
+          secrets: new EnvSecrets(),
+          standardMcp: server.standardMcp,
+          mcpSources: server.mcpSources,
+          standardRules: server.standardRules,
+        }
+      : {}),
   });
-  return { gateway, settings, token: auth.token };
+  return { gateway, settings, token: auth.token, ...(server ? { server } : {}) };
 }
