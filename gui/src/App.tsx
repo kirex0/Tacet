@@ -9,6 +9,7 @@ import { clock, DecisionCard, Icon, PHASE_LABEL, PHASE_TONE, phaseOf, Prose, Res
 
 const REVIEW_LABEL = { running: "in progress", approved: "approved", changes_requested: "changes requested", unclear: "no clear verdict" } as const;
 import { finishedSince, readSeen, Schedules, writeSeen } from "./schedules.tsx";
+import { canRemoveRule, ruleLabel } from "./rules.ts";
 import { api, useGateway, type Line, type Settings, type State, type ThemeEntry } from "./store.ts";
 import { AppearanceSection, brokenNote, NO_PREVIEW, useAppearance, type Preview } from "./appearance.tsx";
 import { MotionContext, SceneBand, ThinkingGlyph, WorkerGlyph } from "./scene.tsx";
@@ -1156,16 +1157,14 @@ function Rules({ rules, settings }: { rules: Rule[]; settings: Settings }) {
                 <Icon name={rule.kind === "routing" ? "agent" : "rules"} size={22} />
               </Tile>
               <div className="row-main">
-                <div className="label">
-                  {rule.scope === "all" ? "Every worker" : rule.scope}
-                  {rule.kind === "routing" ? ` · routes to ${[rule.agent, rule.model].filter(Boolean).join(" · ")}` : ""}
-                  {rule.kind === "lesson" ? " · learned by a worker" : ""}
-                </div>
+                <div className="label">{ruleLabel(rule)}</div>
                 <strong>{rule.text}</strong>
               </div>
-              <button className="ghost" onClick={() => run(api("DELETE", `/rules/${rule.id}`))}>
-                Remove
-              </button>
+              {canRemoveRule(rule) && (
+                <button className="ghost" onClick={() => run(api("DELETE", `/rules/${rule.id}`))}>
+                  Remove
+                </button>
+              )}
             </li>
           ))}
         </ul>
