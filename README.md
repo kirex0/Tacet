@@ -34,7 +34,7 @@ Early and moving fast. It works end to end with **Kiro CLI and Claude Code on Wi
 - **Questions reach you as cards.** A worker that needs a decision asks instead of guessing. Questions about acceptance criteria, scope, destructive actions and spending always come to you; others the conductor may answer.
 - **A trust policy answers permission prompts.** Routine tool approvals never reach you. A blocklist (force-push, `npm publish` and similar) is refused in every mode.
 - **Several agents on one task.** A shared contract goes into each worker's brief, and finished work merges into a per-task integration branch. Conflicts are reported, never forced.
-- **Survives restarts.** State is kept in a local SQLite file. Stop Tacet mid-task and it picks the work up again on the next start.
+- **Survives restarts.** State is kept in a local SQLite file. Stop Tacet mid-task and it picks the work up again on the next start. If the conductor's session cannot be resumed, its replacement is given a snapshot of where things stand.
 - **Two front ends, one gateway.** A terminal UI and a web GUI show the same state and can be open together.
 - **Your existing workflows run unchanged.** A worker is a normal agent session in your repo, so it loads that agent's own subagents, skills and steering files. Ask the conductor to run one of your slash commands and the worker is started on it. When the workflow asks you something, the question arrives as a card and your answer goes straight back to it.
 
@@ -328,6 +328,12 @@ Scene art should be plain ASCII.
 - Agents are driven through the [Agent Client Protocol](https://agentclientprotocol.com), so any ACP agent can be a conductor or a worker.
 
 Rules are applied by the gateway, not left to the conductor's memory: when a worker starts, matching rules are written into its brief.
+
+**Rollover.** A conductor's conversation only grows. When its session has taken 40 turns, or uses 70 percent of the agent's context window, and has been idle for 20 minutes, Tacet replaces it with a fresh session before the next message. Nothing is in flight then and the agent's prompt cache has expired anyway, so this costs nothing extra. The new session is given the brief and a snapshot built from Tacet's own state: the ledger, the open workers with their last report, checks and review, the open cards and pull requests, and the last 8 messages. It is cut to about 12000 characters, oldest ledger tasks first. You see no break in the chat and nothing is cleared; the log records a `conductor.rollover` event. The same snapshot is given when you type `/clear` (without the old messages) and when Tacet restarts and cannot resume the conductor's session. To tune or turn it off, set the numbers in `.tacet/config.json`; 0 turns a test off, and with `turns` and `contextPercent` both 0 it never happens:
+
+```json
+{ "conductorRollover": { "turns": 40, "idleMinutes": 20, "contextPercent": 70 } }
+```
 
 ## Agents
 

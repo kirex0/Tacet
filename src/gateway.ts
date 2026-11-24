@@ -8,7 +8,8 @@ import { detectAvailable } from "./agents/detect.js";
 import { MAX_BLOCKS_PER_TURN, parseBlock, type BlockBody, type BlockRequest } from "./conductor/blocks.js";
 import { evaluateAccept, parseAccept } from "./acceptance.js";
 import { runCheck, type Check } from "./checks.js";
-import { composeTurn, followUp, newConversationNote, repeatNudge, reviewBrief, STOP_PROMPT, WHERE_PROMPT, workerBrief, workflowBrief, type Inbound } from "./conductor/briefs.js";
+import { formatSnapshot, resolveRollover, shouldRollOver, type RolloverConfig } from "./conductor/snapshot.js";
+import { composeTurn, followUp, lostConversationNote, newConversationNote, repeatNudge, rolloverNote, reviewBrief, STOP_PROMPT, WHERE_PROMPT, workerBrief, workflowBrief, type Inbound } from "./conductor/briefs.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { guiDir, nodeScript } from "./config.js";
 import { McpHub, type McpTool, type McpTuning } from "./mcp/upstream.js";
@@ -161,6 +162,8 @@ export interface GatewayOptions {
   /** How many times failing checks go back to the worker before the failure is reported. Default 1. */
   maxFixRounds?: number;
   watch?: Watch;
+  /** When a long, idle conductor session is replaced by a fresh one. See `RolloverConfig` for the defaults. */
+  conductorRollover?: Partial<RolloverConfig>;
   review?: ReviewPolicy;
   /** Where pull requests are opened. Default: GitHub through the gh command. */
   pullRequests?: PullRequestProvider;
@@ -461,7 +464,13 @@ export class Gateway {
     mcp: [] as string[],
     /** Lines for its next turn, as for a worker. */
     notices: [] as string[],
+    /** How long the current session has grown: turns taken, when the last one ended, and the latest context use it reported. */
+    turns: 0,
+    lastTurnAt: undefined as number | undefined,
+    contextUsed: undefined as number | undefined,
+    contextSize: undefined as number | undefined,
   };
+  private readonly rollover: RolloverConfig;
 
   private readonly themes: ThemeStore;
   /** Appearance is a setting, not history: it is pushed to listeners but never stored or replayed. */
@@ -480,6 +489,7 @@ export class Gateway {
     this.trustMode = options.trustMode ?? "standard";
     this.models = { conductor: options.conductorModel };
     this.alwaysHuman = new Set(options.alwaysHuman ?? DEFAULT_ALWAYS_HUMAN);
+    this.rollover = resolveRollover(options.conductorRollover);
     this.rules = new RuleStore(options.rulesFile ?? join(options.projectRoot, ".tacet", "rules.json"));
     this.schedules = new ScheduleStore(options.schedulesFile ?? join(options.projectRoot, ".tacet", "schedules.json"));
     this.files = new FileTracker({
@@ -696,7 +706,7 @@ export class Gateway {
     const { storage } = this.options;
     const stored = await storage.list<StoredWorker>("workers");
     const cards = await storage.list<{ card: Card; action?: CardAction }>("cards");
-    const conductor = await storage.get<{ sessionId?: string; queue: Inbound[]; fresh?: boolean }>("conductor", "state");
+    const conductor = await storage.get<{ sessionId?: string; queue: Inbound[]; fresh?: boolean; turns?: number; lastTurnAt?: number; contextUsed?: number; contextSize?: number }>("conductor", "state");
     if (stored.length === 0 && cards.length === 0 && !conductor) return;
 
     for (const entry of await storage.list<LedgerEntry>("ledger")) this.ledger.set(entry.task, entry);
@@ -741,6 +751,10 @@ export class Gateway {
     if (conductor && this.options.conductorProfile) {
       this.conductor.resumeId = conductor.sessionId;
       this.conductor.fresh = conductor.fresh ?? false;
+      this.conductor.turns = conductor.turns ?? 0;
+      this.conductor.lastTurnAt = conductor.lastTurnAt;
+      this.conductor.contextUsed = conductor.contextUsed;
+      this.conductor.contextSize = conductor.contextSize;
       this.conductor.queue.push(...conductor.queue);
     }
 
@@ -872,6 +886,7 @@ export class Gateway {
       conductor.held = undefined;
       conductor.text = "";
       conductor.fresh = true;
+      this.resetGrowth();
       // Saved before returning, so a restart from here on cannot resume the old session.
       await this.saveConductor();
       if (conductor.state === "failed") this.setConductorState("idle");
@@ -2418,6 +2433,10 @@ export class Gateway {
       sessionId: this.conductor.session?.sessionId ?? this.conductor.resumeId,
       queue: this.conductor.queue,
       fresh: this.conductor.fresh || undefined,
+      turns: this.conductor.turns || undefined,
+      lastTurnAt: this.conductor.lastTurnAt,
+      contextUsed: this.conductor.contextUsed,
+      contextSize: this.conductor.contextSize,
     });
   }
 
@@ -3902,6 +3921,63 @@ export class Gateway {
     this.emit({ type: "conductor.state", state, error });
   }
 
+  private resetGrowth(): void {
+    const conductor = this.conductor;
+    conductor.turns = 0;
+    conductor.lastTurnAt = undefined;
+    conductor.contextUsed = undefined;
+    conductor.contextSize = undefined;
+  }
+
+  /**
+   * Where things stand, from the gateway's own state, for a conductor that starts without a memory of it.
+   * `queued` is what the coming prompt will carry anyway, so those human messages are not repeated as history.
+   */
+  private async conductorSnapshot(recent: number, queued: Inbound[]): Promise<string> {
+    const messages: Array<{ from: "human" | "conductor"; text: string }> = [];
+    if (recent > 0) {
+      await this.eventChain;
+      const events = await this.options.storage.listEvents();
+      const pending = queued.flatMap((item) => (item.from === "human" ? [item.text] : []));
+      for (let i = events.length - 1; i >= 0 && messages.length < recent; i -= 1) {
+        const event = events[i]!;
+        if (event.type === "chat.cleared") break;
+        if (event.type !== "chat.message") continue;
+        const at = event.from === "human" ? pending.indexOf(event.text) : -1;
+        if (at >= 0) pending.splice(at, 1);
+        else messages.unshift({ from: event.from, text: event.text });
+      }
+    }
+    return formatSnapshot({
+      tasks: [...this.ledger.values()],
+      workers: [...this.live.values()].map((w) => w.info).filter(isOpen),
+      cards: [...this.cards.values()].filter((c) => c.status === "open").map((c) => ({ id: c.id, title: c.title })),
+      pullRequests: [...this.prs.values()].filter((pr) => pr.state === "open"),
+      messages,
+    });
+  }
+
+  /**
+   * Replaces the conductor's session with a fresh one: the next turn opens it with the brief and a snapshot.
+   * The human's chat is untouched. Only called between turns.
+   */
+  private async rollOverConductor(reason: "turns" | "context"): Promise<void> {
+    const conductor = this.conductor;
+    const old = conductor.session;
+    const turns = conductor.turns;
+    conductor.session = undefined;
+    conductor.resumeId = undefined;
+    conductor.first = true;
+    this.resetGrowth();
+    // A failure to close is not a reason to keep the long session, as with a clear.
+    await old?.close().catch(() => {});
+    if (conductor.clearing) return;
+    conductor.queue.unshift({ from: "system", text: rolloverNote(await this.conductorSnapshot(8, conductor.queue)) });
+    // Saved before the new session opens, so a restart from here on cannot resume the old one.
+    await this.saveConductor();
+    this.emit({ type: "conductor.rollover", turns, reason });
+  }
+
   private async openConductor(): Promise<AgentSession> {
     this.setConductorState("starting");
     const conductorProfile = this.profile(this.options.conductorProfile!);
@@ -3926,6 +4002,9 @@ export class Gateway {
                 this.emit({ type: "chat.delta", text: "\n" });
               }
               this.emit({ type: "conductor.tool", title: update.title, status: update.status });
+            } else if (update.kind === "usage") {
+              this.conductor.contextUsed = update.usage.contextUsed ?? this.conductor.contextUsed;
+              this.conductor.contextSize = update.usage.contextSize ?? this.conductor.contextSize;
             }
           },
           onLog: () => {},
@@ -3950,14 +4029,14 @@ export class Gateway {
       session = await start(resumeId).catch(() => undefined);
       this.conductor.first = !session;
       if (!session) {
-        // The earlier conversation is gone, so the new conductor is told where things stand.
-        const tasks = [...this.ledger.keys()];
-        this.conductor.queue.unshift({
-          from: "system",
-          text: `Tacet was restarted and your earlier conversation could not be restored. Call worker_list to see the workers that are still open${tasks.length ? `, and ledger_read for your notes on: ${tasks.join(", ")}` : ""}.`,
-        });
+        // The earlier conversation is gone, so the new conductor is given where things stand.
+        this.resetGrowth();
+        this.conductor.queue.unshift({ from: "system", text: lostConversationNote(await this.conductorSnapshot(8, this.conductor.queue)) });
       }
-    } else this.conductor.first = true;
+    } else {
+      this.conductor.first = true;
+      this.resetGrowth();
+    }
     session ??= await start();
     this.conductor.session = session;
     await this.saveConductor();
@@ -3977,6 +4056,12 @@ export class Gateway {
     const conductor = this.conductor;
     try {
       while (conductor.queue.length > 0 && !conductor.clearing) {
+        // A long session is replaced between turns, never during one; the new session below picks up the note this queues.
+        if ((conductor.session || conductor.resumeId) && !conductor.fresh) {
+          const reason = shouldRollOver(conductor, this.rollover, Date.now());
+          if (reason) await this.rollOverConductor(reason);
+          if (conductor.clearing) break;
+        }
         const session = conductor.session ?? (await this.openConductor());
         // A clear that began while the session was opening: what is queued waits for the new conversation.
         if (conductor.clearing) break;
@@ -3989,9 +4074,8 @@ export class Gateway {
         const items = conductor.queue.splice(0);
         conductor.activeRuns = new Set(items.map(runOf).filter((id): id is string => id !== undefined && this.runs.has(id)));
         if (conductor.fresh) {
-          const workers = [...this.live.values()].filter((w) => isOpen(w.info)).length;
-          const cards = [...this.cards.values()].filter((c) => c.status === "open").length;
-          items.unshift({ from: "system", text: newConversationNote(workers, cards) });
+          // The human asked for a new conversation, so the old messages are not replayed.
+          items.unshift({ from: "system", text: newConversationNote(await this.conductorSnapshot(0, items)) });
           conductor.fresh = false;
         }
         for (const text of conductor.notices.splice(0)) items.push({ from: "system", text });
@@ -4004,6 +4088,8 @@ export class Gateway {
         const { stopReason } = await Promise.race([session.prompt(prompt), died]);
         conductor.held = undefined;
         if (this.closing) return;
+        conductor.turns += 1;
+        conductor.lastTurnAt = Date.now();
         if (!conductor.clearing) await this.saveConductor();
         const reply = conductor.text.trim() || `(the conductor ended its turn with stop reason "${stopReason}" and no reply)`;
         this.emit({ type: "chat.message", from: "conductor", text: reply });

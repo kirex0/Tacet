@@ -399,6 +399,8 @@ export type GatewayEventBody =
   | { type: "chat.block"; block: ChatBlock }
   /** The human started a new conversation. The conductor remembers nothing before this point. */
   | { type: "chat.cleared" }
+  /** Tacet replaced a long, idle conductor session with a fresh one. The chat is not cleared; the human sees no break. */
+  | { type: "conductor.rollover"; turns: number; reason: "turns" | "context" }
   | { type: "conductor.tool"; title: string; status?: string }
   | { type: "conductor.state"; state: ConductorState; error?: string }
   | { type: "card.raised"; card: Card }

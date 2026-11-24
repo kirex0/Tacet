@@ -246,8 +246,16 @@ export type Inbound =
   | { from: "system"; text: string; run?: string };
 
 /** Placed before the first messages of a conversation the human started anew. */
-export const newConversationNote = (workers: number, cards: number): string =>
-  `The human started a new conversation. You have no memory of the earlier one. There are ${workers} open workers and ${cards} open decision cards. Call worker_list, and ledger_read for your notes, before you act.`;
+export const newConversationNote = (snapshot: string): string =>
+  `The human started a new conversation. You have no memory of the earlier one, and its messages are not repeated here.\n\n${snapshot}`;
+
+/** Placed before the queued items when Tacet restarted and the conductor's earlier conversation could not be resumed. */
+export const lostConversationNote = (snapshot: string): string =>
+  `Tacet was restarted and your earlier conversation could not be restored.\n\n${snapshot}`;
+
+/** Placed before the queued items when Tacet replaced a long, idle conductor session by itself. */
+export const rolloverNote = (snapshot: string): string =>
+  `Tacet started a fresh session for you because the earlier one had grown long. The human saw no break in the chat. Carry on from the snapshot below.\n\n${snapshot}`;
 
 /** Everything that arrived since the conductor's last turn, as one prompt. */
 export function composeTurn(items: Inbound[], first: boolean): string {
