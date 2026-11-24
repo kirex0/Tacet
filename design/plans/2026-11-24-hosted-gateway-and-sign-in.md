@@ -195,6 +195,7 @@ export const SESSION_COOKIE = "tacet_session";
 interface GatewayOptions { server?: ServerSettings; publicAuth?: AuthProvider }  // constructor throws if server is set without publicAuth
 authenticate(token: string | undefined, via?: "local" | "public"): Promise<Principal | null>;  // default "local"
 get publicUrl(): string | undefined;
+get publicAuth(): AuthProvider | undefined;
 
 // test/fixtures/hosted.ts
 export function raw(port: number, method: string, path: string, headers?: Record<string, string>, body?: string): Promise<{ status: number; headers: IncomingHttpHeaders; body: string }>;
@@ -420,6 +421,8 @@ export const BEARER_SECONDS = 60 * 60;
 export function sessionCookie(settings: ServerSettings, token: string, maxAge: number): string;  // the Set-Cookie value
 export function handleSession(gateway: Gateway, auth: HostedAuth, settings: ServerSettings, req: IncomingMessage, res: ServerResponse, path: string): Promise<boolean>;
 ```
+
+The public branch of `createApi` offers these routes only when `gateway.publicAuth` is a `HostedAuth`; with any other provider they fall through to 404. The tests here start the gateway with a real `HostedAuth` built from `settingsFor()` and `fakeIssuer()`.
 
 `loginCodes` becomes `Map<string, { expires: number; principal?: Principal }>`. Local sign-in links keep their five minutes and carry no principal, so `redeemLoginCode` behaves as now.
 
@@ -651,8 +654,10 @@ test("a message to a worker and a stop request are recorded", async () => {
   await api("POST", `/v1/workers/${id}/messages`, { text: "go on" });
   await api("POST", `/v1/workers/${id}/stop`, { now: true });
   const log = await events();
-  assert.deepEqual(log.find((e) => e.type === "worker.message"), { type: "worker.message", workerId: id, text: "go on", actor: { userId: "u1", name: "Uma" }, seq: any, at: any });
-  assert.equal(log.find((e) => e.type === "worker.stop_requested")?.now, true);
+  const said = log.find((e) => e.type === "worker.message")!;
+  assert.deepEqual([said.workerId, said.text, said.actor], [id, "go on", { userId: "u1", name: "Uma" }]);
+  const stop = log.find((e) => e.type === "worker.stop_requested")!;
+  assert.deepEqual([stop.workerId, stop.now, stop.actor?.userId], [id, true, "u1"]);
 });
 test("rule, model and schedule changes name who made them", async () => { /* one API call each; each event's actor.userId is "u1" */ });
 test("answering a card names the person and keeps the old by field", async () => {
@@ -660,7 +665,8 @@ test("answering a card names the person and keeps the old by field", async () =>
   assert.equal(answered.by, "human"); assert.equal(answered.actor?.userId, "u1");
 });
 test("issuing a pass records a sign-in for that user", async () => {
-  assert.deepEqual((await events()).find((e) => e.type === "session.started"), { type: "session.started", method: "pass", actor: { userId: "u7" }, seq: any, at: any });
+  const started = (await events()).find((e) => e.type === "session.started")!;
+  assert.deepEqual([started.method, started.actor], ["pass", { userId: "u7" }]);
 });
 test("the local listener records the local user", async () => { /* chat through gateway.url with the local token: actor is { userId: "local" } */ });
 test("both front ends ignore event types they do not know", () => {
@@ -854,3 +860,45 @@ test("a taken public port leaves no record", async () => { /* listen() rejects; 
 - [ ] **Step 3: Add `HOSTED.md` to `files` in `package.json` and an entry to `CHANGELOG.md`.**
 - [ ] **Step 4: Run** `npm test` and `npm run typecheck`. Expected: PASS.
 - [ ] **Step 5: Commit**: "Document hosted mode and its security notes".
+
+---
+
+### Task 11: Check token verification against AWS Emulator's Cognito (optional, Linux)
+
+This task confirms an assumption the spec could not: that AWS Emulator's Cognito issues tokens `HostedAuth` accepts. It needs the emulator running as in `reports/AWS mock setup guide.md`. Skip it where no emulator is available; nothing else depends on it.
+
+**Files:**
+- Create: `test/cloud/cognito-emulator.test.ts`
+- Modify: `package.json` (`devDependencies`: `@aws-sdk/client-cognito-identity-provider`; script `"test:cloud": "node --import tsx --test test/cloud/*.test.ts"`). Do not add the file to `npm test`.
+
+**Interfaces:**
+- Consumes: `HostedAuth` (Task 3).
+
+The test is skipped unless `TACET_AWS_EMULATOR` is `1`. It reads the endpoint from `AWS_ENDPOINT_URL`, and Node must have been started with `NODE_EXTRA_CA_CERTS` pointing at the emulator's `ca.pem`.
+
+- [ ] **Step 1: Write the test.**
+
+```ts
+const skip = process.env.TACET_AWS_EMULATOR === "1" ? false : "set TACET_AWS_EMULATOR=1";
+test("a token from the emulator's Cognito is accepted", { skip }, async () => {
+  // With the SDK client: CreateUserPool, CreateUserPoolClient (ALLOW_ADMIN_USER_PASSWORD_AUTH), CreateGroup "tacet",
+  // AdminCreateUser, AdminSetUserPassword (Permanent: true), AdminAddUserToGroup, AdminInitiateAuth (ADMIN_USER_PASSWORD_AUTH).
+  const idToken = auth.AuthenticationResult!.IdToken!;
+  const issuer = `${process.env.AWS_ENDPOINT_URL}/${poolId}`;
+  const hosted = new HostedAuth({
+    issuers: [{ issuer, audience: clientId, require: [{ claim: "cognito:groups", contains: ["tacet"] }] }],
+    sessionSecret: randomBytes(32), publicUrl: "http://tacet.test",
+  });
+  const verdict = await hosted.check(idToken);
+  assert.equal(verdict.ok, true);
+  assert.equal(verdict.ok && verdict.source, "site");
+});
+test("a user outside the group is not allowed", { skip }, async () => {
+  // a second user, not added to the group
+  assert.deepEqual(await hosted.check(otherIdToken), { ok: false, reason: "not_allowed" });
+});
+```
+
+- [ ] **Step 2: Run** `TACET_AWS_EMULATOR=1 npm run test:cloud` in a shell set up for the emulator. Expected: PASS.
+- [ ] **Step 3: If it fails,** do not change `HostedAuth` to suit the emulator. Record what differed (the issuer value, the key address, a claim) in the "Testing against AWS Emulator's Cognito" part of `HOSTED.md`, and adjust only the test's settings if the difference is a setting.
+- [ ] **Step 4: Commit**: "Add an optional check of sign-in against the AWS mock".
