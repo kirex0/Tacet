@@ -7,6 +7,7 @@ import type { Gateway } from "../gateway.js";
 import type { Principal } from "../providers/auth.js";
 import { HostedAuth } from "../providers/hosted-auth.js";
 import { readJson, sendJson, type RouteHandler } from "./http.js";
+import { handleLogin, isLoginRoute } from "./login.js";
 import { handleSession } from "./session.js";
 import type { ServerSettings } from "./settings.js";
 
@@ -46,7 +47,7 @@ class HttpError extends Error {
 
 const bearerFrom = (req: IncomingMessage): string | undefined => /^Bearer (.+)$/.exec(req.headers.authorization ?? "")?.[1];
 
-function cookieFrom(req: IncomingMessage, wanted: string): string | undefined {
+export function cookieFrom(req: IncomingMessage, wanted: string): string | undefined {
   for (const part of (req.headers.cookie ?? "").split(";")) {
     const [name, ...rest] = part.trim().split("=");
     if (name === wanted) return decodeURIComponent(rest.join("="));
@@ -133,21 +134,22 @@ function createPublicApi(gateway: Gateway, staticDir: string, settings: ServerSe
   const base = settings.basePath;
   const ancestors = settings.frameAncestors.length > 0 ? settings.frameAncestors.join(" ") : "'none'";
   const pagePolicy = `default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors ${ancestors}`;
-  const signInUrl = settings.signInUrl;
+  // The sign-in routes need the provider that mints Tacet's own tokens; with another provider they are not offered.
+  const hosted = gateway.publicAuth instanceof HostedAuth ? gateway.publicAuth : undefined;
+  const login = hosted !== undefined && settings.login !== undefined;
+  const signInUrl = settings.signInUrl ?? (login ? `${settings.publicUrl}/auth/login` : undefined);
   const meta = {
     api: 1,
     mode: "hosted",
     signIn: {
       tokens: settings.issuers.length > 0,
       passes: settings.serverKeyHashes.length > 0,
-      login: settings.login !== undefined,
+      login,
       ...(signInUrl ? { signInUrl } : {}),
     },
     frameAncestors: settings.frameAncestors,
   };
   const fail = (res: ServerResponse, status: number, error: string) => sendJson(res, status, { ok: false, error });
-  // The sign-in routes need the provider that mints Tacet's own tokens; with another provider they are not offered.
-  const hosted = gateway.publicAuth instanceof HostedAuth ? gateway.publicAuth : undefined;
 
   return async (req, res, url) => {
     const method = req.method ?? "GET";
@@ -192,8 +194,14 @@ function createPublicApi(gateway: Gateway, staticDir: string, settings: ServerSe
       }
     }
 
-    // Sign-in routes: /auth/<code>, POST /v1/passes, POST /v1/session/end. They read the path by its segments, as `routeOf` does.
+    // Sign-in routes: /auth/<code>, POST /v1/passes, POST /v1/session/end, and with login settings GET /auth/login
+    // and GET /auth/callback. They read the path by its segments, as `routeOf` does.
     if (hosted && (await handleSession(gateway, hosted, settings, req, res, path))) return true;
+    if (login && hosted && (await handleLogin(hosted, settings, req, res, path, inner))) return true;
+    if (!login && isLoginRoute(method, path)) {
+      fail(res, 404, "not found");
+      return true;
+    }
 
     // 5. Discovery, with no sign-in.
     if (method === "GET" && path === "/v1/meta") {

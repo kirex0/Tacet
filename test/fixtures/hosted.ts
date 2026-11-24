@@ -3,7 +3,7 @@
  * server settings without a file, and a gateway with both listeners on free ports.
  */
 import { execFileSync } from "node:child_process";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, request, type IncomingHttpHeaders, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -141,14 +141,20 @@ export async function startHosted(options: { settings?: Partial<ServerSettings>;
 const FAKE_HMAC_SECRET = new TextEncoder().encode("fake-issuer-hmac-secret-not-a-site-key");
 
 /**
- * A sign-in service on 127.0.0.1: a discovery document at `/.well-known/openid-configuration`
- * and its keys at `/jwks`. `routes` maps a path to its handler, so more endpoints can be added.
+ * A sign-in service on 127.0.0.1: a discovery document at `/.well-known/openid-configuration`,
+ * its keys at `/jwks`, and a redirect sign-in that needs no user: `/authorize` sends the browser
+ * straight back with `?code=<code>&state=<state>`, and `/token` trades the code (checking the PKCE
+ * verifier and the redirect address) for an `id_token` carrying the nonce. `nextUser` sets the
+ * claims of the next `id_token`; `tamper` breaks the state or the nonce of the next round trip.
+ * `routes` maps a path to its handler, so more endpoints can be added.
  */
 export async function fakeIssuer(): Promise<{
   issuer: string;
   sign(claims: Record<string, unknown>, options?: { expiresIn?: number; alg?: string; kid?: string }): Promise<string>;
   rotate(): Promise<void>;
   setDown(down: boolean): void;
+  nextUser(claims: Record<string, unknown>): void;
+  tamper(what: "state" | "nonce"): void;
   close(): Promise<void>;
 }> {
   let key: { kid: string; privateKey: CryptoKey; jwk: JWK };
@@ -165,9 +171,63 @@ export async function fakeIssuer(): Promise<{
     res.writeHead(200, { "content-type": "application/json" });
     res.end(JSON.stringify(body));
   };
+  let user: Record<string, unknown> = { sub: "u0" };
+  let tampered: "state" | "nonce" | undefined;
+  const codes = new Map<string, { clientId: string; redirectUri: string; challenge: string; nonce: string; claims: Record<string, unknown>; tamperNonce: boolean }>();
   const routes = new Map<string, (req: IncomingMessage, res: ServerResponse) => void>([
-    ["/.well-known/openid-configuration", (_req, res) => json(res, { issuer, jwks_uri: `${issuer}/jwks` })],
+    [
+      "/.well-known/openid-configuration",
+      (_req, res) =>
+        json(res, {
+          issuer,
+          jwks_uri: `${issuer}/jwks`,
+          authorization_endpoint: `${issuer}/authorize`,
+          token_endpoint: `${issuer}/token`,
+          response_types_supported: ["code"],
+          code_challenge_methods_supported: ["S256"],
+          id_token_signing_alg_values_supported: ["RS256"],
+        }),
+    ],
     ["/jwks", (_req, res) => json(res, { keys: [key.jwk] })],
+    [
+      "/authorize",
+      (req, res) => {
+        const query = new URL(req.url ?? "/", issuer).searchParams;
+        const redirectUri = query.get("redirect_uri");
+        const ok = query.get("response_type") === "code" && query.get("code_challenge_method") === "S256" && query.get("client_id") && query.get("code_challenge") && query.get("nonce");
+        if (!redirectUri || !ok) return void res.writeHead(400).end();
+        const code = randomBytes(16).toString("hex");
+        codes.set(code, { clientId: query.get("client_id")!, redirectUri, challenge: query.get("code_challenge")!, nonce: query.get("nonce")!, claims: user, tamperNonce: tampered === "nonce" });
+        const back = new URL(redirectUri);
+        back.searchParams.set("code", code);
+        back.searchParams.set("state", tampered === "state" ? `${query.get("state")}-changed` : (query.get("state") ?? ""));
+        tampered = undefined;
+        res.writeHead(302, { location: back.href }).end();
+      },
+    ],
+    [
+      "/token",
+      (req, res) => {
+        const chunks: Buffer[] = [];
+        req.on("data", (chunk: Buffer) => chunks.push(chunk));
+        req.on("end", () => {
+          const form = new URLSearchParams(Buffer.concat(chunks).toString("utf8"));
+          const grant = codes.get(form.get("code") ?? "");
+          codes.delete(form.get("code") ?? "");
+          const challenge = createHash("sha256").update(form.get("code_verifier") ?? "").digest("base64url");
+          if (!grant || form.get("grant_type") !== "authorization_code" || form.get("redirect_uri") !== grant.redirectUri || challenge !== grant.challenge) {
+            res.writeHead(400, { "content-type": "application/json" });
+            return void res.end(JSON.stringify({ error: "invalid_grant" }));
+          }
+          const now = Math.floor(Date.now() / 1000);
+          const claims = { iss: issuer, aud: grant.clientId, iat: now, exp: now + 300, ...grant.claims, nonce: grant.tamperNonce ? `${grant.nonce}-changed` : grant.nonce };
+          void new SignJWT(claims)
+            .setProtectedHeader({ alg: "RS256", kid: key.kid, typ: "JWT" })
+            .sign(key.privateKey)
+            .then((idToken) => json(res, { access_token: "fake-access-token", token_type: "Bearer", expires_in: 300, id_token: idToken }));
+        });
+      },
+    ],
   ]);
   const server = createServer((req, res) => {
     const route = routes.get(new URL(req.url ?? "/", issuer).pathname);
@@ -190,6 +250,12 @@ export async function fakeIssuer(): Promise<{
     rotate: newKey,
     setDown(value) {
       down = value;
+    },
+    nextUser(claims) {
+      user = claims;
+    },
+    tamper(what) {
+      tampered = what;
     },
     close: () =>
       new Promise<void>((resolve, reject) => {
