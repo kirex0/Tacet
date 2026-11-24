@@ -688,7 +688,8 @@ Bug reports, fixes and reports from other platforms and agents are welcome. See 
 - In local mode the gateway listens on loopback only. The API needs a session cookie from a one-time sign-in link, or a bearer token, and requests from other origins or with a non-loopback `Host` header are refused.
 - Hosted mode is off unless you name a server settings file. Nothing in `.tacet/config.json` can turn it on or loosen a check, and the terminal UI is always local.
 - Anyone allowed on a hosted gateway can make agents run commands on its machine, with its logins and tokens. A shared gateway is for a team that trusts its members; people with their own credentials get a gateway each. Put it behind HTTPS.
-- Hosted sessions and tokens cannot be ended early: they end at expiry, or for everyone when the session secret is changed.
+- Hosted sessions and tokens cannot be ended early: they end at expiry, or for everyone when the session secret is changed. A session secret kept in a file is readable by agents running as the same account, so change it when you remove a person.
+- In hosted mode `policy.mcpSources` limits the MCP servers Tacet runs, not those an agent loads from its own configuration files.
 - Each agent session gets its own token for calling back into the gateway, on a loopback listener the public one never serves. A worker's token cannot use conductor tools.
 - A new rule always needs your confirmation, so text in a ticket or a worker's report cannot install a standing instruction.
 

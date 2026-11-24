@@ -24,7 +24,7 @@ In hosted mode the gateway runs two listeners:
 
 The public listener binds the `port` in the server settings (default 4747), not the port written in `publicUrl`. Behind a proxy the two usually differ. `--port`, `TACET_PORT` and the project's `.tacet/config.json` do not move it in hosted mode. If you pass `--port` together with a settings file, `tacet` prints a notice and ignores it. A port that is already taken is an error; the gateway does not pick another one.
 
-`tacet open` in hosted mode prints the public address and does not make a local sign-in link. `tacet mcp list`, `tacet mcp test` and `tacet doctor` show the company layer when you name a settings file with `--server-config` or `TACET_SERVER_CONFIG`.
+`tacet open` in hosted mode prints the public address and does not make a local sign-in link. `tacet mcp list`, `tacet mcp test` and `tacet doctor` show the company layer when you name a settings file with `--server-config` or `TACET_SERVER_CONFIG`. They load the whole file, so the session secret (and any client secret) it names must be available to them too. `tacet mcp list` also names each server's personal secrets. An empty `--server-config ""` is an error, not local mode.
 
 ## Put it behind HTTPS
 
@@ -32,7 +32,9 @@ The public listener binds the `port` in the server settings (default 4747), not 
 
 The proxy must pass the `Host` header through unchanged. The gateway refuses any request whose `Host` is not the host in `publicUrl` or one of `additionalHosts`. The one exception is `GET <base>/healthz`, which answers `ok` without signing in so a load balancer can probe it.
 
-When the address is `https://`, the session cookie is marked `Secure`.
+When the address is `https://`, the session cookie is marked `Secure`. When `publicUrl` is `http://`, the cookie has no `Secure` flag, and a browser sends it over plain HTTP. `tacet serve` and `tacet start` print a warning at start when `publicUrl` is `http://` and its host is not `127.0.0.1`, `localhost` or `[::1]`.
+
+The public listener answers 400 to a request whose target does not start with exactly one `/`, such as `//x/v1/state` or a full address. Such a target could be read as a host name, so a proxy's path rules and Tacet could disagree about what is asked for.
 
 ## Settings reference
 
@@ -67,12 +69,12 @@ Each entry in `auth.issuers`:
 | `audience` | The value tokens must be issued for. | required |
 | `audienceClaim` | The claim that must equal `audience`: `aud` or `client_id`. | `aud` |
 | `jwksUri` | The address of the service's signing keys. Use it for a service with no discovery document. | found from the issuer's discovery document |
-| `userClaim` | The claim that holds the user's id. | `sub` |
+| `userClaim` | The claim that holds the user's id. Use a claim the service assigns and the user cannot change, such as `sub`. | `sub` |
 | `nameClaim` | The claim that holds the user's display name. | `name` |
 | `require` | A list of claim rules. Every rule must pass. Each rule has a `claim` and exactly one of `equals` (a text claim equal to one of these) or `contains` (a list claim holding at least one of these). | none |
 | `allowAnyUser` | `true` lets every user of this service in. | none |
 
-An issuer needs a non-empty `require` list, or `allowAnyUser: true` written in so many words. Matching on an email domain is not offered, because a suffix match on an unverified email would let strangers in. Use a group or role claim.
+An issuer needs a non-empty `require` list, or `allowAnyUser: true` written in so many words, but not both. Each issuer is listed once. `sessionSecretEnv` and `clientSecretEnv` must be shaped like the name of an environment variable (letters, digits and `_`, not starting with a digit); anything else is refused without being repeated, in case a secret was typed there by mistake. Matching on an email domain is not offered, because a suffix match on an unverified email would let strangers in. Use a group or role claim.
 
 `auth.login` turns on redirect sign-in:
 
@@ -94,7 +96,7 @@ Each entry in `standard.rules` has `text` (required), `scope` (`all`, `tag:<name
 | Pass | Your website has a server. It asks Tacet for a pass for the signed-in user and sends the browser to the pass's address. | A session cookie |
 | Redirect sign-in | A team opens Tacet directly, with no website around it and no server code. | A session cookie |
 
-You can turn on more than one. `GET /v1/meta` answers without signing in and reports which methods are on, and nothing more.
+You can turn on more than one. `GET /v1/meta` answers without signing in. It returns the API version, the mode (`hosted`), which sign-in methods are on (site tokens, passes, redirect sign-in), `signInUrl` when there is one, and `frameAncestors`.
 
 ## Sign in with a site token
 
@@ -134,13 +136,21 @@ What to set for Cognito:
 - The issuer is `https://cognito-idp.<region>.amazonaws.com/<pool id>`.
 - A Cognito access token carries the app id in `client_id` and has no `aud`, so an issuer for access tokens uses `"audienceClaim": "client_id"`. An ID token carries it in `aud`, which is the default.
 - Group membership arrives as a list in `cognito:groups`, so use `contains`.
-- The person's id is `sub` unless you set `userClaim`. This is also the id that `owners` lists.
+- The person's id is `sub` unless you set `userClaim`. This is also the id that `owners` lists. Keep `userClaim` on a claim the service assigns and the user cannot edit. `owners` lists bare user ids, so a claim a user can change, such as an unverified email, would let one person take another's id.
 
 Limits:
 
 - The service's discovery document must name exactly the `issuer` you wrote. A trailing slash that differs is refused, and it shows only as every token being invalid.
 - After a key rotation at the sign-in service, new tokens can be refused for up to 5 seconds. Tacet fetches the keys again when it meets an unknown key, but not more often than that.
-- Tacet does not say why a token was refused. A bad token and a good token that fails `require` or `owners` both get 401 "not signed in".
+- A token that is not valid (a bad signature, the wrong issuer or audience, expired, junk) or no token gets 401 "not signed in". A valid token for someone the settings do not let in, because they fail `require` or are not in `owners`, gets 403 "not allowed to use this Tacet". Tacet does not say more than that.
+- An event stream (`GET /v1/events`) ends when the token it was opened with expires; the page signs in again and reconnects. A site token accepted inside the one-minute clock allowance gets one more minute rather than being closed at once.
+
+### If every token is refused
+
+- The `issuer` must be spelled exactly as the service's discovery document names it. A trailing slash matters.
+- The gateway must trust the service's certificate. For the emulator, start Node with `NODE_EXTRA_CA_CERTS` pointing at its `ca.pem`.
+- The audience and `audienceClaim` must match the kind of token you send: Cognito puts the app id in `client_id` on an access token and in `aud` on an ID token.
+- The user must be in the group, or have the claim, that `require` asks for. If they are not, the answer is 403, not 401.
 
 ## Sign in with a pass
 
@@ -286,13 +296,15 @@ The `issuer` must be the address in the emulator's discovery document, character
 TACET_AWS_EMULATOR=1 npm run test:cloud
 ```
 
+The settings example above checks access tokens, so its issuer uses `"audienceClaim": "client_id"`. The optional check signs in with an ID token, whose app id is in `aud`. Both are valid ways to set up an issuer; use the one that matches the tokens you send.
+
 Without `TACET_AWS_EMULATOR=1` the test is skipped. Before it creates anything it checks that the AWS account is the emulator's `000000000000` and that `AWS_ENDPOINT_URL` is this machine, and it deletes its user pool afterwards.
 
 If it fails, do not change the sign-in code to suit the emulator. Write down what differed (the issuer, the key address, a claim) in this section, and change only a setting if the difference is a setting. The result of a run is not yet recorded here, so the statement above that this has not been run still stands.
 
 ## Owners
 
-By default a gateway belongs to everyone the sign-in rules allow. List user ids in `owners` and only those people get in, even with a valid token or a pass. Use this for a gateway that is one person's. The id is the one the sign-in service puts in `userClaim` (default `sub`), or the `userId` your server gives when it buys a pass.
+By default a gateway belongs to everyone the sign-in rules allow. List user ids in `owners` and only those people get in, even with a valid token or a pass. Use this for a gateway that is one person's. The id is the one the sign-in service puts in `userClaim` (default `sub`), or the `userId` your server gives when it buys a pass. Choose a `userClaim` the user cannot change; see [Sign in with a site token](#sign-in-with-a-site-token).
 
 ## Company standards
 
@@ -358,7 +370,7 @@ What `personalSecrets` does in this version:
 - A personal key is therefore personal because the gateway is: start each person's gateway with that person's key. A person who has not set it sees the server unavailable with the reason "JIRA_TOKEN is not set". It does not fall back to anyone else's key.
 - Saving a key in the GUI, and filling it from a secret store, are not here yet.
 
-Company rules are shown as the company's on the Rules page, with no Remove button, and they are never written to the project's `.tacet/rules.json`. The project's own rules keep working beside them.
+Company rules are shown as the company's on the Rules page, with no Remove button, and they are never written to the project's `.tacet/rules.json`. The project's own rules keep working beside them. Only the settings file can make a rule the company's: a rule in `.tacet/rules.json` that says it is the company's is treated as the project's own, and can be removed.
 
 ### Which MCP servers may run: `policy.mcpSources`
 
@@ -370,6 +382,8 @@ Company rules are shown as the company's on the Rules page, with no Remove butto
 
 This setting limits which servers may run. It does not stop people supplying their own keys for the company's servers.
 
+It governs the MCP servers Tacet itself runs and offers to its agents. It does not stop an agent loading MCP servers from its own configuration files: Claude Code or Kiro can still start servers from a `.mcp.json` committed to the repository, or from the person's home folder. To prevent that, control the agents' own configuration on the machine as well.
+
 ## Security notes
 
 - **Anyone allowed on a gateway can make agents run commands on its machine, with its logins and tokens.** That is what the gateway is for. Signing in does not make a person safe to trust.
@@ -377,7 +391,9 @@ This setting limits which servers may run. It does not stop people supplying the
 - **People with their own credentials get a gateway each.** Use `owners` to name the one person a gateway belongs to, and start it with that person's keys.
 - **Sessions and Tacet tokens cannot be ended early.** A session cookie lasts 8 hours and a bearer token lasts 1 hour. `POST /v1/session/end` only clears the cookie in that browser. Changing the session secret ends all of them at once, for everyone.
 - **Put the gateway behind HTTPS.** Without it a cookie or a token can be read on the way. Do not expose the public listener on plain HTTP.
-- **Keep every secret out of the settings file.** The file names an environment variable or a file. Secrets are never logged, never put in events and never returned by the API. Keep the file's secrets readable only by the account that runs Tacet.
+- **Keep every secret out of the settings file.** The file names an environment variable or a file. Tacet never logs a secret, never puts one in an event of its own and never returns one from the API. An agent that reads a secret can still repeat it in a chat message, which is an event, so the next point matters.
+- **Agents run as the gateway's own account.** The gateway that serves removes the variables it read the session secret and the client secret from, before any agent, check or MCP server starts, so they cannot read them from the environment. (`tacet start` keeps them only until the background gateway has them.) A secret kept in a file is different: it stays readable by agents running as the same operating-system account. Whoever holds the session secret can make a Tacet token for any user id, so when you remove a person from a gateway, change the session secret.
+- **`company-only` covers Tacet's servers, not the agents' own.** An agent can still load MCP servers from its own configuration files, such as a committed `.mcp.json` or the person's home folder.
 - **A pass address and a server key are credentials while they are live.** The address works once for 60 seconds. The key works until you remove its hash.
 - **Local mode is not weakened.** In local mode the gateway listens on loopback only, and nothing in a repository can loosen that.
 
