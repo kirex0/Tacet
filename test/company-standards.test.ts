@@ -150,6 +150,12 @@ test("a company server starts with no approval card", async () => {
   assert.deepEqual(openCards(gateway).map((c) => c.title), ['Allow the MCP server "other" from this project?']);
 });
 
+test("the conductor's mcp_list says where each server was declared", async () => {
+  const { gateway } = await open({ standardMcp: { db: entry }, project: { other: entry } });
+  const listed = (await gateway.handleTool({ role: "conductor" }, "mcp_list", {})) as { servers: Array<{ name: string; source: string }> };
+  assert.deepEqual(Object.fromEntries(listed.servers.map((s) => [s.name, s.source])), { db: "company", other: "project" });
+});
+
 test("a project or personal entry cannot take a company server's name", () => {
   const { declarations } = loadMcpDeclarations({ db: entry }, userFileWith({ db: entry }), { entries: { db: entry }, sources: "all" });
   assert.deepEqual(declarations.map((d) => [d.source, d.blocked]), [["company", undefined], ["project", "overridden"], ["user", "overridden"]]);

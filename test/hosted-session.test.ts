@@ -87,7 +87,14 @@ test("a pass expires after 60 seconds", async (t) => {
 
 test("an unknown or malformed code is refused", async () => {
   assert.equal((await raw(port, "GET", `/auth/${"0".repeat(32)}`, h)).status, 403);
-  assert.notEqual((await raw(port, "GET", "/auth/short", h)).status, 302);
+  // A malformed code is not the pass route at all: it gets the same static answer as the GUI's own page
+  // (the app shell, or 503 while the GUI is not built), and no cookie.
+  const short = await raw(port, "GET", "/auth/short", h);
+  const shell = await raw(port, "GET", "/", h);
+  assert.equal(short.status, shell.status);
+  assert.ok(short.status === 200 || short.status === 503, `/auth/short gave ${short.status}`);
+  assert.equal(short.body, shell.body);
+  assert.equal(short.headers["set-cookie"], undefined);
 });
 
 test("a local sign-in code and a pass do not redeem each other", async () => {
@@ -219,5 +226,18 @@ test("an event stream on the public listener ends when its token expires; one on
   } finally {
     hosted.drop();
     local.drop();
+  }
+});
+
+test("the page for a spent sign-in link may be framed only by the sites named", async () => {
+  const spent = await raw(port, "GET", `/auth/${"0".repeat(32)}`, h);
+  assert.equal(spent.status, 403);
+  assert.equal(spent.headers["content-security-policy"], "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'");
+  const framed = await start({ frameAncestors: ["https://portal.example"] });
+  try {
+    const r = await raw(framed.port, "GET", `/auth/${"0".repeat(32)}`, h);
+    assert.match(String(r.headers["content-security-policy"]), /frame-ancestors https:\/\/portal\.example$/);
+  } finally {
+    await framed.close();
   }
 });

@@ -28,7 +28,7 @@ import type { Gateway } from "./gateway.js";
 import { SqliteStorage } from "./providers/sqlite.js";
 import { detectCapabilities, motionSignals, queryBackground } from "./theme/detect.js";
 import { createGateway, databasePath, parseFlags, resolveSettings, serverConfigPath } from "./settings.js";
-import { loadServerSettings } from "./server/settings.js";
+import { loadServerSettings, plainHttpWarning } from "./server/settings.js";
 
 const { flags, rest } = parseFlags(process.argv.slice(2));
 const COMMANDS = ["serve", "start", "stop", "open", "init", "doctor", "mcp", "theme", "status", "help", "version"];
@@ -107,11 +107,13 @@ Flags: --conductor <profile>  --worker <profile|ask>  --trust <ask|standard|trus
       return 0;
 
     case "start": {
-      const passThrough = (["conductor", "worker", "trust", "port", "conductorModel", "serverConfig"] as const).map((name) => [name, name.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)] as const).flatMap(([name, flag]) => (flags[name] ? [`--${flag}`, flags[name]!] : []));
-      // A settings error is better met here, in the terminal, than in the log of a process that exits.
       const file = serverConfigPath(flags);
-      if (file) loadServerSettings(file);
+      // In hosted mode the port flag is ignored; it is said here, once, and not passed on to say again.
+      const passThrough = (["conductor", "worker", "trust", ...(file ? [] : ["port" as const]), "conductorModel", "serverConfig"] as const).map((name) => [name, name.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)] as const).flatMap(([name, flag]) => (flags[name] ? [`--${flag}`, flags[name]!] : []));
+      // A settings error is better met here, in the terminal, than in the log of a process that exits.
+      const warning = file ? plainHttpWarning(loadServerSettings(file)) : undefined;
       noteIgnoredPort();
+      if (warning) console.error(warning);
       return startBackground(projectRoot, passThrough);
     }
 
@@ -182,6 +184,9 @@ Flags: --conductor <profile>  --worker <profile|ask>  --trust <ask|standard|trus
       if (await refuseIfRunning()) return 1;
       noteIgnoredPort();
       const { gateway, settings, token, server } = createGateway(flags, { hosted: true });
+      // A background gateway's start already warned in the terminal.
+      const warning = server && !flags.detached ? plainHttpWarning(server) : undefined;
+      if (warning) console.error(warning);
       await gateway.listen();
       const withdraw = register(gateway, token, Boolean(flags.detached));
       console.log(server ? `Tacet gateway listening on ${server.publicUrl} (hosted)` : `Tacet gateway listening on ${gateway.url}`);

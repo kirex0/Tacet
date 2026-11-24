@@ -16,7 +16,7 @@ import type * as Jose from "jose";
 import type * as OpenIdClient from "openid-client";
 import type { Gateway } from "../gateway.js";
 import type { HostedAuth } from "../providers/hosted-auth.js";
-import { cookieFrom } from "./api.js";
+import { cookieFrom } from "./credentials.js";
 import { SESSION_SECONDS, sessionCookie } from "./session.js";
 import type { ServerSettings } from "./settings.js";
 

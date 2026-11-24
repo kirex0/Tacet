@@ -12,7 +12,10 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { mcpCommand } from "../src/commands/mcp.js";
 import { announce, findRunning, stateFile } from "../src/commands/background.js";
+import { createHash } from "node:crypto";
 import { nodeScript } from "../src/config.js";
+import { HostedAuth } from "../src/providers/hosted-auth.js";
+import { raw } from "./fixtures/hosted.js";
 import { EnvSecrets } from "../src/providers/secrets.js";
 import { createGateway, parseFlags, serverConfigPath } from "../src/settings.js";
 
@@ -45,6 +48,20 @@ test("the flag wins over the variable, and neither means local", () => {
   assert.equal(serverConfigPath({}, {}), undefined);
 });
 
+test("an empty --server-config is an error, not local mode or the variable", async () => {
+  assert.throws(() => serverConfigPath({ serverConfig: "" }, { TACET_SERVER_CONFIG: "b.json" }), /--server-config needs the path of a server settings file/);
+  assert.deepEqual(parseFlags(["serve", "--server-config", ""]).flags, { serverConfig: "" });
+  await assert.rejects(
+    run(process.execPath, ["--import", import.meta.resolve("tsx"), cli, "serve", "--conductor", "mock", "--server-config", "", "--cwd", repo], { windowsHide: true, env: process.env, timeout: 60_000 }),
+    (error: { code?: number; stdout?: string; stderr?: string }) => {
+      assert.equal(error.code, 1);
+      assert.match(error.stderr ?? "", /--server-config needs the path of a server settings file/);
+      assert.doesNotMatch(`${error.stdout}`, /listening/);
+      return true;
+    },
+  );
+});
+
 test("--server-config is parsed", () => {
   assert.deepEqual(parseFlags(["serve", "--server-config", "x.json"]), { flags: { serverConfig: "x.json" }, rest: ["serve"] });
 });
@@ -66,13 +83,23 @@ test("a hosted gateway is found by the same-machine commands, through its loopba
   }
 });
 
-test("hosted mode is owner-checked: the sign-in provider is built with the owners", async () => {
+test("hosted mode is owner-checked: someone who is not an owner is refused", async () => {
   const owned = join(repo, "owned.json");
-  writeFileSync(owned, JSON.stringify({ publicUrl: "http://tacet.test", port: 0, owners: ["ann"], sessionSecretEnv: "TACET_TEST_SESSION_SECRET", auth: { serverKeys: ["a".repeat(64)] } }));
+  writeFileSync(owned, JSON.stringify({ publicUrl: "http://tacet.test", port: 0, owners: ["ann"], sessionSecretEnv: "TACET_TEST_SESSION_SECRET", auth: { serverKeys: [createHash("sha256").update("server-key").digest("hex")] } }));
   const { gateway, server } = createGateway({ cwd: repo, serverConfig: owned, memory: true }, { hosted: true });
-  assert.deepEqual(server?.owners, ["ann"]);
-  assert.deepEqual((gateway.publicAuth as unknown as { owners?: string[] }).owners, ["ann"]);
-  await gateway.shutdown();
+  try {
+    assert.deepEqual(server?.owners, ["ann"]);
+    await gateway.listen();
+    const pass = (userId: string) => raw(gateway.publicPort!, "POST", "/v1/passes", { host: "tacet.test", authorization: "Bearer server-key" }, JSON.stringify({ userId }));
+    assert.equal((await pass("bob")).status, 403);
+    const ann = await pass("ann");
+    assert.equal(ann.status, 200);
+    assert.equal(await gateway.authenticate(JSON.parse(ann.body).result.token, "public").then((p) => p?.userId), "ann");
+    // The provider itself checks the owners: it will not make a token for bob either.
+    await assert.rejects((gateway.publicAuth as HostedAuth).mint({ userId: "bob", tenantId: "t" }, 60), /not an owner/);
+  } finally {
+    await gateway.shutdown();
+  }
 });
 
 test("broken server settings stop the start and leave no record", async () => {
@@ -106,6 +133,8 @@ test("a taken public port stops tacet serve and leaves no record", async () => {
       (error: { code?: number; stdout?: string; stderr?: string }) => {
         assert.notEqual(error.code, 0);
         assert.doesNotMatch(`${error.stdout}${error.stderr}`, /Open this one-time sign-in link/);
+        assert.match(error.stderr ?? "", new RegExp(`port ${port} is already in use`));
+        assert.doesNotMatch(error.stderr ?? "", /Secure/, "a public address on this machine needs no warning");
         return true;
       },
     );
@@ -124,6 +153,14 @@ test("a settings error on the command line is printed and exits 1", async () => 
       return true;
     },
   );
+});
+
+test("tacet mcp list names a company server's personal secrets", async () => {
+  const entries = { jira: { command: process.execPath, args: ["server.js"], description: "the company's tracker", env: { T: "${env:JIRA_TOKEN}", U: "${env:JIRA_URL}" }, personalSecrets: ["JIRA_TOKEN"] } };
+  const lines: string[] = [];
+  await mcpCommand(["list"], { projectRoot: repo, project: undefined, userFile: join(repo, "no-user.json"), approvalsFile: join(repo, "no-approvals.json"), company: { entries, sources: "all" }, out: (line) => lines.push(line) });
+  assert.ok(lines.includes("jira: personal secrets JIRA_TOKEN: each person supplies their own; they are never shared"), lines.join("\n"));
+  assert.equal(lines.join("\n").includes("JIRA_URL: each"), false);
 });
 
 test("tacet mcp list shows the company's servers only when the company layer is passed", async () => {
@@ -255,6 +292,54 @@ test("tacet start keeps the secret variables for its child, and the child remove
     assert.match(leak?.reason ?? "", /^TACET_A2_START, TACET_A2_START_CLIENT are not set$/);
   } finally {
     await tacet("stop").catch(() => undefined);
+    rmSync(project, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
+
+/** A port something else is listening on, for a start that must fail quickly. Returns it and what frees it. */
+async function takenPort(): Promise<{ port: number; free(): Promise<void> }> {
+  const blocker = createServer();
+  await new Promise<void>((resolve) => blocker.listen(0, "127.0.0.1", resolve));
+  return { port: (blocker.address() as { port: number }).port, free: () => new Promise<void>((resolve) => blocker.close(() => resolve())) };
+}
+
+test("a plain-http public address that is not this machine is warned about once", async () => {
+  const { port, free } = await takenPort();
+  const plain = join(repo, "plain-http.json");
+  writeFileSync(plain, JSON.stringify({ publicUrl: "http://tacet.test", port, sessionSecretEnv: "TACET_TEST_SESSION_SECRET", auth: { serverKeys: ["a".repeat(64)] } }));
+  try {
+    await assert.rejects(
+      run(process.execPath, ["--import", import.meta.resolve("tsx"), cli, "serve", "--conductor", "mock", "--server-config", plain, "--cwd", repo], { windowsHide: true, env: process.env, timeout: 60_000 }),
+      (error: { stderr?: string }) => {
+        const warnings = (error.stderr ?? "").split("\n").filter((line) => /publicUrl is http:\/\/ .*no Secure flag/.test(line));
+        assert.equal(warnings.length, 1, error.stderr ?? "");
+        return true;
+      },
+    );
+  } finally {
+    await free();
+  }
+});
+
+test("tacet start --port with a settings file says once that the port is ignored", async () => {
+  const { port, free } = await takenPort();
+  const project = mkdtempSync(join(tmpdir(), "tacet-hosted-port-once-"));
+  execFileSync("git", ["-C", project, "init", "-b", "main"]);
+  const taken = join(project, "taken.json");
+  writeFileSync(taken, JSON.stringify({ publicUrl: "http://127.0.0.1:1", port, sessionSecretEnv: "TACET_TEST_SESSION_SECRET", auth: { serverKeys: ["a".repeat(64)] } }));
+  try {
+    await assert.rejects(
+      run(process.execPath, ["--import", import.meta.resolve("tsx"), cli, "start", "--conductor", "mock", "--port", "48126", "--server-config", taken, "--cwd", project], { windowsHide: true, env: process.env, timeout: 90_000 }),
+      (error: { code?: number; stdout?: string; stderr?: string }) => {
+        assert.equal(error.code, 1);
+        const output = `${error.stdout}${error.stderr}`;
+        assert.match(output, new RegExp(`port ${port} is already in use`), "the child's failure is shown");
+        assert.equal(output.split("--port is ignored in hosted mode").length - 1, 1, output);
+        return true;
+      },
+    );
+  } finally {
+    await free();
     rmSync(project, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 });

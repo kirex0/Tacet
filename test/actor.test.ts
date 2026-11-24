@@ -111,11 +111,28 @@ test("a chat message through the API names its sender", async () => {
   assert.deepEqual((await events()).find((e) => e.type === "chat.message" && e.from === "human")?.actor, uma);
 });
 
-test("the conductor's own messages name nobody", async () => {
-  (gateway as any).emit({ type: "chat.message", from: "conductor", text: "hi" });
-  const said = (await events()).filter((e) => e.type === "chat.message" && e.from === "conductor");
-  assert.ok(said.length > 0);
-  assert.ok(said.every((e) => !("actor" in e)));
+test("an interrupt names who asked, and the conductor's own reply names nobody", async () => {
+  const before = (await events()).length;
+  await api("POST", "/chat/messages", { text: "think about it" });
+  const busy = Date.now() + 10_000;
+  while (!(gateway as any).conductor.busy && Date.now() < busy) await new Promise((resolve) => setTimeout(resolve, 20));
+  await api("POST", "/chat/interrupt", {});
+  const reply = Date.now() + 10_000;
+  const said = () => events().then((log) => log.slice(before).filter((e) => e.type === "chat.message" && e.from === "conductor"));
+  while ((await said()).length === 0 && Date.now() < reply) await new Promise((resolve) => setTimeout(resolve, 20));
+  const replies = await said();
+  // The gateway wrote this reply itself when the turn ended: it is the conductor's, not Uma's.
+  assert.equal(replies.length, 1);
+  assert.match(replies[0]!.text, /stop reason "cancelled"/);
+  assert.equal("actor" in replies[0]!, false);
+  const asked = (await events()).slice(before).filter((e) => e.type === "conductor.interrupt_requested");
+  assert.deepEqual(asked.map((e) => e.actor), [uma]);
+});
+
+test("an interrupt from inside the gateway names nobody and emits nothing", async () => {
+  const before = (await events()).length;
+  await gateway.interruptConductor();
+  assert.equal((await events()).slice(before).some((e) => e.type === "conductor.interrupt_requested"), false);
 });
 
 test("a message to a worker and a stop request are recorded", async () => {
@@ -200,7 +217,7 @@ test("the local listener records the local user", async () => {
   assert.deepEqual(sent.actor, { userId: "local" });
 });
 
-test("the people's words are in worker.message, and nothing else secret is", async () => {
+test("no token and no server key reach the event log", async () => {
   const log = JSON.stringify(await events());
   assert.equal(log.includes(umaToken), false);
   assert.equal(log.includes("server-key"), false);
@@ -261,6 +278,7 @@ test("both front ends ignore event types they do not know", async () => {
   const unknown = [
     { type: "worker.message", workerId: "w1", text: "private words", actor: uma },
     { type: "worker.stop_requested", workerId: "w1", now: false, actor: uma },
+    { type: "conductor.interrupt_requested", actor: uma },
     { type: "session.started", method: "pass", actor: uma },
   ];
   // The web GUI's reducer changes nothing but its place in the log.
@@ -314,4 +332,21 @@ test("both front ends ignore event types they do not know", async () => {
   } finally {
     app.unmount();
   }
+});
+
+test("a stop asked for a worker that is already stopped records nothing", async () => {
+  const id = await worker();
+  await gateway.stopWorker(id, { now: true });
+  const before = (await events()).length;
+  await api("POST", `/workers/${id}/stop`, { now: true });
+  assert.equal((await events()).slice(before).some((e) => e.type === "worker.stop_requested"), false);
+});
+
+test("a rule saved from a card names the person who answered it", async () => {
+  const proposed = (await gateway.handleTool({ role: "conductor" }, "rule_set", { text: "use tabs", scope: "all" })) as { pending_card: string };
+  const before = (await events()).length;
+  await api("POST", `/cards/${proposed.pending_card}/answer`, { optionId: "accept" });
+  const changed = (await events()).slice(before).filter((e) => e.type === "rule.changed");
+  assert.deepEqual(changed.map((e) => e.actor), [uma]);
+  assert.ok(gateway.listRules().some((rule) => rule.text === "use tabs"));
 });

@@ -7,16 +7,14 @@ import type { Gateway } from "../gateway.js";
 import type { Principal } from "../providers/auth.js";
 import { HostedAuth } from "../providers/hosted-auth.js";
 import { COMPANY_RULE_FIXED } from "../rules/store.js";
+import { bearerFrom, cookieFrom, SESSION_COOKIE } from "./credentials.js";
 import { readJson, sendJson, type RouteHandler } from "./http.js";
 import { handleLogin, isLoginRoute } from "./login.js";
-import { handleSession } from "./session.js";
+import { handleSession, pagePolicy } from "./session.js";
 import type { ServerSettings } from "./settings.js";
 
 /** Which listener an API serves: the loopback one, or the public one of hosted mode with its settings. */
 export type ApiAccess = { kind: "local" } | { kind: "public"; settings: ServerSettings };
-
-/** The session cookie of the public listener. It holds a Tacet token, never the site's. */
-export const SESSION_COOKIE = "tacet_session";
 
 /**
  * Browsers scope cookies by host, not port, so two gateways on one machine would overwrite
@@ -44,16 +42,6 @@ class HttpError extends Error {
   constructor(readonly status: number, message: string) {
     super(message);
   }
-}
-
-const bearerFrom = (req: IncomingMessage): string | undefined => /^Bearer (.+)$/.exec(req.headers.authorization ?? "")?.[1];
-
-export function cookieFrom(req: IncomingMessage, wanted: string): string | undefined {
-  for (const part of (req.headers.cookie ?? "").split(";")) {
-    const [name, ...rest] = part.trim().split("=");
-    if (name === wanted) return decodeURIComponent(rest.join("="));
-  }
-  return undefined;
 }
 
 function tokenFrom(req: IncomingMessage): string | undefined {
@@ -133,8 +121,7 @@ export function createApi(gateway: Gateway, staticDir: string, access: ApiAccess
  */
 function createPublicApi(gateway: Gateway, staticDir: string, settings: ServerSettings): RouteHandler {
   const base = settings.basePath;
-  const ancestors = settings.frameAncestors.length > 0 ? settings.frameAncestors.join(" ") : "'none'";
-  const pagePolicy = `default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors ${ancestors}`;
+  const policy = pagePolicy(settings);
   // The sign-in routes need the provider that mints Tacet's own tokens; with another provider they are not offered.
   const hosted = gateway.publicAuth instanceof HostedAuth ? gateway.publicAuth : undefined;
   const login = hosted !== undefined && settings.login !== undefined;
@@ -173,6 +160,11 @@ function createPublicApi(gateway: Gateway, staticDir: string, settings: ServerSe
     const inner = new URL(url.href);
     inner.pathname = url.pathname.slice(base.length) || "/";
     const path = inner.pathname;
+    // The internal tool endpoints live on the loopback listener only; here they are not found, by any method or spelling.
+    if (path.split("/").find(Boolean) === "internal") {
+      fail(res, 404, "not found");
+      return true;
+    }
 
     // 4. Origin: Tacet's own, or a site allowed to call with a bearer token. Those get headers naming that site, never cookies.
     const origin = req.headers.origin;
@@ -244,7 +236,7 @@ function createPublicApi(gateway: Gateway, staticDir: string, settings: ServerSe
       return true;
     }
 
-    if (method === "GET") return serveStatic(staticDir, path, res, pagePolicy);
+    if (method === "GET") return serveStatic(staticDir, path, res, policy);
     return false;
   };
 }

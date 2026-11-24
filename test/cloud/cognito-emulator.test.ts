@@ -21,10 +21,17 @@ const GROUP = "tacet";
 const MEMBER = "tacet-check-member";
 const OUTSIDER = "tacet-check-outsider";
 
-/** Runs `aws <args>` and returns trimmed stdout. Errors carry the CLI's stderr, never the arguments' output. */
+/** The emulator's address, checked to be this machine before any `aws` call is made. */
+let endpoint = "";
+
+/**
+ * Runs `aws <args>` against the emulator and returns trimmed stdout. The endpoint is passed on every call, so a
+ * service-specific override or a profile setting cannot send one elsewhere. Errors carry the CLI's stderr, never the arguments' output.
+ */
 async function aws(...args: string[]): Promise<string> {
+  if (!endpoint) throw new Error("aws was called before the emulator's address was checked. Nothing was created.");
   try {
-    const { stdout } = await run("aws", args, { maxBuffer: 4 * 1024 * 1024 });
+    const { stdout } = await run("aws", ["--endpoint-url", endpoint, ...args], { maxBuffer: 4 * 1024 * 1024 });
     return stdout.trim();
   } catch (error) {
     const e = error as NodeJS.ErrnoException & { stderr?: string };
@@ -34,7 +41,6 @@ async function aws(...args: string[]): Promise<string> {
 }
 
 describe("AWS Emulator Cognito", () => {
-  let endpoint = "";
   let poolId = "";
   let clientId = "";
   let memberToken = "";
@@ -45,11 +51,18 @@ describe("AWS Emulator Cognito", () => {
     if (skip) return;
     const raw = process.env.AWS_ENDPOINT_URL;
     if (!raw) throw new Error("TACET_AWS_EMULATOR=1 is set but AWS_ENDPOINT_URL is not. Point the shell at the emulator first (HOSTED.md, Running the optional check). Nothing was created.");
-    endpoint = raw.replace(/\/+$/, "");
+    const address = raw.replace(/\/+$/, "");
     let host: string;
-    try { host = new URL(endpoint).hostname; } catch { throw new Error(`AWS_ENDPOINT_URL is not a valid address (${raw}). Nothing was created.`); }
+    try { host = new URL(address).hostname; } catch { throw new Error(`AWS_ENDPOINT_URL is not a valid address (${raw}). Nothing was created.`); }
     if (host !== "127.0.0.1" && host !== "localhost") throw new Error(`AWS_ENDPOINT_URL points at ${host}, not at this machine. This check only runs against the emulator. Nothing was created.`);
-    const account = await aws("sts", "get-caller-identity", "--query", "Account", "--output", "text");
+    endpoint = address;
+    let account: string;
+    try {
+      account = await aws("sts", "get-caller-identity", "--query", "Account", "--output", "text");
+    } catch (error) {
+      if ((error as Error).message.includes("command was not found")) throw error;
+      throw new Error(`${(error as Error).message}\nIs the emulator running at ${endpoint}? Nothing was created.`);
+    }
     if (account !== EMULATOR_ACCOUNT) throw new Error(`The AWS account is "${account}", not the emulator's ${EMULATOR_ACCOUNT}. This may be real AWS. Nothing was created.`);
 
     poolId = await aws("cognito-idp", "create-user-pool", "--pool-name", `tacet-check-${randomBytes(4).toString("hex")}`, "--query", "UserPool.Id", "--output", "text");

@@ -154,7 +154,7 @@ export interface GatewayOptions {
   schedulesFile?: string;
   /** How often schedules are checked. Default 30 seconds. */
   scheduleTickMs?: number;
-  /** Preferred port for the API and GUI. Default: any free port. In hosted mode, the public port when the settings name none. */
+  /** Preferred port for the API and GUI. Default: any free port. Not used in hosted mode: the public port comes from the server settings (default 4747). */
   port?: number;
   /** Hosted mode: a second, public listener with these settings. The loopback listener then takes any free port. */
   server?: ServerSettings;
@@ -715,7 +715,8 @@ export class Gateway {
   }
 
   /** Stops the conductor's current turn. Queued messages are kept. */
-  async interruptConductor(_actor?: Actor): Promise<void> {
+  async interruptConductor(actor?: Actor): Promise<void> {
+    if (actor) this.emit({ type: "conductor.interrupt_requested", actor });
     if (this.conductor.busy) await this.conductor.session?.cancel().catch(() => {});
   }
 
@@ -1394,8 +1395,8 @@ export class Gateway {
    */
   stopWorker(workerId: string, options: { now?: boolean; actor?: Actor } = {}): Promise<void> {
     const worker = this.worker(workerId);
-    if (options.actor) this.emit({ type: "worker.stop_requested", workerId, now: options.now === true, actor: options.actor });
     if (!isOpen(worker.info)) return Promise.resolve();
+    if (options.actor) this.emit({ type: "worker.stop_requested", workerId, now: options.now === true, actor: options.actor });
     if (worker.stop) {
       if (options.now) worker.abortSummary?.();
       return worker.stop;
@@ -2057,6 +2058,7 @@ export class Gateway {
           servers: this.mcp.list().map((s) => ({
             name: s.name,
             description: s.description,
+            source: s.source,
             runs: s.runs,
             status: s.status,
             reason: s.reason ?? null,

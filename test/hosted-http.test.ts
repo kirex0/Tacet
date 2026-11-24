@@ -55,6 +55,13 @@ test("no credentials is 401 and the local token is not accepted here", async () 
 
 test("the internal endpoints are not on the public listener", async () => {
   assert.equal((await raw(port, "POST", "/internal/tool", { ...h, ...auth }, "{}")).status, 404);
+  for (const path of ["/internal/tool", "/internal", "/internal/", "/internal//tool/", "/internal/anything"]) {
+    for (const method of ["GET", "POST"]) {
+      const r = await raw(port, method, path, { ...h, ...auth }, method === "POST" ? "{}" : undefined);
+      assert.equal(r.status, 404, `${method} ${path}`);
+      assert.deepEqual(JSON.parse(r.body), { ok: false, error: "not found" }, `${method} ${path}`);
+    }
+  }
 });
 
 test("machine-only routes are refused in public and served on loopback", async () => {

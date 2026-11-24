@@ -395,6 +395,7 @@ export type GatewayEventBody =
   | { type: "worker.message"; workerId: string; text: string; actor?: Actor }
   /** A person asked for a worker to be stopped, through the API. */
   | { type: "worker.stop_requested"; workerId: string; now: boolean; actor?: Actor }
+  | { type: "conductor.interrupt_requested"; actor?: Actor }
   /** Someone signed in: a pass was issued for them, or the redirect sign-in completed. */
   | { type: "session.started"; method: "pass" | "login"; actor: Actor };
 

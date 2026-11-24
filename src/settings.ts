@@ -152,8 +152,12 @@ export function resolveSettings(flags: Flags): Resolved {
   };
 }
 
-/** The server settings file named by the flag, else by TACET_SERVER_CONFIG. Undefined means local mode. */
+/**
+ * The server settings file named by the flag, else by TACET_SERVER_CONFIG. Undefined means local mode.
+ * An empty flag is a mistake, not a request for local mode or for the variable's file.
+ */
 export function serverConfigPath(flags: Flags, env: NodeJS.ProcessEnv = process.env): string | undefined {
+  if (flags.serverConfig === "") throw new Error("--server-config needs the path of a server settings file");
   return flags.serverConfig || env.TACET_SERVER_CONFIG || undefined;
 }
 
@@ -193,7 +197,8 @@ export function createGateway(flags: Flags, options: { hosted?: boolean } = {}):
     modelAliases: config.modelAliases,
     // Not set for --memory: a throwaway run must not write the project's config.
     configFile: flags.memory ? undefined : configPath(settings.projectRoot),
-    port: Number(flags.port ?? process.env.TACET_PORT ?? config.port ?? 4747),
+    // Hosted mode puts the loopback listener on any free port and takes the public port from the server settings only.
+    ...(server ? {} : { port: Number(flags.port ?? process.env.TACET_PORT ?? config.port ?? 4747) }),
     maxWorkers: config.maxWorkers,
     alwaysHuman: config.alwaysHuman,
     budget: config.budget,

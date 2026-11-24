@@ -126,8 +126,8 @@ test("login checks an ID token, so the issuer must use aud and the app id as aud
   const withIssuer = (extra: object, clientId = "app") =>
     write({ ...good, auth: { issuers: [{ ...good.auth.issuers[0], ...extra }], login: { ...login, clientId } } });
   assert.equal(loadServerSettings(withIssuer({ audienceClaim: "aud" }), env).login?.clientId, "app");
-  assert.throws(() => loadServerSettings(withIssuer({ audienceClaim: "client_id" }), env), /audienceClaim.*"aud"|ID token/);
-  assert.throws(() => loadServerSettings(withIssuer({}, "other"), env), /audience.*clientId|ID token/);
+  assert.throws(() => loadServerSettings(withIssuer({ audienceClaim: "client_id" }), env), /the issuer's audienceClaim must be "aud" \(or unset\)/);
+  assert.throws(() => loadServerSettings(withIssuer({}, "other"), env), /the issuer's audience must equal auth\.login\.clientId/);
 });
 
 test("origins and frame ancestors are scheme, host and port only", () => {
@@ -168,4 +168,59 @@ test("a bad standard MCP entry is reported with the registry's own message", () 
 
 test("the MCP policy is one of three values", () => {
   assert.equal(loadServerSettings(write({ ...good, policy: { mcpSources: "company-only" } }), env).mcpSources, "company-only");
+});
+
+test("an issuer listed twice is refused", () => {
+  const issuer = good.auth.issuers[0];
+  assert.throws(() => loadServerSettings(write({ ...good, auth: { issuers: [issuer, { ...issuer, audience: "other" }] } }), env), /auth\.issuers\[1\]\.issuer is the same issuer as auth\.issuers\[0\]/);
+});
+
+test("allowAnyUser and a non-empty require list are not given together", () => {
+  const both = { ...good.auth.issuers[0], allowAnyUser: true };
+  assert.throws(() => loadServerSettings(write({ ...good, auth: { issuers: [both] } }), env), /auth\.issuers\[0\]: give a non-empty require list or allowAnyUser: true, not both/);
+  assert.doesNotThrow(() => loadServerSettings(write({ ...good, auth: { issuers: [{ ...both, require: [] }] } }), env));
+});
+
+test("a secret's variable name must look like one, and a value typed there is not repeated", () => {
+  const typed = "hunter2-is-my-password";
+  assert.throws(
+    () => loadServerSettings(write({ ...good, sessionSecretEnv: typed }), { ...env, [typed]: "x".repeat(40) }),
+    (e: Error) => /sessionSecretEnv must be the name of an environment variable/.test(e.message) && !e.message.includes(typed),
+  );
+  const login = { issuer: "https://id.example", clientId: "app", clientSecretEnv: "1BAD NAME" };
+  assert.throws(
+    () => loadServerSettings(write({ ...good, auth: { ...good.auth, issuers: [{ ...good.auth.issuers[0], audience: "app" }], login } }), env),
+    (e: Error) => /clientSecretEnv must be the name of an environment variable/.test(e.message) && !e.message.includes("1BAD NAME"),
+  );
+  assert.equal(loadServerSettings(write({ ...good, sessionSecretEnv: "_Tacet_2" }), { _Tacet_2: "s".repeat(40) }).secretEnv[0], "_Tacet_2");
+});
+
+test("every unknown key is reported, one line each, at every level", () => {
+  const issuer = { ...good.auth.issuers[0], colour: "red", size: 2 };
+  assert.throws(
+    () => loadServerSettings(write({ ...good, extra: 1, other: 2, auth: { issuers: [issuer], more: true }, policy: { a: 1, b: 2 } }), env),
+    (e: Error) => {
+      const lines = e.message.split("\n").slice(1).map((line) => line.trim());
+      for (const key of ['"extra"', '"other"', 'auth."more"', 'auth.issuers[0]."colour"', 'auth.issuers[0]."size"', 'policy."a"', 'policy."b"']) {
+        assert.equal(lines.filter((line) => line.startsWith(`${key} is not a setting`)).length, 1, key);
+      }
+      return true;
+    },
+  );
+  assert.throws(() => loadServerSettings(write({ ...good, standard: { rules: [{ text: "x", colour: "red" }] } }), env), /standard\.rules\[0\]\."colour" is not a setting/);
+  assert.throws(
+    () => loadServerSettings(write({ ...good, auth: { issuers: [{ ...good.auth.issuers[0], require: [{ claim: "hd", equals: ["x"], also: 1 }] }] } }), env),
+    /auth\.issuers\[0\]\.require\[0\]\."also" is not a setting/,
+  );
+  assert.throws(() => loadServerSettings(write({ ...good, auth: { ...good.auth, login: { issuer: "https://id.example", clientId: "app", colour: 1 } } }), env), /auth\.login\."colour" is not a setting/);
+});
+
+test("owners are non-empty user ids", () => {
+  assert.deepEqual(loadServerSettings(write({ ...good, owners: ["u1", "u2"] }), env).owners, ["u1", "u2"]);
+  for (const owners of ["u1", [""], [" "], [1], {}]) assert.throws(() => loadServerSettings(write({ ...good, owners }), env), /owners must be a list of non-empty user ids/);
+});
+
+test("bind is a non-empty address", () => {
+  assert.equal(loadServerSettings(write({ ...good, bind: "0.0.0.0" }), env).bind, "0.0.0.0");
+  for (const bind of ["", " ", 5]) assert.throws(() => loadServerSettings(write({ ...good, bind }), env), /bind must be a non-empty address/);
 });

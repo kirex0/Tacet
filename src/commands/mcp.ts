@@ -51,6 +51,9 @@ function list(options: McpCommandOptions): number {
   const head = ["NAME", "RUNS", "DECLARED IN", "STATUS", "DESCRIPTION"];
   const widths = head.map((h, i) => Math.max(h.length, ...rows.map((r) => r[i]!.length)));
   for (const row of [head, ...rows]) out(row.map((cell, i) => (i === row.length - 1 ? cell : cell.padEnd(widths[i]!))).join("  ").trimEnd());
+  const personal = servers.filter((s) => s.personalSecrets?.length);
+  if (personal.length > 0) out("");
+  for (const s of personal) out(`${s.name}: personal secrets ${s.personalSecrets!.join(", ")}: each person supplies their own; they are never shared`);
   return 0;
 }
 

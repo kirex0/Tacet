@@ -301,7 +301,21 @@ test("a base path and https shape the cookie, the return address and the redirec
 test("a sign-in service over plain http is used only on this machine", async () => {
   const remote: IssuerSettings = { issuer: "http://sign-in.example.invalid", audience: CLIENT_ID, allowAnyUser: true };
   const { port: remotePort } = await start({ issuers: [remote], login: { issuer: remote, clientId: CLIENT_ID, scopes: ["openid"] } });
-  const r = await raw(remotePort, "GET", "/auth/login", h);
+  // Every request the sign-in library makes goes through fetch: none may be sent to the plain-http service.
+  const real = globalThis.fetch;
+  const sent: string[] = [];
+  globalThis.fetch = ((input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
+    const address = input instanceof Request ? input.url : String(input);
+    if (new URL(address).hostname === "sign-in.example.invalid") sent.push(address);
+    return real(input, init);
+  }) as typeof fetch;
+  let r: Answer;
+  try {
+    r = await raw(remotePort, "GET", "/auth/login", h);
+  } finally {
+    globalThis.fetch = real;
+  }
+  assert.deepEqual(sent, [], "a request was sent to a sign-in service over plain http that is not on this machine");
   assert.equal(r.status, 503);
   assert.equal(r.body, "Sign-in did not complete. Try again.");
   assert.equal(r.headers["set-cookie"], undefined);

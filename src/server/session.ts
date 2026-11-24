@@ -10,7 +10,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Gateway } from "../gateway.js";
 import type { Principal } from "../providers/auth.js";
 import type { HostedAuth } from "../providers/hosted-auth.js";
-import { SESSION_COOKIE } from "./api.js";
+import { bearerFrom, SESSION_COOKIE } from "./credentials.js";
 import { readJson, sendJson } from "./http.js";
 import type { ServerSettings } from "./settings.js";
 
@@ -25,6 +25,12 @@ const MAX_FIELD = 256;
 /** The `Set-Cookie` value for a session token. A `maxAge` of 0 clears the cookie. */
 export function sessionCookie(settings: ServerSettings, token: string, maxAge: number): string {
   return `${SESSION_COOKIE}=${token}; HttpOnly; SameSite=Lax; Path=${settings.basePath || "/"}; Max-Age=${maxAge}${settings.secure ? "; Secure" : ""}`;
+}
+
+/** The content-security-policy of the public listener's pages: only the sites in frameAncestors may frame them. */
+export function pagePolicy(settings: Pick<ServerSettings, "frameAncestors">): string {
+  const ancestors = settings.frameAncestors.length > 0 ? settings.frameAncestors.join(" ") : "'none'";
+  return `default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors ${ancestors}`;
 }
 
 /** Whether `key` is one of the server keys, by comparing hashes in constant time against every one, so neither the key nor which one matched shows in the timing. */
@@ -76,7 +82,7 @@ export async function handleSession(
       }
     }
     if (!cookie) {
-      res.writeHead(403, { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" });
+      res.writeHead(403, { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store", "content-security-policy": pagePolicy(settings) });
       res.end("This sign-in link has expired or was already used.");
       return true;
     }
@@ -89,7 +95,7 @@ export async function handleSession(
 }
 
 async function buyPass(gateway: Gateway, auth: HostedAuth, settings: ServerSettings, req: IncomingMessage, res: ServerResponse): Promise<void> {
-  const key = /^Bearer (.+)$/.exec(req.headers.authorization ?? "")?.[1];
+  const key = bearerFrom(req);
   if (key === undefined || !isServerKey(settings, key)) return fail(res, 401, "not signed in");
   if (req.headers.origin !== undefined) return fail(res, 403, "this route is for servers, not browsers");
 

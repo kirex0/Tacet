@@ -55,13 +55,18 @@ const MCP_SOURCES: McpSources[] = ["all", "company-and-project", "company-only"]
 const DEFAULT_SCOPES = ["openid", "profile", "email"];
 const MIN_SECRET = 32;
 
-/** Names the first key of `value` that is not in `known`, as a problem line. */
-function unknownKey(where: string, value: Record<string, unknown>, known: string[]): string | undefined {
-  const key = Object.keys(value).find((k) => !known.includes(k));
-  if (key === undefined) return undefined;
-  const hint = key.toLowerCase().includes("secret") ? "; secrets are never written in this file, name an environment variable or a file instead" : "";
-  return `${where}"${key}" is not a setting (known: ${known.join(", ")})${hint}`;
+/** One problem line for each key of `value` that is not in `known`. */
+function unknownKeys(where: string, value: Record<string, unknown>, known: string[]): string[] {
+  return Object.keys(value)
+    .filter((key) => !known.includes(key))
+    .map((key) => {
+      const hint = key.toLowerCase().includes("secret") ? "; secrets are never written in this file, name an environment variable or a file instead" : "";
+      return `${where}"${key}" is not a setting (known: ${known.join(", ")})${hint}`;
+    });
 }
+
+/** The shape of an environment variable's name. A value that is not one is never repeated: it may be a secret typed in by mistake. */
+const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
 /** A value that is only scheme, host and optional port, in the form a browser sends as Origin. */
 function originOf(text: string): string | undefined {
@@ -114,10 +119,7 @@ export function loadServerSettings(file: string, env: NodeJS.ProcessEnv = proces
     problems.push("the file must contain a JSON object");
     return fail();
   }
-  const note = (problem: string | undefined) => {
-    if (problem) problems.push(problem);
-  };
-  note(unknownKey("", raw, TOP_LEVEL));
+  problems.push(...unknownKeys("", raw, TOP_LEVEL));
 
   // ---- public address
   let url: URL | undefined;
@@ -199,12 +201,18 @@ export function loadServerSettings(file: string, env: NodeJS.ProcessEnv = proces
   const auth = raw.auth;
   if (auth !== undefined && !isObject(auth)) problems.push("auth must be an object");
   else if (isObject(auth)) {
-    note(unknownKey("auth.", auth, AUTH_KEYS));
+    problems.push(...unknownKeys("auth.", auth, AUTH_KEYS));
     if (auth.issuers !== undefined && !Array.isArray(auth.issuers)) problems.push("auth.issuers must be a list");
-    else (auth.issuers as unknown[] | undefined)?.forEach((entry, index) => {
-      const found = readIssuer(entry, `auth.issuers[${index}]`, problems);
-      if (found) issuers.push(found);
-    });
+    else {
+      const seen = new Map<string, number>();
+      (auth.issuers as unknown[] | undefined)?.forEach((entry, index) => {
+        const name = isObject(entry) && typeof entry.issuer === "string" ? entry.issuer : undefined;
+        if (name !== undefined && seen.has(name)) problems.push(`auth.issuers[${index}].issuer is the same issuer as auth.issuers[${seen.get(name)}]: list each issuer once`);
+        else if (name !== undefined) seen.set(name, index);
+        const found = readIssuer(entry, `auth.issuers[${index}]`, problems);
+        if (found) issuers.push(found);
+      });
+    }
     if (auth.serverKeys !== undefined) {
       if (!Array.isArray(auth.serverKeys)) problems.push("auth.serverKeys must be a list");
       else {
@@ -228,7 +236,7 @@ export function loadServerSettings(file: string, env: NodeJS.ProcessEnv = proces
   const standard = raw.standard;
   if (standard !== undefined && !isObject(standard)) problems.push("standard must be an object");
   else if (isObject(standard)) {
-    note(unknownKey("standard.", standard, ["mcp", "rules"]));
+    problems.push(...unknownKeys("standard.", standard, ["mcp", "rules"]));
     if (standard.mcp !== undefined) {
       if (!isObject(standard.mcp)) problems.push("standard.mcp must be an object of servers by name");
       else {
@@ -251,7 +259,7 @@ export function loadServerSettings(file: string, env: NodeJS.ProcessEnv = proces
   const policy = raw.policy;
   if (policy !== undefined && !isObject(policy)) problems.push("policy must be an object");
   else if (isObject(policy)) {
-    note(unknownKey("policy.", policy, ["mcpSources"]));
+    problems.push(...unknownKeys("policy.", policy, ["mcpSources"]));
     if (policy.mcpSources !== undefined) {
       if (MCP_SOURCES.includes(policy.mcpSources as McpSources)) mcpSources = policy.mcpSources as McpSources;
       else problems.push(`policy.mcpSources must be one of: ${MCP_SOURCES.map((s) => `"${s}"`).join(", ")}`);
@@ -283,6 +291,13 @@ export function loadServerSettings(file: string, env: NodeJS.ProcessEnv = proces
   };
 }
 
+/** A warning for a plain-http public address that is not this machine: browsers would send the session cookie in the clear. */
+export function plainHttpWarning(settings: Pick<ServerSettings, "publicUrl">): string | undefined {
+  const url = new URL(settings.publicUrl);
+  if (url.protocol !== "http:" || ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname)) return undefined;
+  return `tacet: warning: publicUrl is http:// and not this machine, so the session cookie has no Secure flag and travels unencrypted; use https:// in front of Tacet.`;
+}
+
 /**
  * Removes the environment variables the settings read secrets from, so agents, checks and MCP servers
  * started later by this process cannot read them. Only the process that serves calls this, once its
@@ -305,8 +320,8 @@ function readSecret(label: string, envName: unknown, fileName: unknown, required
     return undefined;
   }
   if (envName !== undefined) {
-    if (!isText(envName)) {
-      problems.push(`${envKey} must be the name of an environment variable`);
+    if (typeof envName !== "string" || !ENV_NAME.test(envName)) {
+      problems.push(`${envKey} must be the name of an environment variable: letters, digits and _, not starting with a digit`);
       return undefined;
     }
     const value = env[envName];
@@ -335,8 +350,7 @@ function readIssuer(entry: unknown, where: string, problems: string[]): IssuerSe
     problems.push(`${where} must be an object`);
     return undefined;
   }
-  const unknown = unknownKey(`${where}.`, entry, ISSUER_KEYS);
-  if (unknown) problems.push(unknown);
+  problems.push(...unknownKeys(`${where}.`, entry, ISSUER_KEYS));
   const address = (key: "issuer" | "jwksUri") => {
     const value = entry[key];
     if (value === undefined && key === "jwksUri") return;
@@ -360,8 +374,7 @@ function readIssuer(entry: unknown, where: string, problems: string[]): IssuerSe
       entry.require.forEach((item, index) => {
         const spot = `${where}.require[${index}]`;
         if (!isObject(item)) return void problems.push(`${spot} must be an object`);
-        const unknownRule = unknownKey(`${spot}.`, item, ["claim", "equals", "contains"]);
-        if (unknownRule) problems.push(unknownRule);
+        problems.push(...unknownKeys(`${spot}.`, item, ["claim", "equals", "contains"]));
         if (!isText(item.claim)) problems.push(`${spot}.claim is required`);
         const lists = (["equals", "contains"] as const).filter((k) => item[k] !== undefined);
         if (lists.length !== 1) problems.push(`${spot} needs exactly one of equals and contains`);
@@ -373,6 +386,7 @@ function readIssuer(entry: unknown, where: string, problems: string[]): IssuerSe
       });
     }
   }
+  if (rules && rules.length > 0 && entry.allowAnyUser === true) problems.push(`${where}: give a non-empty require list or allowAnyUser: true, not both`);
   if ((!rules || rules.length === 0) && entry.allowAnyUser !== true) problems.push(`${where} needs a non-empty require list, or allowAnyUser: true to let any user of this issuer in`);
   return problems.length === before ? (entry as unknown as IssuerSettings) : undefined;
 }
@@ -383,8 +397,7 @@ function readLogin(value: unknown, issuers: IssuerSettings[], settingsFile: stri
     problems.push("auth.login must be an object");
     return undefined;
   }
-  const unknown = unknownKey("auth.login.", value, LOGIN_KEYS);
-  if (unknown) problems.push(unknown);
+  problems.push(...unknownKeys("auth.login.", value, LOGIN_KEYS));
   const issuer = typeof value.issuer === "string" ? issuers.find((i) => i.issuer === value.issuer) : undefined;
   if (!issuer) problems.push("auth.login.issuer must equal the issuer of one entry in auth.issuers");
   if (!isText(value.clientId)) problems.push("auth.login.clientId is required");
@@ -413,8 +426,7 @@ function readRule(entry: unknown, where: string, problems: string[]): StandardRu
     problems.push(`${where} must be an object`);
     return undefined;
   }
-  const unknown = unknownKey(`${where}.`, entry, RULE_KEYS);
-  if (unknown) problems.push(unknown);
+  problems.push(...unknownKeys(`${where}.`, entry, RULE_KEYS));
   if (!isText(entry.text)) problems.push(`${where}.text is required`);
   let scope = "all";
   if (entry.scope !== undefined) {
