@@ -1,6 +1,7 @@
 /** Passes and the session cookie: a site's server vouches for a user, a one-time address becomes a cookie. */
 import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
+import { request } from "node:http";
 import { after, before, test } from "node:test";
 import type { Gateway } from "../src/gateway.js";
 import { HostedAuth } from "../src/providers/hosted-auth.js";
@@ -168,5 +169,53 @@ test("another provider does not get these routes", async () => {
     assert.equal(auth.headers["set-cookie"], undefined);
   } finally {
     await plain.close();
+  }
+});
+
+/** An event stream: what it has received so far, when the server ended it, and how to drop it. */
+function stream(listenerPort: number, headers: Record<string, string>) {
+  let data = "";
+  let endedAt: number | undefined;
+  let drop = () => {};
+  const ended = new Promise<number>((resolve, reject) => {
+    const req = request({ host: "127.0.0.1", port: listenerPort, method: "GET", path: "/v1/events", headers }, (res) => {
+      assert.equal(res.statusCode, 200);
+      res.setEncoding("utf8");
+      res.on("data", (chunk: string) => (data += chunk));
+      res.on("end", () => resolve((endedAt = Date.now())));
+    });
+    req.on("error", reject);
+    req.end();
+    drop = () => req.destroy();
+  });
+  ended.catch(() => {});
+  return { ended, drop: () => drop(), get data() { return data; }, get endedAt() { return endedAt; } };
+}
+const until = async (what: () => boolean, ms = 10_000) => {
+  const end = Date.now() + ms;
+  while (!what() && Date.now() < end) await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.ok(what());
+};
+const within = <T>(promise: Promise<T>, ms: number, what: string) =>
+  Promise.race([promise, new Promise<never>((_, reject) => setTimeout(() => reject(new Error(`timed out: ${what}`)), ms).unref())]);
+
+test("an event stream on the public listener ends when its token expires; one on loopback does not", async () => {
+  const { token, expiresAt } = await (gateway.publicAuth as HostedAuth).mint({ userId: "u1", tenantId: "t" }, 2);
+  const hosted = stream(port, { ...h, authorization: `Bearer ${token}` });
+  const local = stream(Number(new URL(gateway.url).port), { host: new URL(gateway.url).host, authorization: `Bearer ${localToken}` });
+  try {
+    await until(() => hosted.data.includes("event: ready") && local.data.includes("event: ready"));
+    (gateway as any).emit({ type: "chat.message", from: "conductor", text: "before expiry" });
+    await until(() => hosted.data.includes("before expiry"));
+
+    const endedAt = await within(hosted.ended, 6000, "the server ending the stream after its token expired");
+    assert.ok(endedAt >= expiresAt - 50, "the stream ended before its token expired");
+    (gateway as any).emit({ type: "chat.message", from: "conductor", text: "after expiry" });
+    await until(() => local.data.includes("after expiry"));
+    assert.equal(hosted.data.includes("after expiry"), false);
+    assert.equal(local.endedAt, undefined, "the loopback stream was closed");
+  } finally {
+    hosted.drop();
+    local.drop();
   }
 });

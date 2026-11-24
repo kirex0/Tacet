@@ -26,7 +26,7 @@ async function start(overrides: Partial<ServerSettings> = {}, withLogin = true) 
     ...(withLogin ? { login: { issuer, clientId: CLIENT_ID, scopes: ["openid", "email"] } } : {}),
     ...overrides,
   });
-  const auth = new HostedAuth({ issuers: settings.issuers, sessionSecret: settings.sessionSecret, publicUrl: settings.publicUrl });
+  const auth = new HostedAuth({ issuers: settings.issuers, sessionSecret: settings.sessionSecret, publicUrl: settings.publicUrl, ...(settings.owners ? { owners: settings.owners } : {}) });
   const started = await startHosted({ settings, publicAuth: auth });
   closers.push(started.close);
   return { ...started, settings };
@@ -305,4 +305,48 @@ test("a sign-in service over plain http is used only on this machine", async () 
   assert.equal(r.status, 503);
   assert.equal(r.body, "Sign-in did not complete. Try again.");
   assert.equal(r.headers["set-cookie"], undefined);
+});
+
+test("a valid token that is refused gets 403, junk and no token get 401", async () => {
+  const bearer = (token: string) => raw(port, "GET", "/v1/state", { ...h, authorization: `Bearer ${token}` });
+  const good = await bearer(await idp.sign({ sub: "u1", aud: CLIENT_ID, "cognito:groups": ["tacet"] }));
+  assert.equal(good.status, 200);
+  const outside = await bearer(await idp.sign({ sub: "u1", aud: CLIENT_ID, "cognito:groups": ["other"] }));
+  assert.equal(outside.status, 403);
+  assert.deepEqual(JSON.parse(outside.body), { ok: false, error: "not allowed to use this Tacet" });
+  for (const junk of [await bearer("junk"), await bearer(await idp.sign({ sub: "u1", aud: "someone-else", "cognito:groups": ["tacet"] })), await raw(port, "GET", "/v1/state", h)]) {
+    assert.equal(junk.status, 401);
+    assert.deepEqual(JSON.parse(junk.body), { ok: false, error: "not signed in" });
+  }
+});
+
+test("a valid token for someone who is not an owner gets 403", async () => {
+  const { port: owned } = await start({ owners: ["ann"] });
+  const token = await idp.sign({ sub: "u1", aud: CLIENT_ID, "cognito:groups": ["tacet"] });
+  const r = await raw(owned, "GET", "/v1/state", { ...h, authorization: `Bearer ${token}` });
+  assert.equal(r.status, 403);
+  assert.deepEqual(JSON.parse(r.body), { ok: false, error: "not allowed to use this Tacet" });
+  const ann = await idp.sign({ sub: "ann", aud: CLIENT_ID, "cognito:groups": ["tacet"] });
+  assert.equal((await raw(owned, "GET", "/v1/state", { ...h, authorization: `Bearer ${ann}` })).status, 200);
+});
+
+test("a stream opened with a site token just past its expiry, inside the clock allowance, is not closed at once", async () => {
+  const token = await idp.sign({ sub: "u1", aud: CLIENT_ID, "cognito:groups": ["tacet"], exp: Math.floor(Date.now() / 1000) - 10 });
+  let data = "";
+  let ended = false;
+  const req = request({ host: "127.0.0.1", port, method: "GET", path: "/v1/events", headers: { ...h, authorization: `Bearer ${token}` } }, (res) => {
+    assert.equal(res.statusCode, 200);
+    res.setEncoding("utf8");
+    res.on("data", (chunk: string) => (data += chunk));
+    res.on("end", () => (ended = true));
+  });
+  req.on("error", () => {});
+  req.end();
+  try {
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    assert.match(data, /event: ready/);
+    assert.equal(ended, false);
+  } finally {
+    req.destroy();
+  }
 });

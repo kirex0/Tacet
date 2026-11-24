@@ -223,14 +223,20 @@ function createPublicApi(gateway: Gateway, staticDir: string, settings: ServerSe
             throw new HttpError(403, "a request signed in by cookie must carry this site's own Origin header");
           }
         }
-        // 7. Sign-in, with the public provider only.
-        const principal = await gateway.authenticate(token, "public");
+        // 7. Sign-in, with the public provider only. A good token for someone the settings do not let in is told so.
+        let principal: Principal | null;
+        let expiresAt: number | undefined;
+        if (hosted) {
+          const verdict = await hosted.check(token);
+          if (!verdict.ok) throw verdict.reason === "not_allowed" ? new HttpError(403, "not allowed to use this Tacet") : new HttpError(401, "not signed in");
+          ({ principal, expiresAt } = verdict);
+        } else principal = await gateway.authenticate(token, "public");
         if (!principal) throw new HttpError(401, "not signed in");
         // 8. Routes for other `tacet` commands on the same machine.
         // Decided on the key `route` itself dispatches on, so no spelling of the path (`/v1/shutdown/`, `/v1//shutdown`) slips past.
         if (MACHINE_ONLY.has(routeOf(method, path).key)) throw new HttpError(403, "only available on this machine");
         // 9. The API itself.
-        await route(gateway, req, res, inner, principal);
+        await route(gateway, req, res, inner, principal, expiresAt);
       } catch (error) {
         const status = error instanceof HttpError ? error.status : 400;
         if (!res.headersSent) fail(res, status, error instanceof Error ? error.message : String(error));
@@ -255,8 +261,31 @@ function routeOf(method: string, pathname: string): { parts: string[]; key: stri
 /** Routes for other `tacet` commands on the same machine, which the public listener refuses. */
 const MACHINE_ONLY = new Set(["POST /login-link", "POST /shutdown"]);
 
-/** `principal` is who is asking, as the listener's sign-in found it. */
-async function route(gateway: Gateway, req: IncomingMessage, res: ServerResponse, url: URL, principal: Principal): Promise<void> {
+/**
+ * A site token accepted inside the clock allowance may already be past its expiry; its stream gets this
+ * long rather than being closed at once.
+ */
+const STREAM_GRACE_MS = 60_000;
+/** The longest delay a Node timer takes; a longer one would fire at once. */
+const MAX_TIMER_MS = 2_147_483_647;
+
+/** Calls `then` at the time `at` (ms since the epoch), however far off. Returns what cancels it. */
+function at(time: number, then: () => void): () => void {
+  let timer: NodeJS.Timeout;
+  const wait = () => {
+    const left = time - Date.now();
+    if (left <= 0) return then();
+    timer = setTimeout(wait, Math.min(left, MAX_TIMER_MS));
+  };
+  wait();
+  return () => clearTimeout(timer);
+}
+
+/**
+ * `principal` is who is asking, as the listener's sign-in found it. `expiresAt` (ms), given on the public
+ * listener, is when the token the request came with expires: an event stream is ended then.
+ */
+async function route(gateway: Gateway, req: IncomingMessage, res: ServerResponse, url: URL, principal: Principal, expiresAt?: number): Promise<void> {
   const actor: Actor = { userId: principal.userId, ...(principal.name ? { name: principal.name } : {}) };
   const method = req.method ?? "GET";
   const { parts, key } = routeOf(method, url.pathname);
@@ -307,11 +336,25 @@ async function route(gateway: Gateway, req: IncomingMessage, res: ServerResponse
       // that started and ended before it connected does not play a leave animation.
       res.write("event: ready\ndata: {}\n\n");
       const heartbeat = setInterval(() => res.write(": ping\n\n"), 25_000);
-      req.on("close", () => {
+      let stopExpiry = () => {};
+      let open = true;
+      const stop = () => {
+        if (!open) return;
+        open = false;
+        stopExpiry();
         clearInterval(heartbeat);
         unwatch();
         unsubscribe();
-      });
+      };
+      // A stream must not outlive the token it was opened with; the page signs in again and reconnects.
+      if (expiresAt !== undefined) {
+        const now = Date.now();
+        stopExpiry = at(expiresAt > now ? expiresAt : now + STREAM_GRACE_MS, () => {
+          stop();
+          res.end();
+        });
+      }
+      req.on("close", stop);
       return;
     }
 
