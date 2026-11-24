@@ -12,7 +12,28 @@ Tacet should work three ways from one server:
 
 In all three, the people using it are already signed in to that website, and Tacet should accept that sign-in instead of running its own.
 
-Why now: this is the smallest of the four pieces of a hosted Tacet (open front end, sign-in, cloud storage, cloud workers), hosting needs it anyway, and it does not depend on the other three. It can run today on one machine or one container.
+Why now: this is the smallest piece of a hosted Tacet, hosting needs it anyway, and it does not depend on the others. It can run today on one machine or one container.
+
+## Where this sits in the whole
+
+Each person may have their own coding-agent login and their own MCP tokens, for Jira and the like. The owner and I settled how Tacet supports that:
+
+- **One gateway carries one identity.** A gateway has one set of agent logins and one set of MCP tokens, as it does today. The core stays single-identity.
+- **A team of people gets a gateway each.** A separate front door takes a signed-in person, starts their gateway with their secrets, sends their browser to it, and stops it when they are idle.
+- **Personal things arrive through swap points**: sign-in, secrets, storage, workers.
+
+The pieces, in the order I propose to build them:
+
+| Piece | What it is | Design |
+|---|---|---|
+| 1. Open front end and sign-in | This document, including the two hooks below | This document |
+| 2. Front door | A gateway per person, started and stopped on demand, and a place for each person to save their secrets | To be written |
+| 3. Cloud storage | State in a database and file store | To be written |
+| 4. Cloud workers | Workers in containers | Researched in `reports/Where to run Tacet cloud workers.md` |
+
+Not planned: a shared team view across people's gateways.
+
+This document adds two hooks for piece 2: a gateway can be limited to named owners, and its secrets come through a provider.
 
 ## Goals
 
@@ -20,12 +41,14 @@ Why now: this is the smallest of the four pieces of a hosted Tacet (open front e
 - The GUI can be served under any path and can be embedded by sites the deployer names.
 - Tacet accepts a website's existing sign-in in two ways: by checking the site's signed token, or by the site's server vouching for a user.
 - Tacet records who did what.
+- A gateway can be limited to its owners, and reads its secrets through a provider.
 - Local mode behaves exactly as it does today, with no configuration.
 
 ## Non-goals
 
-- Cloud storage and cloud workers. They are separate projects.
-- Roles and permissions. In this version everyone who can sign in to a deployment has full control of it.
+- The front door, a store for each person's secrets, cloud storage and cloud workers. They are separate pieces.
+- Different agent logins or MCP tokens for different people inside one gateway.
+- Roles and permissions. In this version everyone allowed on a gateway has full control of it.
 - More than one organisation on one gateway. One gateway still serves one project.
 - Signing users out of the sign-in service itself, and ending a session early.
 - A checker for AWS load balancer tokens.
@@ -37,7 +60,7 @@ Why now: this is the smallest of the four pieces of a hosted Tacet (open front e
 - **Weakening local mode.** The loopback-only checks are what protect a gateway on a developer's machine. No setting in a repository may loosen them.
 - **Hand-written token checking.** It is a classic source of security holes.
 - **Tokens in URLs or logs**, other than a one-time, short-lived pass.
-- **Implying this is safe for strangers.** Anyone who can sign in can make agents run commands on the gateway's machine with its credentials. Hosted mode in this version is for a team that trusts its members.
+- **Implying a shared gateway is safe for strangers.** Anyone allowed on a gateway can make agents run commands on its machine with its logins and tokens. A gateway shared by several people is for a team that trusts its members and shares one set of credentials. People with their own credentials get a gateway each.
 
 ## Constraints
 
@@ -127,6 +150,15 @@ Token checking uses the `jose` library, loaded only in hosted mode. Reason for t
 - Matching on an email domain is not offered, because a suffix match on an unverified email would let strangers in. Use a group or role claim.
 - An issuer entry with no required claims stops the gateway from starting, unless it says `allowAnyUser: true` in so many words.
 - A valid token that fails the required claims is refused.
+- **Owners.** The settings may list the user ids this gateway belongs to. When the list is present, a user who passes every other check but is not on it is refused. A personal gateway lists one person. Leaving the list out gives a gateway shared by everyone the required claims allow.
+
+### Secrets through a provider
+
+Today secrets are read straight from the gateway's environment: the `${env:NAME}` values in MCP entries (`src/mcp/registry.ts:177-213`), and whatever the agents inherit (`src/providers/runner.ts:41`). This version adds a `SecretsProvider` beside the other providers, with one implementation that reads the environment exactly as now.
+
+- MCP entries get their values from the provider instead of from `process.env` directly. The code already takes the map as a parameter, so this is a small change.
+- Agent profiles get the credential variables they name from the provider.
+- Nothing else changes in this version. A provider that reads a person's saved secrets from a store arrives with the front door, which is also where saving them belongs.
 
 ### How identity arrives in each mode
 
@@ -209,7 +241,8 @@ Appearance stays one setting for the whole deployment in this version. (My call;
   - Session cookie attributes on a dedicated route; no cookie set in token mode.
   - Local-only routes refused on the public listener and served on loopback; internal endpoints absent from the public listener; the local token refused on the public listener.
   - Same-machine commands (`status`, `stop`, the "already running" guard) against a hosted gateway.
-  - Required claims: each test, the refusal to start without them, and `allowAnyUser`.
+  - Required claims: each test, the refusal to start without them, and `allowAnyUser`. Owners: a valid user who is not listed is refused.
+  - Secrets provider: MCP entries and agent profiles read through it; a missing value behaves as a missing environment variable does today.
   - `actor` recorded on each kind of event, and the three new event types.
   - The client module's stream reader: resume after a dropped connection.
   - Token mode in the GUI: files, downloads and previews loaded with a token; the preview rule above.
@@ -222,7 +255,8 @@ Appearance stays one setting for the whole deployment in this version. (My call;
 ## Decisions from the owner (2026-11-24)
 
 1. **Redirect sign-in on a dedicated route.** The owner asked for my view; I recommended including it and it is in the design. Strike the "Redirect sign-in" section at approval to leave it out.
-2. **First sign-in service: Cognito**, provided it can be mocked; otherwise a home-grown login. It can be mocked for token checking (below). A home-grown login is covered by passes in any case.
+2. **First sign-in service: Cognito**, provided it can be mocked; otherwise a home-grown login. It can be mocked for token checking (see "Cognito and the mock"). A home-grown login is covered by passes in any case.
+3. **Personal agent logins and MCP tokens.** The owner asked whether these are in scope and whether adapters are enough. Answer agreed in conversation: in scope; the gateway stays single-identity and each person gets a gateway of their own, with a separate front door. The owner then asked which design to go with, and this document is my recommendation.
 
 ## Left to the builder
 
@@ -236,7 +270,7 @@ Appearance stays one setting for the whole deployment in this version. (My call;
 
 1. Server settings, the two modes, two listeners, host and origin rules, health and discovery. Local behaviour pinned by the existing tests.
 2. Base path and the client module; GUI served under a prefix.
-3. Hosted sign-in provider: site tokens, Tacet tokens, required claims.
+3. Hosted sign-in provider: site tokens, Tacet tokens, required claims, owners. The secrets provider with its environment implementation.
 4. Passes and the session cookie.
 5. Redirect sign-in on a dedicated route.
 6. Token mode in the GUI: files, downloads and previews without a cookie.
