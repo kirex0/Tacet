@@ -7,7 +7,7 @@ import { basename, join } from "node:path";
 import { detectCapabilities } from "../theme/detect.js";
 import { resolveTheme, type ResolvedScene } from "../theme/resolve.js";
 import { createScene, gridText, type SceneWorker } from "../theme/scene.js";
-import { DISPLAY_STATES, parseTheme, type Animation, type ThemeFile } from "../theme/schema.js";
+import { DISPLAY_STATES, MASCOT_ANIMATIONS, parseTheme, type Animation, type ThemeFile } from "../theme/schema.js";
 import { ThemeStore, userThemesDir } from "../theme/store.js";
 
 export interface ThemeIo { out: (line: string) => void; cwd: string; userDir?: string }
@@ -90,6 +90,10 @@ function check(args: string[], io: ThemeIo): number {
   for (const kind of ["done", "failed"] as const) {
     const anim = theme.motion.finish?.[kind];
     if (anim) io.out(frameLine(`motion.finish.${kind}`, anim));
+  }
+  for (const name of MASCOT_ANIMATIONS) {
+    const anim = theme.mascot?.[name];
+    if (anim) io.out(frameLine(`mascot.${name}`, anim));
   }
   if (theme.scene) {
     // Unicode art is shown as written; ASCII mode is previewed by `tacet theme preview` under TACET_ASCII=1.

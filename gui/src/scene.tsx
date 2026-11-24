@@ -51,7 +51,7 @@ const getNow = () => now;
 const atStart = () => 0;
 
 /** The shared clock's time in ms while `running`, else 0, so a resting glyph shows its first frame and costs nothing. */
-function useClock(running: boolean): number {
+export function useClock(running: boolean): number {
   return useSyncExternalStore(running ? subscribe : never, running ? getNow : atStart);
 }
 

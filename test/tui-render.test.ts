@@ -85,14 +85,14 @@ const OLD = "2000-01-01T00:00:00.000Z";
 let seq = 0;
 const event = (body: object, at = new Date().toISOString()) => ({ ...body, seq: ++seq, at }) as GatewayEvent;
 
-async function mount(replay: GatewayEvent[]) {
+async function mount(replay: GatewayEvent[], options: { sleepAfterMs?: number; ascii?: boolean; whole?: boolean } = {}) {
   const out = new FakeStdout();
   const stub = stubGateway(replay);
   const stdin = new FakeStdin();
   const app = render(
-    createElement(App, { gateway: stub.gateway, title: "test", caps: { depth: "truecolor", ascii: false }, background: "dark", signals: { reduced: false, ssh: false } }),
+    createElement(App, { gateway: stub.gateway, title: "test", caps: { depth: "truecolor", ascii: options.ascii ?? false }, background: "dark", signals: { reduced: false, ssh: false }, ...(options.sleepAfterMs === undefined ? {} : { sleepAfterMs: options.sleepAfterMs }) }),
     // Said outright: under CI Ink assumes nobody is watching and writes only the last frame, and these tests count frames.
-    { stdout: out as never, stdin: stdin as never, patchConsole: false, exitOnCtrlC: false, incrementalRendering: true, maxFps: 15, interactive: true },
+    { stdout: out as never, stdin: stdin as never, patchConsole: false, exitOnCtrlC: false, incrementalRendering: !options.whole, maxFps: 15, interactive: true },
   );
   // Let the first frames and the replay settle before anything is counted.
   await sleep(400);
@@ -218,6 +218,105 @@ test("/files <worker> limits the list to one worker, and an unknown worker gets 
     await type(ui, "/files nope");
     screen = plain(ui.out.text);
     assert.ok(screen.includes('no worker "nope"'));
+  } finally {
+    ui.stop();
+  }
+});
+
+// The mascot. Incremental rendering writes only the cells that changed, which splits a frame, so the tests that look for whole frames
+// mount with `whole` (every changed screen is written complete). The quiet checks keep the incremental mode the real UI uses.
+const WAITING = "┣━•━•━┫";
+const BOW = "ᵕ";
+const drawnSince = (ui: Awaited<ReturnType<typeof mount>>, mark: number) => plain(ui.out.text.slice(mark));
+const ended = (state: WorkerInfo["state"], extra: Partial<WorkerInfo> = {}, id = "w1") =>
+  event({ type: "worker.ended", worker: worker(state, { id, ...extra }) }, new Date(Date.now() + 50).toISOString());
+const doneReport = { lastReport: { status: "done" as const, summary: "", structured: true, at: OLD } };
+
+test("the waiting face is on screen after mount, and the ASCII one when the terminal has no box drawing", async () => {
+  const ui = await mount([], { whole: true });
+  const plainUi = await mount([], { ascii: true, whole: true });
+  try {
+    assert.ok(plain(ui.out.text).includes(WAITING));
+    assert.ok(plain(plainUi.out.text).includes("|-o-o-|"));
+    assert.match(plain(ui.out.text), /┣━•━•━┫ {4}conductor idle · 0 running · 0 cards/, "the status follows the face");
+  } finally {
+    ui.stop();
+    plainUi.stop();
+  }
+});
+
+test("while a worker runs he conducts with a baton", async () => {
+  const ui = await mount([], { whole: true });
+  try {
+    const mark = ui.out.text.length;
+    ui.emit(event({ type: "worker.started", worker: worker("running") }));
+    await sleep(1100);
+    const drawn = drawnSince(ui, mark);
+    assert.ok(drawn.includes(`${WAITING}/`) && drawn.includes("\\" + WAITING), "the baton swings both ways");
+  } finally {
+    ui.stop();
+  }
+});
+
+test("while the conductor thinks with no workers he paces", async () => {
+  const ui = await mount([], { whole: true });
+  try {
+    const mark = ui.out.text.length;
+    ui.emit(event({ type: "conductor.state", state: "thinking" }));
+    await sleep(1100);
+    const drawn = drawnSince(ui, mark);
+    assert.ok(drawn.includes("┣•━•━━┫") && drawn.includes("┣━━•━•┫"), "the eyes go left and right");
+  } finally {
+    ui.stop();
+  }
+});
+
+test("a worker ending done live makes him bow once, then the screen is quiet", async () => {
+  const ui = await mount([event({ type: "worker.started", worker: worker("running") }, OLD)], { whole: true });
+  try {
+    const mark = ui.out.text.length;
+    ui.emit(ended("idle", doneReport));
+    await sleep(900);
+    assert.ok(drawnSince(ui, mark).includes(BOW), "the bow frame is drawn");
+    await sleep(1500);
+    const settled = ui.out.writes;
+    await sleep(600);
+    assert.equal(ui.out.writes, settled, "and then it is quiet again");
+  } finally {
+    ui.stop();
+  }
+});
+
+test("no bow for a failed worker, a replayed done, or a done while another worker still runs", async () => {
+  const failed = await mount([event({ type: "worker.started", worker: worker("running") }, OLD)], { whole: true });
+  const replayed = await mount([event({ type: "worker.started", worker: worker("running") }, OLD), event({ type: "worker.ended", worker: worker("idle", doneReport) }, OLD)], { whole: true });
+  const other = await mount([event({ type: "worker.started", worker: worker("running") }, OLD), event({ type: "worker.started", worker: worker("running", { id: "w2", taskId: "T-2" }) }, OLD)], { whole: true });
+  try {
+    const marks = [failed, replayed, other].map((ui) => ui.out.text.length);
+    failed.emit(ended("failed", { error: "x" }));
+    other.emit(ended("idle", doneReport));
+    await sleep(1000);
+    [failed, replayed, other].forEach((ui, i) => assert.ok(!drawnSince(ui, marks[i]!).includes(BOW), ["failed", "replayed", "other still running"][i]!));
+  } finally {
+    failed.stop();
+    replayed.stop();
+    other.stop();
+  }
+});
+
+test("after the quiet spell he falls asleep with one repaint, and a key wakes him", async () => {
+  const ui = await mount([], { sleepAfterMs: 600, whole: true });
+  try {
+    const mark = ui.out.text.length;
+    await sleep(500);
+    assert.ok(drawnSince(ui, mark).includes("┣━-━-━┫ zZ"), "asleep with his z's");
+    const asleep = ui.out.writes;
+    await sleep(600);
+    assert.equal(ui.out.writes, asleep, "falling asleep is one repaint; the timer does not keep redrawing");
+    const woke = ui.out.text.length;
+    ui.stdin.write("x");
+    await sleep(250);
+    assert.ok(drawnSince(ui, woke).includes(WAITING), "the waiting face is back");
   } finally {
     ui.stop();
   }

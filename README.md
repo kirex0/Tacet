@@ -170,6 +170,8 @@ The choice is shared by the terminal UI and the web GUI and by every project, an
 | `calm` (default) | The worker glyph beside each active worker, the conductor's thinking indicator, and a finish flourish of at most 1.2 seconds on a worker's row. When no worker is active and the conductor is idle, nothing redraws. |
 | `full` | Everything in `calm`, plus the scene strip above the panes, visitors, celebrations, and an idle screen that fills the terminal after `idleMinutes` without a key press (`0` turns it off; any key brings the normal view back). |
 
+The mascot follows the same levels in the terminal: still at `off`, moving only while he conducts, thinks or bows at `calm`, and also blinking and snoring at `full`. In the web GUI the built-in mascot moves in every state at `calm` and `full`, since its animation is CSS and costs no redraws, and is still at `off`.
+
 Colours, glyphs and borders apply at every level, and every worker keeps its state word, so nothing depends on the animation. The strip is hidden in a terminal smaller than 80 by 30; `tall` drops to `small` under 40 rows.
 
 Tacet lowers the level for one surface when it has reason to: a reduced-motion signal (`NO_MOTION` or `REDUCE_MOTION` set, `TERM=dumb`, or `prefers-reduced-motion` in the browser) gives `off`, and over SSH (`SSH_CONNECTION` or `SSH_TTY` set) `full` becomes `calm`. Typing `/motion <level>` saves the level and lifts both rules on that surface until it closes. Replayed history never animates: only things that happen after you open Tacet play.
@@ -228,6 +230,10 @@ Files are plain JSON, with no comments. A backslash in art is written `\\` (two 
       "stopped":  { "frames": [" - "] }
     }
   },
+  "mascot": {
+    "color": "accent2",
+    "conducting": { "frames": ["\\o/", "-o-"], "interval": 300 }
+  },
   "scene": {
     "layers": [
       { "art": ["~^~~^~~^~~"], "color": "textFaint", "place": "top", "repeat": "tile" },
@@ -248,7 +254,7 @@ Files are plain JSON, with no comments. A backslash in art is written `\\` (two 
 
 #### Reference
 
-**Top level.** `tacetTheme` (always `1`), `name` (at most 60 characters), optional `description` (at most 200) and `author` (at most 60), all one line of printable, one-cell characters like the art below, `colors`, optional `ansi16`, `borders`, optional `glyphs` and `glyphsAscii`, `motion`, optional `scene`. Unknown keys are ignored with a warning, so a file written for a later version still loads; a `tacetTheme` above 1 is refused.
+**Top level.** `tacetTheme` (always `1`), `name` (at most 60 characters), optional `description` (at most 200) and `author` (at most 60), all one line of printable, one-cell characters like the art below, `colors`, optional `ansi16`, `borders`, optional `glyphs` and `glyphsAscii`, `motion`, optional `mascot`, optional `scene`. Unknown keys are ignored with a warning, so a file written for a later version still loads; a `tacetTheme` above 1 is refused.
 
 **Colours.** `colors` has `dark`, `light` or both; a theme with one is offered only in that mode. Each set needs these roles:
 
@@ -267,6 +273,19 @@ A value is `#rrggbb`, one of the 16 ANSI names (`black`, `red`, `green`, `yellow
 **Borders and glyphs.** `borders` is `single`, `round`, `double`, `heavy` or `ascii`; ASCII mode turns every style into `+ - |`. `glyphs` may set `prompt`, `bullet`, `separator`, `planDone`, `planDoing`, `planTodo` and `more`, each one line of at most 4 cells. `glyphsAscii` gives their plain-ASCII replacements; a key left out uses Tacet's own.
 
 **Motion.** An animation is `{ "frames": [...], "asciiFrames": [...], "interval": 200 }`. `interval` is milliseconds per frame, at least 80. `thinking` is the conductor's indicator. `worker` needs all eight states: `starting`, `running`, `waiting`, `stopping`, `idle`, `done`, `failed` and `stopped`. `finish.done` and `finish.failed` are optional and play once when a worker ends, for at most 1.2 seconds, before the row settles on that state's frames. Every frame of every `worker` and `finish` animation has the same width, at most 8 cells; `thinking` frames share one width, at most 8. A frame with any non-ASCII character needs `asciiFrames` of the same widths. With motion `off` the first frame of each state is shown.
+
+**Mascot.** A one-line conductor, `┣━•━•━┫`, who shows what Tacet is doing. `mascot` is optional and so is every key in it; an animation you leave out uses the built-in one. He is coloured by what he is doing: `accent` while waiting or conducting, `accent2` while thinking, `success` for the bow and `textFaint` asleep. `color` is a role name such as `warning` used instead while he is waiting, conducting or thinking. The animations are written like the ones under Motion, and these six are the only ones:
+
+| Animation | Plays |
+| --- | --- |
+| `waiting` | The still pose, when nothing is happening. |
+| `blink` | Once every 4 seconds while waiting, at motion `full` only. |
+| `conducting` | While any worker is working. |
+| `thinking` | While the conductor is thinking and no worker is working. |
+| `bow` | Once, for at most 1.2 seconds, when the last working worker ends `done`. The GUI's built-in figure takes 3.2 seconds over it. |
+| `asleep` | After 5 minutes without activity; any activity wakes him. |
+
+Frames are at most 16 cells wide and an animation has at most 16 frames. Each animation's frames share one width, but animations may differ: the shorter ones are padded on the right with spaces, so the line never shifts. A frame with any non-ASCII character needs `asciiFrames` of the same count and widths. At motion `calm` he moves only while conducting, thinking or bowing; `full` adds the blink and the drifting z's; at `off` he is a still face whose pose follows the state. The web GUI draws the built-in mascot as a vector figure; a theme that defines its own mascot frames is shown as that text in both the terminal and the GUI.
 
 **Scene.** The scene is used at motion `full`. It is built from these parts, all optional:
 
@@ -288,7 +307,7 @@ A value is `#rrggbb`, one of the 16 ANSI names (`black`, `red`, `green`, `yellow
 
 Scene art should be plain ASCII.
 
-**Limits.** A file is at most 256 KB. A theme has at most 16 layers, 8 effects, 8 actor sprites and 4 visitors. A sprite is at most 60 by 16 cells and 16 frames. Every character in art, frames and glyphs must be printable and one cell wide: control characters (including ESC), combining marks, emoji and East Asian wide or fullwidth characters are rejected, which is what stops a theme from sending escape codes or breaking alignment. Characters of ambiguous width such as `●` and `°` are allowed.
+**Limits.** A file is at most 256 KB. A theme has at most 16 layers, 8 effects, 8 actor sprites and 4 visitors. A sprite is at most 60 by 16 cells and 16 frames. A mascot animation is at most 16 cells wide and 16 frames. Every character in art, frames and glyphs must be printable and one cell wide: control characters (including ESC), combining marks, emoji and East Asian wide or fullwidth characters are rejected, which is what stops a theme from sending escape codes or breaking alignment. Characters of ambiguous width such as `●` and `°` are allowed.
 
 ## How it works
 
