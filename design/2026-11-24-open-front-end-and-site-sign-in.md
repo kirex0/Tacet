@@ -27,7 +27,8 @@ Why now: this is the smallest of the four pieces of a hosted Tacet (open front e
 - Cloud storage and cloud workers. They are separate projects.
 - Roles and permissions. In this version everyone who can sign in to a deployment has full control of it.
 - More than one organisation on one gateway. One gateway still serves one project.
-- Tacet running a redirect sign-in of its own ("Sign in with ..."). The sign-in interface leaves room for it later.
+- Signing users out of the sign-in service itself, and ending a session early.
+- A checker for AWS load balancer tokens.
 - A drop-in UI component. Embedding is by frame in this version.
 - Publishing a client package to npm.
 
@@ -56,7 +57,7 @@ Why now: this is the smallest of the four pieces of a hosted Tacet (open front e
 | B. The site's server holds a Tacet key and asks for a short-lived pass for a user | Works with any login; the site adds a little server code and keeps a secret | **Chosen** |
 | C. A proxy in front signs users in and forwards a signed token in a header | No site code; only safe if Tacet is reachable no other way | Partly covered, see below |
 | Read the site's session cookie | Same domain only; ties Tacet to each site's format | Rejected |
-| D. Tacet runs the redirect sign-in itself | Breaks inside an embedded frame; works on a dedicated route | **Open question for the owner** |
+| D. Tacet runs the redirect sign-in itself | Breaks inside an embedded frame; works on a dedicated route | **Chosen for the dedicated route** (my recommendation, at the owner's request) |
 
 The owner picked A plus B. Both end the same way: Tacet verifies a signed, short-lived token. In A the signer is the site's sign-in service; in B it is Tacet.
 
@@ -133,9 +134,9 @@ Token checking uses the `jose` library, loaded only in hosted mode. Reason for t
 |---|---|---|
 | Own front end | A bearer token on every request: the site's token (A), or a Tacet token the site's server obtained (B) | Whatever that front end chooses |
 | Embedded GUI | The host page hands a token to the frame: its own (A), or a Tacet token its server obtained (B) | The token, in memory only. No cookie |
-| Dedicated route | The site's server sends the user to a one-time pass address (B), or a proxy puts the sign-in service's token on every request (A through a proxy) | A session cookie (B), or nothing (proxy) |
+| Dedicated route | Tacet sends the user to the sign-in service and back (D), or the site's server sends the user to a one-time pass address (B), or a proxy puts the sign-in service's token on every request (A through a proxy) | A session cookie (D and B), or nothing (proxy) |
 
-A dedicated route with no server code and no proxy is not covered unless the owner chooses approach D. A plain link cannot carry a token safely.
+A dedicated route with no server code and no proxy uses the redirect sign-in (approach D, below). A plain link cannot carry a token safely.
 
 **The embedded GUI never uses a cookie.** (My call, after review.) A cookie inside a frame on another site is a third-party cookie, which browsers block or partition in ways that differ and that I have not verified. Holding the token in memory works the same in every browser and on any domain. The cost is that the GUI needs a way to load files without a cookie; see "The GUI".
 
@@ -146,6 +147,29 @@ A dedicated route with no server code and no proxy is not covered unless the own
 **Session cookie (dedicated route only).** Holds a Tacet token, not the site's. `HttpOnly`; `Secure` when `publicUrl` is HTTPS; path limited to the base path; `SameSite=Lax`; lifetime capped at 8 hours. When it expires the GUI sends the user to `signInUrl` if one is set.
 
 There is no early revocation in this version: a Tacet token ends at expiry, or for everyone when `sessionSecret` is changed.
+
+### Redirect sign-in (approach D, dedicated route only)
+
+For a team that opens Tacet directly, with no surrounding website. The deployer names one of the configured issuers as the sign-in service and gives an app id, and a secret if the service requires one (read from an environment variable or a file).
+
+- `GET <base>/auth/login` sends the browser to the sign-in service. The values that protect the round trip are kept in a short-lived, signed, `HttpOnly` cookie, so the gateway holds nothing in memory for it.
+- `GET <base>/auth/callback` exchanges the returned code, checks the resulting token with the same verifier and the same required claims as everything else, sets the session cookie and returns the user to the GUI.
+- `POST /v1/session/end` clears the session cookie. It does not sign the user out of the sign-in service in this version.
+- When this is configured, `signInUrl` defaults to `<base>/auth/login`.
+- Both routes refuse to load inside a frame. Embedded use always goes through the token hand-off.
+- The round trip uses a maintained, certified library, not hand-written code, for the same reason as token checking. The builder picks which.
+
+### Cognito and the mock
+
+Cognito is the first sign-in service this is built and tested against.
+
+- **Real Cognito.** The issuer is `https://cognito-idp.<region>.amazonaws.com/<pool id>`, and its keys and sign-in addresses are found from the discovery document at that address. Group membership arrives as a list in the `cognito:groups` claim, which fits the "list contains" test for who may sign in.
+- **AWS Emulator's Cognito.** By the emulator's own issue tracker at release v1.0.589, read 2026-11-24 and not run by me:
+  - It issues signed tokens and serves a discovery document and keys for each user pool.
+  - Its tokens name the emulator's own address as issuer, for example `https://127.0.0.1:9297/<pool id>`, where real Cognito names the `cognito-idp` address. The issuer is a setting in Tacet, so this is a different value in the test settings, not different code.
+  - Its hosted sign-in pages are reported incomplete. The redirect sign-in is therefore tested against a stand-in service in the unit tests and by hand against real Cognito, not against the emulator.
+- **Trusting the emulator.** The gateway fetches keys over HTTPS, and the emulator uses its own certificate, so the gateway process needs `NODE_EXTRA_CA_CERTS` set to the emulator's `ca.pem`, as in the setup guide.
+- **An explicit key address.** Each issuer entry may give the address of its keys directly, for services with no discovery document.
 
 ### The GUI
 
@@ -191,16 +215,21 @@ Appearance stays one setting for the whole deployment in this version. (My call;
   - Token mode in the GUI: files, downloads and previews loaded with a token; the preview rule above.
 - **By hand, before release:** the GUI embedded by a page on a different domain in current Chrome, Firefox and Safari.
 
-## Open questions for the owner
+  - Redirect sign-in: the whole round trip against a small stand-in sign-in service started by the test; refused state, refused nonce, a user who fails the required claims.
+- **Against the mock AWS, optional and Linux only:** create a Cognito user pool, app client, group and user in AWS Emulator, sign the user in through the API, and have Tacet verify the resulting token. See "Cognito and the mock" for what this rests on.
+- **By hand, before release:** the GUI embedded by a page on a different domain in current Chrome, Firefox and Safari; and the redirect sign-in against a real Cognito user pool.
 
-1. **Should Tacet run the single sign-on redirect itself on a dedicated route (approach D)?** Without it, a dedicated route needs either a sign-in proxy in front or a little code on the site's server.
-2. **Which sign-in service does the first site use?** The design assumes any standards-based service and names Cognito's token shapes. AWS's load balancer needs its own verifier and is out unless asked for.
+## Decisions from the owner (2026-11-24)
+
+1. **Redirect sign-in on a dedicated route.** The owner asked for my view; I recommended including it and it is in the design. Strike the "Redirect sign-in" section at approval to leave it out.
+2. **First sign-in service: Cognito**, provided it can be mocked; otherwise a home-grown login. It can be mocked for token checking (below). A home-grown login is covered by passes in any case.
 
 ## Left to the builder
 
 - Final names and validation messages for the settings.
 - Whether `src/server/api.ts` is split into several files.
 - The exact message names in the frame hand-off.
+- Which maintained library runs the redirect sign-in.
 - Layout of the API reference.
 
 ## Order of work
@@ -209,7 +238,8 @@ Appearance stays one setting for the whole deployment in this version. (My call;
 2. Base path and the client module; GUI served under a prefix.
 3. Hosted sign-in provider: site tokens, Tacet tokens, required claims.
 4. Passes and the session cookie.
-5. Token mode in the GUI: files, downloads and previews without a cookie.
-6. Embedding: frame policy, token hand-off, helper script.
-7. `actor` on events and in the GUI; the three new event types.
-8. API reference and hosted-mode guide.
+5. Redirect sign-in on a dedicated route.
+6. Token mode in the GUI: files, downloads and previews without a cookie.
+7. Embedding: frame policy, token hand-off, helper script.
+8. `actor` on events and in the GUI; the three new event types.
+9. API reference and hosted-mode guide.
