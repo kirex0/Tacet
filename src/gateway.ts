@@ -1150,6 +1150,11 @@ export class Gateway {
     return this.rules.list();
   }
 
+  /** Whether a rule is one the deployment fixed, which nobody can remove here. */
+  isFixedRule(ruleId: string): boolean {
+    return this.rules.isFixed(ruleId);
+  }
+
   async removeRule(ruleId: string, actor?: Actor): Promise<boolean> {
     const removed = await this.rules.remove(ruleId);
     if (removed) this.emit({ type: "rule.changed", rules: this.rules.list(), ...by(actor) });
@@ -2162,7 +2167,7 @@ export class Gateway {
         const id = asString(args.rule_id, "rule_id");
         const rule = this.rules.list().find((r) => r.id === id);
         if (!rule) throw new Error(`no rule with id "${id}"`);
-        if (rule.source === "company") throw new Error(COMPANY_RULE_FIXED);
+        if (this.rules.isFixed(id)) throw new Error(COMPANY_RULE_FIXED);
         const card = this.raiseCard(
           {
             kind: "rule",

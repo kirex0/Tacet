@@ -427,7 +427,7 @@ async function route(gateway: Gateway, req: IncomingMessage, res: ServerResponse
       );
     }
     case "DELETE /rules/:id":
-      if (gateway.listRules().some((rule) => rule.id === id && rule.source === "company")) throw new HttpError(403, COMPANY_RULE_FIXED);
+      if (gateway.isFixedRule(id)) throw new HttpError(403, COMPANY_RULE_FIXED);
       if (!(await gateway.removeRule(id, actor))) throw new HttpError(404, `no rule with id "${id}"`);
       return ok();
   }
