@@ -540,7 +540,8 @@ export class Gateway {
       try {
         this.publicServer = await startPublicServer(createApi(this, guiDir, { kind: "public", settings }), {
           bind: settings.bind,
-          port: settings.port ?? this.options.port ?? 4747,
+          // Only the server settings choose this port; --port, TACET_PORT and the project config are for local mode.
+          port: settings.port ?? 4747,
         });
       } catch (error) {
         await this.toolServer.close();

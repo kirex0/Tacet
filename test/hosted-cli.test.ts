@@ -3,7 +3,7 @@
  */
 import assert from "node:assert/strict";
 import { execFile, execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -26,6 +26,7 @@ before(() => {
   file = join(repo, "server.json");
   writeFileSync(file, JSON.stringify({ publicUrl: "http://tacet.test", port: 0, sessionSecretEnv: "TACET_TEST_SESSION_SECRET", auth: { serverKeys: ["a".repeat(64)] } }));
   process.env.TACET_TEST_SESSION_SECRET = "s".repeat(40);
+  writeFileSync(join(repo, "no-port.json"), JSON.stringify({ publicUrl: "http://tacet.test", sessionSecretEnv: "TACET_TEST_SESSION_SECRET", auth: { serverKeys: ["a".repeat(64)] } }));
 });
 after(() => {
   delete process.env.TACET_TEST_SESSION_SECRET;
@@ -128,4 +129,48 @@ test("tacet mcp list shows the company's servers only when the company layer is 
   const local: string[] = [];
   await mcpCommand(["list"], { ...base, out: (line) => local.push(line) });
   assert.doesNotMatch(local.join("\n"), /corp/);
+});
+
+/** The public listener is on 4747 unless the settings say otherwise; if that port is busy here, the refusal must name 4747. */
+async function publicPortOf(flags: Parameters<typeof createGateway>[0]): Promise<number | "4747 busy"> {
+  const { gateway } = createGateway({ ...flags, memory: true }, { hosted: true });
+  try {
+    await gateway.listen();
+    return gateway.publicPort!;
+  } catch (error) {
+    assert.match((error as Error).message, /port 4747 is already in use/);
+    return "4747 busy";
+  } finally {
+    await gateway.shutdown();
+  }
+}
+
+test("the project config's port does not choose the hosted public port", async () => {
+  const other = mkdtempSync(join(tmpdir(), "tacet-hosted-port-"));
+  try {
+    mkdirSync(join(other, ".tacet"));
+    writeFileSync(join(other, ".tacet", "config.json"), JSON.stringify({ port: 48123 }));
+    const got = await publicPortOf({ cwd: other, serverConfig: join(repo, "no-port.json") });
+    assert.ok(got === 4747 || got === "4747 busy");
+  } finally {
+    rmSync(other, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
+
+test("neither TACET_PORT nor --port moves the hosted public port", async () => {
+  process.env.TACET_PORT = "48124";
+  try {
+    for (const flags of [{ cwd: repo, serverConfig: join(repo, "no-port.json") }, { cwd: repo, serverConfig: join(repo, "no-port.json"), port: "48125" }]) {
+      const got = await publicPortOf(flags);
+      assert.ok(got === 4747 || got === "4747 busy");
+    }
+  } finally {
+    delete process.env.TACET_PORT;
+  }
+});
+
+test("settings.port, when given, is the public port", async () => {
+  const got = await publicPortOf({ cwd: repo, serverConfig: file });
+  assert.equal(typeof got, "number");
+  assert.notEqual(got, 4747);
 });

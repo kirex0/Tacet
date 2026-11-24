@@ -46,6 +46,11 @@ async function refuseIfRunning(): Promise<boolean> {
   return true;
 }
 
+/** In hosted mode the public port comes from the server settings, so a port flag would mislead. */
+function noteIgnoredPort(): void {
+  if (flags.port !== undefined && serverConfigPath(flags)) console.error("tacet: --port is ignored in hosted mode; the port comes from the server settings (port, default 4747).");
+}
+
 /** The company layer for `mcp` and `doctor`, when a server settings file is named. Without one they stay as they were. */
 function companyLayer(): { entries: Record<string, unknown>; sources: McpSources } | undefined {
   const file = serverConfigPath(flags);
@@ -106,6 +111,7 @@ Flags: --conductor <profile>  --worker <profile|ask>  --trust <ask|standard|trus
       // A settings error is better met here, in the terminal, than in the log of a process that exits.
       const file = serverConfigPath(flags);
       if (file) loadServerSettings(file);
+      noteIgnoredPort();
       return startBackground(projectRoot, passThrough);
     }
 
@@ -174,6 +180,7 @@ Flags: --conductor <profile>  --worker <profile|ask>  --trust <ask|standard|trus
 
     case "serve": {
       if (await refuseIfRunning()) return 1;
+      noteIgnoredPort();
       const { gateway, settings, token, server } = createGateway(flags, { hosted: true });
       await gateway.listen();
       const withdraw = register(gateway, token, Boolean(flags.detached));
