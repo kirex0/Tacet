@@ -44,6 +44,9 @@ export interface McpServerConfig {
 
 export type McpSource = "project" | "user";
 
+/** Which declarations a hosted server lets through: everything, the company's and the project's, or the company's alone. */
+export type McpSources = "all" | "company-and-project" | "company-only";
+
 export interface McpDeclaration {
   name: string;
   source: McpSource;
