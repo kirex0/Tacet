@@ -179,7 +179,14 @@ What the company layer holds in this version:
 - **Which other MCP servers are allowed.** One setting with three values: company, project and personal (the default, and today's behaviour); company and project only; or company only. Under "company only" a project's `mcp` entries and a person's own list are ignored and listed as not allowed, and no approval card is raised for them.
 - **Standard rules.** Standing rules given to every matching worker, in the same form as today's rules. They are shown as the company's, cannot be removed from the chat, and sit beside the project's own rules in `.tacet/rules.json`, which keep working as now.
 
-How it meets the gateway-per-person plan: the front door hands the same company layer to every person's gateway, so the standard is one file for the whole deployment. A standard MCP server can still use each person's own token: the entry names the secret, and the secrets provider decides whether that name is filled from the company's secrets or the person's. In this version both come from the environment.
+How it meets the gateway-per-person plan: the front door hands the same company layer to every person's gateway, so the standard is one file for the whole deployment.
+
+**A company server with each person's own key.** The company defines the server once; the key it uses can still be each person's, as Jira needs.
+
+- The entry names its secrets as today, for example `${env:JIRA_TOKEN}`, and may mark any of them as personal.
+- A secret marked personal is only ever filled from that person's own saved secrets, never from a company-wide value. If the person has not provided it, the server is unavailable for them with the reason "JIRA_TOKEN is not set", which is today's behaviour for a missing value. It does not fall back to anyone else's key.
+- The lock on MCP servers limits which servers may run. It does not stop people supplying their own keys for the company's servers.
+- In this version secrets come from the gateway's environment, so a personal key is personal because the gateway is: each person's gateway is started with their key. The listing of MCP servers shows which personal secrets a server needs. Saving a key through the GUI, and filling it from a store, arrive with the front door.
 
 Not in this version (my calls):
 
