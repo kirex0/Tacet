@@ -54,11 +54,13 @@ Why now: this is the smallest of the four pieces of a hosted Tacet (open front e
 |---|---|---|
 | A. Tacet checks the site's signed token against the sign-in service's published keys | Standard, no shared secret; needs a standards-based sign-in service | **Chosen** |
 | B. The site's server holds a Tacet key and asks for a short-lived pass for a user | Works with any login; the site adds a little server code and keeps a secret | **Chosen** |
-| C. A proxy in front signs users in and forwards a signed token in a header | No site code; only safe if Tacet is reachable no other way | Supported as a variant of A |
+| C. A proxy in front signs users in and forwards a signed token in a header | No site code; only safe if Tacet is reachable no other way | Partly covered, see below |
 | Read the site's session cookie | Same domain only; ties Tacet to each site's format | Rejected |
-| Tacet runs the redirect sign-in itself | Breaks inside an embedded frame | Deferred |
+| D. Tacet runs the redirect sign-in itself | Breaks inside an embedded frame; works on a dedicated route | **Open question for the owner** |
 
 The owner picked A plus B. Both end the same way: Tacet verifies a signed, short-lived token. In A the signer is the site's sign-in service; in B it is Tacet.
+
+On C: a proxy that passes the sign-in service's own token in the `Authorization` header is approach A with no extra code, checked on every request. AWS's load balancer is different. It signs its own token, sends it in `x-amzn-oidc-data`, publishes each key separately as a PEM file, has no audience claim, and must be checked against the load balancer's own identifier ([AWS docs, read 2026-11-24](https://docs.aws.amazon.com/elasticloadbalancing/latest/application/listener-authenticate-users.html)). That is a separate verifier, not in this version unless the owner asks for it.
 
 ### How the GUI is embedded
 
@@ -72,7 +74,7 @@ The owner picked A plus B. Both end the same way: Tacet verifies a signed, short
 ### Two modes, chosen outside the repository
 
 - **Local** (default): today's behaviour, unchanged.
-- **Hosted**: on only when a server settings file is given with `tacet serve --server-config <file>` or the `TACET_SERVER_CONFIG` environment variable.
+- **Hosted**: on only when a server settings file is given with `tacet serve --server-config <file>` or the `TACET_SERVER_CONFIG` environment variable. It applies to `tacet serve` and to `tacet start`, which runs the same server in the background. The terminal UI always runs local and says so if the variable is set. (My call.)
 
 Server settings never come from `.tacet/config.json`. A cloned repository must not be able to open the gateway to a network or name who may sign in. This follows the rule Tacet already applies to project MCP servers.
 
@@ -82,23 +84,26 @@ Server settings (names are the builder's to finalise):
 |---|---|---|
 | `publicUrl` | The address users reach, including any base path, e.g. `https://example.com/tacet` | required in hosted mode |
 | `bind`, `port` | Address and port to listen on. In hosted mode a taken port is an error, not a silent switch to another | `127.0.0.1`, project port |
+| `additionalHosts` | Extra host names the public listener answers to, for callers inside the network such as a site's server requesting passes | none |
 | `allowedOrigins` | Other sites whose pages may call the API | none |
 | `frameAncestors` | Sites that may embed the GUI | none |
-| `auth.issuers` | Sign-in services whose tokens are accepted: issuer address, audience, which claim names the user, optional required claims | none |
+| `signInUrl` | Where the GUI sends a signed-out user on a dedicated route | none: the GUI shows a plain "signed out" message |
+| `auth.issuers` | Sign-in services whose tokens are accepted: issuer address, audience, which claim holds the audience, which claim names the user, required claims | none |
 | `auth.serverKeys` | Hashes of keys that a site's server may use to request passes | none |
 | `sessionSecret` | Secret Tacet signs its own tokens with; read from an environment variable or a file, never written in the settings file | required in hosted mode |
 
 ### The server
 
 - **Two listeners in hosted mode.** The agent callback endpoints (`/internal/tool`, `/internal/tools`) stay on a loopback-only listener, so agents are configured exactly as now. The public listener serves the API, sign-in and GUI. Today these share one server and rely on its loopback binding (`src/server/http.ts:47-107`).
-- **Host check.** Local: loopback names, as now. Hosted: the host in `publicUrl`.
+- **Same-machine commands keep working.** The loopback listener also serves `/v1` to holders of the local token, exactly as today. `tacet stop`, `status`, `open` and the "already running" guard depend on that token (`src/commands/background.ts:41-54`, `src/cli.ts:37-50`), and without it two gateways could open one database. The local token is never accepted on the public listener. In hosted mode `tacet open` prints `publicUrl`.
+- **Host check.** Local: loopback names, as now. Hosted: the host in `publicUrl` plus any `additionalHosts`. The health route is exempt, because load balancers probe by address.
 - **Base path.** Everything public sits under the path in `publicUrl`: the GUI, `/v1`, `/auth`.
 - **Origin rules.**
   - A request signed in by cookie must come from Tacet's own origin. For anything other than a read, the `Origin` header must be present and match.
   - A request carrying a bearer token may also come from a site in `allowedOrigins`. Those get cross-origin headers that name that one site, never a wildcard, and never allow cookies.
 - **Health.** `GET <base>/healthz` answers 200 with no sign-in and no detail, for load balancers.
 - **Discovery.** `GET /v1/meta`, with no sign-in, returns the API version, the mode, and which sign-in methods are on. It returns no names, counts or project detail.
-- **Local-only routes.** `POST /v1/login-link` and `POST /v1/shutdown` exist for other `tacet` commands on the same machine. In hosted mode they are refused.
+- **Local-only routes.** `POST /v1/login-link` and `POST /v1/shutdown` exist for other `tacet` commands on the same machine. In hosted mode the public listener refuses them; the loopback listener still serves them.
 
 ### Sign-in
 
@@ -113,25 +118,34 @@ Token checking uses the `jose` library, loaded only in hosted mode. Reason for t
 
 `Principal` gains an optional display name: `{ userId, tenantId, name? }`. `tenantId` is recorded and otherwise unused in this version.
 
-**Who may sign in.** Each issuer entry can require claims, for example a group or an email domain. A valid token that fails them is refused. This is the only access control in this version.
+**Audience.** Each issuer entry names which claim must equal the configured audience: `aud` by default, or `client_id`. Cognito needs this: its ID tokens carry `aud`, its access tokens carry `client_id` and no `aud` ([AWS docs, read 2026-11-24](https://docs.aws.amazon.com/cognito/latest/developerguide/amazon-cognito-user-pools-using-tokens-verifying-a-jwt.html)).
+
+**Who may sign in.** This is the only access control in this version, so it is deliberately narrow (my call):
+
+- Each issuer entry lists required claims. Two tests only: a text claim equals one of the listed values, or a list claim contains one of them. No pattern or suffix matching.
+- Matching on an email domain is not offered, because a suffix match on an unverified email would let strangers in. Use a group or role claim.
+- An issuer entry with no required claims stops the gateway from starting, unless it says `allowAnyUser: true` in so many words.
+- A valid token that fails the required claims is refused.
 
 ### How identity arrives in each mode
 
 | Mode | How Tacet learns who the user is | What the browser holds |
 |---|---|---|
 | Own front end | A bearer token on every request: the site's token (A), or a Tacet token the site's server obtained (B) | Whatever that front end chooses |
-| Embedded GUI | The host page hands its token to the frame (A), or the frame is opened on a one-time pass address (B) | A session cookie on Tacet's origin |
-| Dedicated route | The site's server sends the user to a one-time pass address (B), or a proxy forwards a signed token (C) | A session cookie on Tacet's origin |
+| Embedded GUI | The host page hands a token to the frame: its own (A), or a Tacet token its server obtained (B) | The token, in memory only. No cookie |
+| Dedicated route | The site's server sends the user to a one-time pass address (B), or a proxy puts the sign-in service's token on every request (A through a proxy) | A session cookie (B), or nothing (proxy) |
 
-A dedicated route with approach A and no server code or proxy is not covered in this version, because a plain link cannot carry a token safely. That case needs the deferred redirect sign-in.
+A dedicated route with no server code and no proxy is not covered unless the owner chooses approach D. A plain link cannot carry a token safely.
 
-**Passes (approach B).** The site's server calls `POST /v1/passes` with a server key and the user's id and name. Tacet returns a one-time address, `<publicUrl>/auth/<code>`, valid for 60 seconds, and optionally a Tacet bearer token for own-front-end use. This generalises today's one-time sign-in link (`src/gateway.ts:545-558`), which already trades a short-lived code for a cookie; the code now carries a user.
+**The embedded GUI never uses a cookie.** (My call, after review.) A cookie inside a frame on another site is a third-party cookie, which browsers block or partition in ways that differ and that I have not verified. Holding the token in memory works the same in every browser and on any domain. The cost is that the GUI needs a way to load files without a cookie; see "The GUI".
 
-**Token hand-off to a frame (approach A).** The frame tells its parent it is ready; the parent replies with the token; the frame exchanges it at `POST /v1/session` for a session cookie and asks again shortly before expiry. The frame accepts messages only from sites in `frameAncestors`. Tacet serves a small helper script that creates the frame and does this exchange, so a host page needs a few lines.
+**Passes (approach B).** The site's server calls `POST /v1/passes` with a server key and the user's id and name. Tacet returns two things: a Tacet bearer token for that user, for an embedded frame or the site's own front end; and a one-time address, `<publicUrl>/auth/<code>`, valid for 60 seconds, for sending a browser to a dedicated route. The one-time address generalises today's sign-in link (`src/gateway.ts:545-558`), which already trades a short-lived code for a cookie; the code now carries a user.
 
-**Session cookie.** Holds a Tacet token, not the site's. `HttpOnly`; `Secure` when `publicUrl` is HTTPS; path limited to the base path; lifetime capped at 8 hours and never longer than the site token it came from. `SameSite=Lax` by default. Only when a site in `frameAncestors` is on a different registrable domain does it become `SameSite=None; Partitioned`.
+**Token hand-off to a frame.** The frame tells its parent it is ready; the parent replies with a token; the frame keeps it in memory and asks again shortly before it expires or after a reload. The frame accepts messages only from sites in `frameAncestors`. Tacet serves a small helper script that creates the frame and does this exchange, so a host page needs a few lines and a function that returns a current token.
 
-There is no early revocation in this version: a session ends at expiry, or for everyone when `sessionSecret` is changed.
+**Session cookie (dedicated route only).** Holds a Tacet token, not the site's. `HttpOnly`; `Secure` when `publicUrl` is HTTPS; path limited to the base path; `SameSite=Lax`; lifetime capped at 8 hours. When it expires the GUI sends the user to `signInUrl` if one is set.
+
+There is no early revocation in this version: a Tacet token ends at expiry, or for everyone when `sessionSecret` is changed.
 
 ### The GUI
 
@@ -139,11 +153,18 @@ There is no early revocation in this version: a session ends at expiry, or for e
 - **One client module.** `gui/src/store.ts` is split so that the API calls and the event stream live in a module with no React in it, taking a base address and an optional token source. The GUI uses it; it is also the reference for anyone building their own front end.
 - **Event stream by fetch.** The client reads the stream with `fetch` and resumes with `Last-Event-ID`, so it works with a bearer token. The server side of `/v1/events` does not change.
 - **Embedding.** The page policy's `frame-ancestors` comes from settings and stays `'none'` by default.
-- **Files for own front ends.** A front end using bearer tokens fetches file bytes with the header and shows them itself. Seeking in large audio and video is not supported that way in this version. Tacet's own GUI is unaffected because it uses the cookie.
+- **Files without a cookie.** Images, previews, downloads and "open in new tab" are plain addresses today (`gui/src/markdown.tsx:200`, `gui/src/viewer.tsx:196-201`, `:298`, `gui/src/blocks.tsx:130`), which cannot carry a token. When the GUI holds a token instead of a cookie it fetches the bytes with the token and shows them from memory. The same path serves anyone building their own front end. Limits in that mode: seeking in audio and video needs the whole file loaded first.
+- **HTML previews when embedded.** Today a preview is a nested frame whose response carries a strict policy, including `frame-ancestors 'self'` (`src/server/api.ts:306`, pinned by `test/files-api.test.ts:163`). Inside another site's page that rule blocks it. In token mode the preview is rendered from fetched bytes in a sandboxed frame instead. The rule for the builder: the preview must be no weaker than today's (no scripts, no network loads). If that cannot be shown with a test, token mode shows the file's source text and offers no rendered preview.
+- **Signed out.** The current screen tells people to type `/ui` in the terminal (`gui/src/App.tsx:67-71`). In hosted mode it sends them to `signInUrl` on a dedicated route, or asks the parent for a token when embedded.
 
 ### Who did what
 
-Every event caused by an API request gains `by: { userId, name? }`: chat messages, card answers, worker messages and stops, rule changes, schedule changes, model changes. The field is additive; local mode records `local`. The GUI shows the name on other people's chat messages and card answers.
+The purpose is attribution on screen plus a basic record of who acted. (My call.)
+
+- **A new field, `actor: { userId, name? }`**, on every event caused by an API request. It is not called `by`, because `question.answered` already has `by: "human" | "conductor"`, read by both front ends (`src/core/types.ts:387`, `gui/src/reducer.ts:243`, `src/tui/app.tsx:256`). That field stays as it is.
+- **Covered:** chat messages, chat clear, interrupt, card answers, question answers, rule changes, model changes, and schedule run-now, pause, resume and delete.
+- **Three new event types**, because nothing is emitted for these today: a person's message to a worker (`src/gateway.ts:1268-1279`), a person's request to stop a worker, and a sign-in. Adding event types is allowed; the builder checks that both front ends ignore types they do not know.
+- Local mode records the user as `local`. The GUI shows the name on other people's chat messages and card answers.
 
 Appearance stays one setting for the whole deployment in this version. (My call; per-user appearance belongs with per-user storage.)
 
@@ -161,11 +182,19 @@ Appearance stays one setting for the whole deployment in this version. (My call;
   - Base path: GUI and API served under a prefix.
   - Site tokens: a key pair generated in the test and a local key server; cases for wrong issuer, wrong audience, expired, wrong algorithm, failed required claim, key rotation.
   - Passes: issue, redeem once, refuse reuse and expiry, refuse a bad server key.
-  - Session cookie attributes for same-site and cross-site embedding.
-  - Local-only routes refused in hosted mode; internal endpoints absent from the public listener.
-  - `by` recorded on each kind of event.
+  - Session cookie attributes on a dedicated route; no cookie set in token mode.
+  - Local-only routes refused on the public listener and served on loopback; internal endpoints absent from the public listener; the local token refused on the public listener.
+  - Same-machine commands (`status`, `stop`, the "already running" guard) against a hosted gateway.
+  - Required claims: each test, the refusal to start without them, and `allowAnyUser`.
+  - `actor` recorded on each kind of event, and the three new event types.
   - The client module's stream reader: resume after a dropped connection.
-- **By hand, before release:** an embedded frame in current Chrome, Firefox and Safari on a different domain, because partitioned cookie behaviour differs between browsers and I have not verified it.
+  - Token mode in the GUI: files, downloads and previews loaded with a token; the preview rule above.
+- **By hand, before release:** the GUI embedded by a page on a different domain in current Chrome, Firefox and Safari.
+
+## Open questions for the owner
+
+1. **Should Tacet run the single sign-on redirect itself on a dedicated route (approach D)?** Without it, a dedicated route needs either a sign-in proxy in front or a little code on the site's server.
+2. **Which sign-in service does the first site use?** The design assumes any standards-based service and names Cognito's token shapes. AWS's load balancer needs its own verifier and is out unless asked for.
 
 ## Left to the builder
 
@@ -180,6 +209,7 @@ Appearance stays one setting for the whole deployment in this version. (My call;
 2. Base path and the client module; GUI served under a prefix.
 3. Hosted sign-in provider: site tokens, Tacet tokens, required claims.
 4. Passes and the session cookie.
-5. Embedding: frame policy, token hand-off, helper script.
-6. `by` on events and in the GUI.
-7. API reference and hosted-mode guide.
+5. Token mode in the GUI: files, downloads and previews without a cookie.
+6. Embedding: frame policy, token hand-off, helper script.
+7. `actor` on events and in the GUI; the three new event types.
+8. API reference and hosted-mode guide.
