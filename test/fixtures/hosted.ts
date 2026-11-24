@@ -5,7 +5,9 @@
 import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { request, type IncomingHttpHeaders } from "node:http";
+import { createServer, request, type IncomingHttpHeaders, type IncomingMessage, type ServerResponse } from "node:http";
+import type { AddressInfo } from "node:net";
+import { exportJWK, generateKeyPair, SignJWT, type CryptoKey, type JWK } from "jose";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AgentAdapter, AgentSession, StartSessionOptions } from "../../src/adapters/adapter.js";
@@ -133,4 +135,66 @@ export async function startHosted(options: { settings?: Partial<ServerSettings>;
     throw error;
   }
   return { gateway, port: gateway.publicPort!, localToken: auth.token, close };
+}
+
+/** The secret `fakeIssuer().sign` uses for an `HS*` algorithm, which no site key set should ever accept. */
+const FAKE_HMAC_SECRET = new TextEncoder().encode("fake-issuer-hmac-secret-not-a-site-key");
+
+/**
+ * A sign-in service on 127.0.0.1: a discovery document at `/.well-known/openid-configuration`
+ * and its keys at `/jwks`. `routes` maps a path to its handler, so more endpoints can be added.
+ */
+export async function fakeIssuer(): Promise<{
+  issuer: string;
+  sign(claims: Record<string, unknown>, options?: { expiresIn?: number; alg?: string; kid?: string }): Promise<string>;
+  rotate(): Promise<void>;
+  setDown(down: boolean): void;
+  close(): Promise<void>;
+}> {
+  let key: { kid: string; privateKey: CryptoKey; jwk: JWK };
+  let generation = 0;
+  const newKey = async () => {
+    const { privateKey, publicKey } = await generateKeyPair("RS256", { extractable: true });
+    const kid = `key-${++generation}`;
+    key = { kid, privateKey, jwk: { ...(await exportJWK(publicKey)), kid, use: "sig" } };
+  };
+  await newKey();
+
+  let down = false;
+  const json = (res: ServerResponse, body: unknown) => {
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify(body));
+  };
+  const routes = new Map<string, (req: IncomingMessage, res: ServerResponse) => void>([
+    ["/.well-known/openid-configuration", (_req, res) => json(res, { issuer, jwks_uri: `${issuer}/jwks` })],
+    ["/jwks", (_req, res) => json(res, { keys: [key.jwk] })],
+  ]);
+  const server = createServer((req, res) => {
+    const route = routes.get(new URL(req.url ?? "/", issuer).pathname);
+    if (down) res.writeHead(503).end();
+    else if (route) route(req, res);
+    else res.writeHead(404).end();
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const issuer = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+
+  return {
+    issuer,
+    async sign(claims, options = {}) {
+      const alg = options.alg ?? "RS256";
+      const now = Math.floor(Date.now() / 1000);
+      const body = { iss: issuer, iat: now, exp: now + (options.expiresIn ?? 300), ...claims };
+      const header = { alg, kid: options.kid ?? key.kid, typ: "JWT" };
+      return new SignJWT(body).setProtectedHeader(header).sign(alg.startsWith("HS") ? FAKE_HMAC_SECRET : key.privateKey);
+    },
+    rotate: newKey,
+    setDown(value) {
+      down = value;
+    },
+    close: () =>
+      new Promise<void>((resolve, reject) => {
+        server.closeAllConnections();
+        server.close((error) => (error ? reject(error) : resolve()));
+      }),
+  };
 }
