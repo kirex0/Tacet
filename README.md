@@ -168,7 +168,7 @@ The choice is shared by the terminal UI and the web GUI and by every project, an
 | `calm` (default) | The worker glyph beside each active worker, the conductor's thinking indicator, and a finish flourish of at most 1.2 seconds on a worker's row. When no worker is active and the conductor is idle, nothing redraws. |
 | `full` | Everything in `calm`, plus the scene strip above the panes, visitors, celebrations, and an idle screen that fills the terminal after `idleMinutes` without a key press (`0` turns it off; any key brings the normal view back). |
 
-The mascot follows the same levels: still at `off`, moving only while he conducts, thinks or bows at `calm`, and also blinking and snoring at `full`.
+The mascot follows the same levels in the terminal: still at `off`, moving only while he conducts, thinks or bows at `calm`, and also blinking and snoring at `full`. In the web GUI the built-in mascot moves in every state at `calm` and `full`, since its animation is CSS and costs no redraws, and is still at `off`.
 
 Colours, glyphs and borders apply at every level, and every worker keeps its state word, so nothing depends on the animation. The strip is hidden in a terminal smaller than 80 by 30; `tall` drops to `small` under 40 rows.
 

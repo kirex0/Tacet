@@ -8,7 +8,7 @@ import { MotionContext, useClock } from "./scene.tsx";
 /**
  * The conductor mascot beside the wordmark. A theme that drew its own frames is shown as that text, with a redraw clock
  * only while it moves. Otherwise the vector figure moves by CSS alone: no clock, so the only timers are the one that
- * lets him fall asleep while he rests awake and the one that ends a bow. Nothing runs at rest at calm.
+ * lets him fall asleep while he rests awake and the one that ends a bow.
  */
 export function Mascot({ workers, conductor, bowAt, live, lines, cards, streaming }: { workers: Record<string, WorkerInfo>; conductor: ConductorState; bowAt: number | null; live: boolean; lines: unknown; cards: unknown; streaming: string }) {
   const { theme, motion } = useContext(MotionContext);

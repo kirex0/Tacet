@@ -429,8 +429,8 @@ select {
 }
 /* The built-in vector mascot. The box is fixed so the baton and z's never shift the brand row; --bg is what .side sits on,
    so the eyes read as holes in both themes. What is shown (baton, z's, which eyes) follows data-state at every motion
-   level. Animations are declared only under the state and motion that want them: waiting and asleep at calm, and
-   everything at off, have none. */
+   level. Every state has its own loop at calm and full; each animation is declared only
+   under the state and motion that want it, so at off nothing moves. */
 .mascot-svg {
   width: 47px;
   height: 24px;
@@ -599,9 +599,11 @@ select {
   75% { opacity: 0.9; }
   100% { transform: translate(16px, -30px) scale(1.18); opacity: 0; }
 }
+.mascot-svg[data-motion="calm"][data-state="waiting"] .m-body,
 .mascot-svg[data-motion="full"][data-state="waiting"] .m-body {
   animation: m-waiting-bob 2.5s ease-in-out infinite;
 }
+.mascot-svg[data-motion="calm"][data-state="waiting"] .m-blink,
 .mascot-svg[data-motion="full"][data-state="waiting"] .m-blink {
   animation: m-blink 3.6s ease-in-out infinite;
 }
@@ -637,12 +639,15 @@ select {
 .mascot-svg[data-motion="full"][data-state="bow"] .m-eyes-bow {
   animation: m-bow-eyes-bow var(--bow-ms, 1s) ease-in-out 1 both;
 }
+.mascot-svg[data-motion="calm"][data-state="asleep"] .m-body,
 .mascot-svg[data-motion="full"][data-state="asleep"] .m-body {
   animation: m-breath 4s ease-in-out infinite;
 }
+.mascot-svg[data-motion="calm"][data-state="asleep"] .m-z1,
 .mascot-svg[data-motion="full"][data-state="asleep"] .m-z1 {
   animation: m-float-z1 3.2s ease-out infinite;
 }
+.mascot-svg[data-motion="calm"][data-state="asleep"] .m-z2,
 .mascot-svg[data-motion="full"][data-state="asleep"] .m-z2 {
   animation: m-float-z2 3.2s ease-out infinite;
   animation-delay: -1.5s;

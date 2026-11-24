@@ -241,11 +241,10 @@ test("the mascot's CSS declares every animation under an explicit motion and sta
   assert.ok(css.includes("prefers-reduced-motion: reduce"));
 });
 
-test("the mascot's CSS runs waiting and asleep at full only, and conducting, thinking and bow at calm and full", () => {
+test("the mascot's CSS runs every state at calm and full, and nothing at off", () => {
   const sels = animated().flatMap(([sel]) => sel.split(",").map((s) => s.trim()));
   const has = (motion: string, state: string) => sels.some((s) => s.includes(`data-motion="${motion}"`) && s.includes(`data-state="${state}"`));
-  for (const s of ["waiting", "asleep"]) { assert.ok(has("full", s), s); assert.ok(!has("calm", s), `${s} at calm`); }
-  for (const s of ["conducting", "thinking", "bow"]) { assert.ok(has("calm", s), s); assert.ok(has("full", s), s); }
+  for (const s of POSES) { assert.ok(has("calm", s), s); assert.ok(has("full", s), s); assert.ok(!has("off", s), `${s} at off`); }
 });
 
 test("the mascot's CSS has no keyframes from the old figure", () => {
