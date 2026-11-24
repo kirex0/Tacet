@@ -85,17 +85,24 @@ test("a permission title names a forwarded tool only when the whole trimmed titl
   assert.equal(forwardedToolTitle("things: write_thing", []), undefined);
 });
 
-test("the conductor may not edit, delete or move; any other kind passes through", () => {
+test("the conductor may not edit, delete, move or run a command; a request with no kind passes only when its title names an MCP tool", () => {
   const withReject = [
     { optionId: "allow", name: "Allow", kind: "allow_once" as const },
     { optionId: "no", name: "No", kind: "reject_once" as const },
   ];
-  const reason = "the conductor does not change files; start a worker for it";
-  for (const toolKind of ["edit", "delete", "move"]) {
+  const reason = "the conductor does not change files or run commands; start a worker for it";
+  for (const toolKind of ["edit", "delete", "move", "execute"]) {
     assert.deepEqual(conductorMayNot({ toolCallId: "t", title: "x", toolKind, options: withReject }), { outcome: "selected", optionId: "no", reason }, toolKind);
     assert.deepEqual(conductorMayNot({ toolCallId: "t", toolKind, options: [withReject[0]!] }), { outcome: "cancelled", reason }, `${toolKind} with no reject option`);
   }
-  for (const toolKind of ["execute", "other", "read", "search", "think", "fetch", undefined]) {
-    assert.equal(conductorMayNot({ toolCallId: "t", toolKind, options: withReject }), undefined, String(toolKind));
+  for (const toolKind of ["other", "read", "search", "think", "fetch"]) {
+    assert.equal(conductorMayNot({ toolCallId: "t", title: "anything", toolKind, options: withReject }), undefined, toolKind);
+  }
+  // Kiro sends no kind. Its shell commands carry the command as the title; its MCP tools carry "@server/tool".
+  for (const title of ['Add-Content -Path "README.md" -Value "x"', "Replace in File", "echo figma: x", "rm -rf build", "scripts/deploy", "", undefined]) {
+    assert.deepEqual(conductorMayNot({ toolCallId: "t", title, options: withReject }), { outcome: "selected", optionId: "no", reason }, String(title));
+  }
+  for (const title of ["@tacet-conductor/worker_start", "tacet-conductor: worker_start", "github:get_issue", "mcp__github__get_issue", "get_issue (github MCP)"]) {
+    assert.equal(conductorMayNot({ toolCallId: "t", title, options: withReject }), undefined, title);
   }
 });
