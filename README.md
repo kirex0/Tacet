@@ -280,7 +280,7 @@ A value is `#rrggbb`, one of the 16 ANSI names (`black`, `red`, `green`, `yellow
 | `blink` | Once every 4 seconds while waiting, at motion `full` only. |
 | `conducting` | While any worker is working. |
 | `thinking` | While the conductor is thinking and no worker is working. |
-| `bow` | Once, for at most 1.2 seconds, when the last working worker ends `done`. |
+| `bow` | Once, for at most 1.2 seconds, when the last working worker ends `done`. The GUI's built-in figure takes 3.2 seconds over it. |
 | `asleep` | After 5 minutes without activity; any activity wakes him. |
 
 Frames are at most 16 cells wide and an animation has at most 16 frames. Each animation's frames share one width, but animations may differ: the shorter ones are padded on the right with spaces, so the line never shifts. A frame with any non-ASCII character needs `asciiFrames` of the same count and widths. At motion `calm` he moves only while conducting, thinking or bowing; `full` adds the blink and the drifting z's; at `off` he is a still face whose pose follows the state. The web GUI draws the built-in mascot as a vector figure; a theme that defines its own mascot frames is shown as that text in both the terminal and the GUI.

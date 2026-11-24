@@ -9,6 +9,9 @@ import type { MascotState } from "../../src/theme/mascot.ts";
 /** A theme author's art is text and is shown as written; only the built-in mascot is drawn as a vector figure. */
 export const mascotIsText = (custom: boolean): boolean => custom;
 
+/** How long the vector figure's bow runs. It is drawn for this length; a theme's text bow keeps its own. */
+export const FIGURE_BOW_MS = 3200;
+
 /**
  * The built-in figure. The markup is the same for every state: CSS shows the baton, the z's and the right set of eyes
  * and runs every movement, all keyed off data-state and data-motion. Body is currentColor; the eyes are holes in --bg.

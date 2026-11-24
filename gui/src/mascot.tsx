@@ -2,7 +2,7 @@ import { useContext, useEffect, useRef, useState } from "react";
 import type { ConductorState, WorkerInfo } from "../../src/core/types.ts";
 import { mascotFrame, mascotMoving, mascotRole, mascotState, SLEEP_AFTER_MS } from "../../src/theme/mascot.ts";
 import { displayState } from "../../src/theme/states.ts";
-import { MascotFigure, mascotIsText } from "./mascot-figure.tsx";
+import { FIGURE_BOW_MS, MascotFigure, mascotIsText } from "./mascot-figure.tsx";
 import { MotionContext, useClock } from "./scene.tsx";
 
 /**
@@ -21,7 +21,8 @@ export function Mascot({ workers, conductor, bowAt, live, lines, cards, streamin
     seen.current = { workers, conductor, lines, cards, streaming };
     lastActive.current = Date.now();
   }
-  const bowMs = theme?.mascot.bowMs ?? 0;
+  const text = theme ? mascotIsText(theme.mascot.custom) : false;
+  const bowMs = !theme ? 0 : text ? theme.mascot.bowMs : FIGURE_BOW_MS;
   const elapsed = bowAt === null ? Infinity : Math.max(0, Date.now() - bowAt);
   const bowing = live && motion !== "off" && elapsed < bowMs;
   const shown = Object.values(workers).map(displayState);
@@ -51,7 +52,6 @@ export function Mascot({ workers, conductor, bowAt, live, lines, cards, streamin
     const timer = setTimeout(() => setNudge((n) => n + 1), Math.max(0, quietSince + SLEEP_AFTER_MS - Date.now()));
     return () => clearTimeout(timer);
   }, [resting, quietSince]);
-  const text = theme ? mascotIsText(theme.mascot.custom) : false;
   // The text path redraws on the clock; the figure has none, so one timeout ends the bow's CSS animation.
   const time = useClock(live && text && mascotMoving(state, motion));
   const bowLeft = bowing && !text ? Math.ceil(bowMs - elapsed) + 20 : 0;

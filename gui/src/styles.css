@@ -629,15 +629,15 @@ select {
 }
 .mascot-svg[data-motion="calm"][data-state="bow"] .m-body,
 .mascot-svg[data-motion="full"][data-state="bow"] .m-body {
-  animation: m-bow-body var(--bow-ms, 1s) cubic-bezier(0.37, 0, 0.63, 1) 1 both;
+  animation: m-bow-body var(--bow-ms, 3.2s) cubic-bezier(0.37, 0, 0.63, 1) 1 both;
 }
 .mascot-svg[data-motion="calm"][data-state="bow"] .m-eyes-open,
 .mascot-svg[data-motion="full"][data-state="bow"] .m-eyes-open {
-  animation: m-bow-eyes-open var(--bow-ms, 1s) ease-in-out 1 both;
+  animation: m-bow-eyes-open var(--bow-ms, 3.2s) ease-in-out 1 both;
 }
 .mascot-svg[data-motion="calm"][data-state="bow"] .m-eyes-bow,
 .mascot-svg[data-motion="full"][data-state="bow"] .m-eyes-bow {
-  animation: m-bow-eyes-bow var(--bow-ms, 1s) ease-in-out 1 both;
+  animation: m-bow-eyes-bow var(--bow-ms, 3.2s) ease-in-out 1 both;
 }
 .mascot-svg[data-motion="calm"][data-state="asleep"] .m-body,
 .mascot-svg[data-motion="full"][data-state="asleep"] .m-body {
