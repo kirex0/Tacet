@@ -443,6 +443,19 @@ export type GatewayEventBody =
 export type TaskOutcome = "archived" | "active" | "waiting" | "landed" | "unlanded" | "quiet" | "ended";
 /** Whether a task's work reached the main checkout's HEAD. nothing: there is no work to land. */
 export type Landing = "landed" | "unlanded" | "nothing";
+export type AttentionKind = "card" | "stuck" | "failed" | "checks" | "review" | "overlap" | "pr_checks" | "pr_ready" | "schedule_run" | "mcp" | "budget" | "quiet";
+export interface AttentionItem {
+  /** Stable for the state that raised it: the same problem again later gets a new id. */
+  id: string;
+  kind: AttentionKind;
+  title: string;
+  detail?: string;
+  at: string;
+  /** False for cards: they are answered, never dismissed. */
+  dismissable: boolean;
+  workerId?: string; otherWorkerId?: string; taskId?: string; cardId?: string;
+  url?: string; runId?: string; schedule?: string; server?: string;
+}
 export interface Money { amount: number; currency: string }
 export interface TaskSummary {
   task: string;
