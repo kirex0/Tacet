@@ -196,6 +196,7 @@ Each item has a stable id, for example `failed:<workerId>:<endedAt>` or `checks:
 | **active** | At least one worker is open. |
 | **waiting** | It has an open card. |
 | **landed** | Its pull request merged, *or* its work is in the project's current branch. The check is `git merge-base --is-ancestor` of the tip of `tacet/<task>`, or of each worker branch with changes when there is no integration branch, against the main checkout's `HEAD`, cached per tip commit. A task whose PR closed unmerged is not landed. |
+| **unlanded** | None of the above, and work is still on a branch, but something happened within the last N days. |
 | **quiet** | None of the above, its work has not landed, and nothing happened for N days (default 7, set per widget). This is what "what went quiet" catches: work stranded on a branch. |
 | **ended** | None of the above, and nothing is left to land. Every worker is stopped or failed, and none changed files that are still on a branch. |
 
@@ -273,7 +274,7 @@ The kept spec and its history live in gateway storage (the `docs` table), alongs
 | `GET /v1/attention` → the Needs you items; `POST /v1/attention/<id>/dismiss` | One definition of the queue for every front end; dismissals |
 | `GET /v1/artifacts` → declared artifacts across workers, newest first, paged | Cross-worker artifact list |
 | `GET /v1/metrics?names=` → the measures | Computed once on the server |
-| Events `dashboard.staged`, `dashboard.changed`, `tasks.changed`, `attention.changed`, `metrics.changed` (signals, like `worker.files`) | Live updates without polling; `task_merge` setting `merged` also emits `tasks.changed` |
+| Events `task.archived` and `attention.dismissed`, each with its `Actor`; `dashboard.staged` and `dashboard.changed` in phase 2 | Live updates. The page refetches the summaries when an event it already receives could change them, such as `worker.*`, `card.*` or `pr.changed`, and once a minute for merges made outside Tacet. There are no extra signal events, because the event log keeps every event forever. |
 | Conductor tools `dashboard_read`, `dashboard_propose`, `dashboard_note` | Customising through chat |
 | Conductor card kind `archive_suggestion` | The conductor suggests archiving; the human decides |
 | `Card.kind` / `ChatBlock` type `dashboard` | Keep or discard from the conversation |
@@ -304,7 +305,7 @@ The new logic goes in a new `src/dashboard/` folder:
 
 | Phase | What ships | Main files | Size |
 |---|---|---|---|
-| 0. Data | `src/dashboard/data.ts`, `usage.ts`, `landed.ts`; task outcomes, attention items, dismissals, archiving, the cost ledger with its rebuild; `GET /v1/tasks`, `/v1/attention`, `/v1/artifacts`, `/v1/metrics` and their change events | `src/dashboard/*`, `src/server/api.ts`, `src/core/types.ts`, `gateway.ts` (wiring) | M |
+| 0. Data | `src/dashboard/data.ts`, `usage.ts`, `landed.ts`; task outcomes, attention items, dismissals, archiving, the cost ledger with its rebuild; `GET /v1/tasks`, `/v1/attention`, `/v1/artifacts`, `/v1/metrics` (the pulse measures only; the rest come in phase 3) | `src/dashboard/*`, `src/server/api.ts`, `src/core/types.ts`, `gateway.ts` (wiring) | M |
 | 1. Default dashboard | The Dashboard view with the default spec, replacing Board: Needs you with inline actions, Dismiss and Archive; workers now; artifacts; tasks and older work; pulse. Not customisable yet. | `gui/src/dashboard.tsx`, `App.tsx`, `styles.css` | M |
 | 2. Customising | Spec storage, staging and history; `dashboard_read`, `dashboard_propose` and `dashboard_note`; keep or discard in the view and in chat; direct hide and move; the team file and "Save as team default"; the conductor's archive suggestion card | `src/dashboard/store.ts`, `gateway.ts`, `mcp/server.ts`, `conductor/briefs.ts`, the mock agent in `test/fixtures` | M–L |
 | 3. Reach | Metrics widgets, activity timeline, TUI `/dashboard`, Download as HTML | `src/tui/*`, `src/dashboard/export.ts` | M |
@@ -341,7 +342,7 @@ Every new test file is added to the `test` script in `package.json` (`docs/archi
 **My calls, open to change:**
 
 - **Needs you.** An item leaves when it is resolved, when its task is archived, or when the human dismisses it. A repeat of the same problem brings it back. Only the human archives or dismisses; the conductor can suggest archiving.
-- **Task outcomes.** A task is archived, landed (its PR merged, or its branch reached your current branch), active, waiting, quiet or ended. "Done" and "abandoned" are not tracked.
+- **Task outcomes.** A task is archived, active, waiting, landed (its PR merged, or its branch reached your current branch), unlanded, quiet or ended. "Done" and "abandoned" are not tracked.
 - **Cost today.** It is cost incurred today, by workers, from a new usage ledger rebuilt from the event log. Currencies are never added together.
 - **Conductor's note.** It is optional and not in the default layout. Note text is written directly and labelled; it is not staged.
 - **Staging.** Layout changes are always staged, including ones the conductor makes on its own initiative and changes to the team file.
