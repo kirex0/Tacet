@@ -4,6 +4,7 @@
 import type { AppearanceState } from "../../src/theme/appearance.js";
 import { bowsOn } from "../../src/theme/mascot.js";
 import { displayState } from "../../src/theme/states.js";
+import { refreshesOn, type Refresh } from "./dashboard.js";
 import type { Card, ChatBlock, ConductorState, GatewayEvent, ModelSettings, Rule, ScheduleInfo, ScheduleRun, WorkerInfo, WorkerReport } from "../../src/core/types.js";
 
 /** One entry in the conversation: a message, a note, a structured block from the conductor, or where a new conversation began. */
@@ -23,6 +24,12 @@ export interface State {
   cards: Card[];
   /** The sequence number of each worker's latest `worker.files` event: its file list is read again when this moves. */
   filesSeq: Record<string, number>;
+  /** When each worker's latest turn began, for the dashboard's "this turn" time. */
+  turnStarts: Record<string, string>;
+  /** How many files each worker has, and how many of them it declared as artifacts, as its latest `worker.files` said. */
+  fileCounts: Record<string, { total: number; artifacts: number }>;
+  /** The seq of the latest event that could change each dashboard list: it is read again when this moves. */
+  refresh: Record<Refresh, number>;
   /** Each worker's latest plan, as the agent last sent it. */
   plans: Record<string, Array<{ content: string; status?: string }>>;
   /** Each worker's reports, oldest first, at most the last 20. */
@@ -62,6 +69,9 @@ export const initial: State = {
   tools: {},
   cards: [],
   filesSeq: {},
+  turnStarts: {},
+  fileCounts: {},
+  refresh: { tasks: 0, attention: 0, metrics: 0, artifacts: 0 },
   plans: {},
   reports: {},
   rules: [],
@@ -102,7 +112,9 @@ export function reduce(state: State, action: Action): State {
   if (action.type === "runs") return { ...state, runs: { ...state.runs, [action.name]: mergeRuns(action.runs, state.runs[action.name] ?? []) } };
   const event = action.event;
   if (event.seq <= state.lastSeq) return state;
-  const next = { ...state, lastSeq: event.seq };
+  const refresh = { ...state.refresh };
+  for (const kind of refreshesOn(event)) refresh[kind] = event.seq;
+  const next = { ...state, lastSeq: event.seq, refresh };
   const info = (text: string): Line[] => [...state.lines, { seq: event.seq, at: event.at, who: "info" as const, text }].slice(-1000);
   const put = (worker: WorkerInfo) => ({ ...state.workers, [worker.id]: worker });
   // A worker that reaches done or failed after the page is live gets a short flourish; history never does.
@@ -146,7 +158,7 @@ export function reduce(state: State, action: Action): State {
       return { ...next, workers: put(event.worker), lines: info(`Worker ${event.worker.id} started on ${event.worker.taskId} (${event.worker.agent}${event.worker.model ? `, ${event.worker.model}` : ""})`) };
     case "worker.turn_started":
     case "worker.turn_ended":
-      return { ...next, workers: put(event.worker), finishes: finished(event.worker), bowAt: bowed(event.worker) };
+      return { ...next, turnStarts: event.type === "worker.turn_started" ? { ...state.turnStarts, [event.worker.id]: event.at } : state.turnStarts, workers: put(event.worker), finishes: finished(event.worker), bowAt: bowed(event.worker) };
     case "notify.sent":
       return event.sent ? next : { ...next, lines: info(`A notification could not be sent: ${event.error}`) };
     case "schedule.ran":
@@ -224,7 +236,7 @@ export function reduce(state: State, action: Action): State {
       };
     }
     case "worker.files":
-      return { ...next, filesSeq: { ...state.filesSeq, [event.workerId]: event.seq } };
+      return { ...next, filesSeq: { ...state.filesSeq, [event.workerId]: event.seq }, fileCounts: { ...state.fileCounts, [event.workerId]: { total: event.total, artifacts: event.artifacts } } };
     case "worker.update": {
       if (event.update.kind === "plan") return { ...next, plans: { ...state.plans, [event.workerId]: event.update.entries } };
       if (event.update.kind === "usage") {
