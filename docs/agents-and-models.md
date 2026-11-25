@@ -41,6 +41,8 @@ Add an agent of your own, or replace a built-in profile of the same name, under 
 
 ## Several agents
 
+> **Not on main yet.** `auto` mode, and the `description` and `maxWorkers` fields of a profile, are still in development and have no pull request yet.
+
 `"worker": "auto"` (or `--worker auto`) is for projects with more than one agent set up. Instead of raising a card, Tacet picks an agent for each task: one whose `tags` share a tag with the work if there is one, then the one with the fewest open workers, then the first in the profile list. The conductor can still name an agent when you do ("have codex do it") or when the task clearly fits one agent's `description`. `"ask"` keeps the card, and a profile name always uses that agent.
 
 A profile's `description` is one line on what the agent is; the conductor reads it in `worker_list`. `maxWorkers` limits how many workers that agent has open at once. Work that was sent to a full agent by name or by a rule fails with that said; otherwise, in `auto` mode, it goes to another agent.

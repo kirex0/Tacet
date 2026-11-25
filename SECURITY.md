@@ -34,4 +34,4 @@ These are not vulnerabilities in Tacet:
 - what an agent does inside its own worktree when you have chosen the `trust` mode;
 - problems in an agent's own CLI or in a model's behaviour, which should go to that project.
 
-The design is summarised under [Security notes](README.md#security-notes) in the README.
+The design is summarised under [Security](docs/architecture.md#security) in the documentation.

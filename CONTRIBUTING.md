@@ -54,7 +54,7 @@ tacet --conductor mock --worker mock
 - Anything that comes from an agent, a file or a ticket is untrusted. In the GUI it is rendered as text or through the sanitised Markdown renderer, never as raw HTML.
 - GUI colours come from the theme variables in `gui/src/styles.css`.
 
-The layout of `src/` is described under [Development](README.md#development) in the README.
+The layout of `src/` is described under [Development](docs/architecture.md#development) in the documentation.
 
 ## Commit messages
 
