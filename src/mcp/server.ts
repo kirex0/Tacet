@@ -189,6 +189,14 @@ if (role === "conductor") {
     (args) => call("card_raise", args),
   );
   server.registerTool(
+    "card_withdraw",
+    {
+      description: "Withdraw a card you raised with card_raise that no longer needs an answer, e.g. the human answered it in the chat.",
+      inputSchema: { card_id: z.string() },
+    },
+    (args) => call("card_withdraw", args),
+  );
+  server.registerTool(
     "task_contract_set",
     {
       description: "Set the shared contract for a task (API shapes, file ownership, naming). It is added to the brief of every worker started on that task afterwards.",
