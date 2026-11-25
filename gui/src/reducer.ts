@@ -5,6 +5,7 @@ import type { AppearanceState } from "../../src/theme/appearance.js";
 import { bowsOn } from "../../src/theme/mascot.js";
 import { displayState } from "../../src/theme/states.js";
 import { refreshesOn, type Refresh } from "./dashboard.js";
+import { foldStep, type Step } from "./steps.js";
 import type { Card, ChatBlock, ConductorState, GatewayEvent, ModelSettings, Rule, ScheduleInfo, ScheduleRun, WorkerInfo, WorkerReport } from "../../src/core/types.js";
 
 /** One entry in the conversation: a message, a note, a structured block from the conductor, or where a new conversation began. */
@@ -20,7 +21,7 @@ export interface State {
   conductor: ConductorState;
   conductorTool: string;
   workers: Record<string, WorkerInfo>;
-  tools: Record<string, Array<{ id: string; title: string; status: string }>>;
+  tools: Record<string, Step[]>;
   cards: Card[];
   /** The sequence number of each worker's latest `worker.files` event: its file list is read again when this moves. */
   filesSeq: Record<string, number>;
@@ -245,13 +246,9 @@ export function reduce(state: State, action: Action): State {
       }
       if (event.update.kind !== "tool") return next;
       // One entry per tool call, updated in place: later updates often carry only the new status.
-      const update = event.update;
       const known = state.tools[event.workerId] ?? [];
-      const before = known.find((t) => t.id === update.toolCallId);
-      if (!before && !update.title) return next;
-      const entry = { id: update.toolCallId, title: update.title ?? before!.title, status: update.status ?? before?.status ?? "?" };
-      const list = before ? known.map((t) => (t === before ? entry : t)) : [...known, entry];
-      return { ...next, tools: { ...state.tools, [event.workerId]: list.slice(-12) } };
+      const list = foldStep(known, event.update, event.at);
+      return list === known ? next : { ...next, tools: { ...state.tools, [event.workerId]: list } };
     }
     case "question.asked": {
       const worker = state.workers[event.workerId];
