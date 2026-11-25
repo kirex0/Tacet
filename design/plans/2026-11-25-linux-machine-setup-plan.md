@@ -12,7 +12,7 @@ All packages run **on the same machine as the same user**, because every path is
 
 - `origin/ccr-2943a237-ryz650` is already an ancestor of `origin/main`. Section 4's `if` therefore takes the `main` branch.
 - `src/providers/hosted-auth.ts` exists. `grep -c 'mock:start-worker' test/fixtures/mock-agent.ts` prints `2`, so group H of the tests spec can run.
-- `src/server/settings.ts` accepts every key `write-settings.mjs` writes: `publicUrl`, `port`, `owners`, `sessionSecretEnv`, `auth.serverKeys` (64-character lower-case hex), `auth.issuers[].{issuer,audience,require}` with `require[].{claim,contains}`, `standard.mcp`, `standard.rules`, and `policy.mcpSources ∈ {all, company-and-project, company-only}`.
+- `src/server/settings.ts` accepts every key `write-settings.mjs` writes: `publicUrl`, `port`, `owners`, `sessionSecretEnv`, `auth.serverKeys` (64-character lower-case hex), `auth.issuers[].{issuer,audience,jwksUri,require}` (`jwksUri` optional) with `require[].{claim,contains}`, `standard.mcp`, `standard.rules`, and `policy.mcpSources ∈ {all, company-and-project, company-only}`.
 - `src/cli.ts` has `serve`, `stop`, `status`, `--server-config`, `--cwd`, `--conductor`, `--worker` and `--trust`.
 - Tests and fixtures the lab uses exist: `test/fixtures/mock-agent.ts`, `test/fixtures/mock-mcp.ts`, and `npm run test:cloud`.
 
@@ -48,7 +48,7 @@ All packages must use exactly these values. Each is quoted from the spec.
 | Logs | `$LAB/logs/emulator.log` (WP-C), `$LAB/logs/gateway.log` (written by `start-gateway.sh`) | — |
 | Emulator files | `~/.aws/emulator/9297/{emulator_credentials,config,ca.pem,truststore.p12}`, written by the emulator itself | WP-C (running process) |
 | Settings | `$LAB/server.json`, generated only by `write-settings.mjs` | WP-E runs it |
-| Cognito record | `$LAB/cognito.json` = `{ "issuer": "<endpoint>/<poolId>", "poolId", "clientId" }`. It is the switch that makes `write-settings.mjs` add `auth.issuers` | WP-E |
+| Cognito record | `$LAB/cognito.json` = `{ "issuer": "<iss from the discovery document, e.g. https://cognito-idp.<region>.localhost:9297/<poolId>>", "jwksUri": "https://127.0.0.1:9297/<poolId>/.well-known/jwks.json", "poolId", "clientId" }`. It is the switch that makes `write-settings.mjs` add `auth.issuers` | WP-E |
 | HTTPS front | `$LAB/proxy/{key.pem,cert.pem,proxy.mjs}`. **Not started during setup** | WP-D |
 | Gateway runtime | `$LAB/project/.tacet/local/{gateway.json,tacet.db}`, written by Tacet | — |
 | Report | `$LAB/setup-report.md` | WP-E assembles |
@@ -60,10 +60,10 @@ All packages must use exactly these values. Each is quoted from the spec.
 |---|---|
 | `$LAB/env.sh` | Sourced. Exports `LAB`, `TACET_HOME`, `GATEWAY=http://127.0.0.1:4747`; defines `tacet <args…>` → `(cd $TACET_HOME && npx tsx src/cli.ts <args> --cwd $LAB/project)` with ExperimentalWarning filtered from stderr |
 | `$LAB/emulator-env.sh` | Sourced only by shells that run `aws`. Sets `AWS_ENDPOINT_URL=https://127.0.0.1:9297`, `AWS_SHARED_CREDENTIALS_FILE`, `AWS_CONFIG_FILE`, `AWS_CA_BUNDLE`, `NODE_EXTRA_CA_CERTS` (all under `~/.aws/emulator/9297/`), `AWS_EC2_METADATA_DISABLED=true`, `AWS_DISABLE_HOST_PREFIX_INJECTION=true`, `AWS_REGION=AWS_DEFAULT_REGION=us-east-1`; unsets `AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN AWS_PROFILE` |
-| `$LAB/write-settings.mjs` | `node write-settings.mjs [all\|company-and-project\|company-only]` (default `company-and-project`); env `LAB`, `TACET_HOME` required; optional `LAB_OWNERS=a,b`, `LAB_PUBLIC_URL=…`; reads `secrets/server-key` and optional `cognito.json`; writes `server.json`; prints one `wrote … (mcpSources …, passes only \| with the emulator's Cognito)` line |
+| `$LAB/write-settings.mjs` | `node write-settings.mjs [all\|company-and-project\|company-only]` (default `company-and-project`); env `LAB`, `TACET_HOME` required; optional `LAB_OWNERS=a,b`, `LAB_PUBLIC_URL=…`; reads `secrets/server-key` and optional `cognito.json` (copies its optional `jwksUri` into the issuer entry); writes `server.json`; prints one `wrote … (mcpSources …, passes only \| with the emulator's Cognito)` line |
 | `$LAB/start-gateway.sh` | Extra args are passed to `tacet serve`. Exports `TACET_SESSION_SECRET` from the file, `COMPANY_DB_KEY=lab-shared-key`, and `NODE_EXTRA_CA_CERTS` if the emulator CA exists. Runs `serve --server-config $LAB/server.json --cwd $LAB/project --conductor mock --worker mock` under nohup and polls `/healthz` 60 × 0.5 s. Exit 0 prints `gateway is up at http://127.0.0.1:4747` |
 | `$LAB/stop-gateway.sh` | `tacet stop` |
-| `$LAB/make-cognito.sh` | Refuses unless `sts get-caller-identity` gives `000000000000`. Creates pool `tacet-lab`, client `tacet-lab` (flows `ALLOW_ADMIN_USER_PASSWORD_AUTH ALLOW_REFRESH_TOKEN_AUTH`), group `tacet`, users `lab-member` (in `tacet`) and `lab-outsider`, password `Example-Passw0rd!`; writes `cognito.json` |
+| `$LAB/make-cognito.sh` | Refuses unless `sts get-caller-identity` gives `000000000000`. Creates pool `tacet-lab`, client `tacet-lab` (flows `ALLOW_ADMIN_USER_PASSWORD_AUTH ALLOW_REFRESH_TOKEN_AUTH`), group `tacet`, users `lab-member` (in `tacet`) and `lab-outsider`, password `Example-Passw0rd!`; reads `issuer` from `$AWS_ENDPOINT_URL/<poolId>/.well-known/openid-configuration`, checks `jwksUri` answers at `127.0.0.1`, writes `cognito.json` |
 | `$LAB/id-token.sh <user>` | Prints an ID token on stdout. Always capture it: `T=$(…)` |
 
 Spec section 6 calls these "five small scripts", but it lists six script files plus the proxy: `env.sh`, `emulator-env.sh`, `write-settings.mjs`, `start-gateway.sh`, `stop-gateway.sh`, `proxy/proxy.mjs`, and in 7C `make-cognito.sh` and `id-token.sh`. WP-D writes all of them, copied verbatim. See open question 3.
@@ -73,7 +73,7 @@ Spec section 6 calls these "five small scripts", but it lists six script files p
 | Port | What | Owner |
 |---|---|---|
 | 9297 | AWS Emulator (HTTPS, CA `~/.aws/emulator/9297/ca.pem`) | WP-C |
-| 4747 | Hosted gateway, public listener | WP-E |
+| 4747 | Hosted gateway, public listener (the default; if taken, the spec's section 1 says how to move the lab to another port in `env.sh`, `write-settings.mjs` and `proxy/proxy.mjs`) | WP-E |
 | random | Gateway loopback listener, recorded in `gateway.json` | Tacet |
 | 8443 | HTTPS front `tacet.lab.test` | WP-D creates; nobody starts it in setup |
 
@@ -182,5 +182,5 @@ WP-A ──┬──> WP-B ──┐
 3. **"Five small scripts".** Section 6 says the lab folder holds five small scripts, but sections 6 and 7C define `env.sh`, `emulator-env.sh`, `write-settings.mjs`, `start-gateway.sh`, `stop-gateway.sh`, `make-cognito.sh`, `id-token.sh` and `proxy/proxy.mjs`. This plan writes all of them as given. Confirm that the count is just loose wording and nothing is missing.
 4. **Branch.** PR 5 (`ccr-2943a237-ryz650`) is already merged, so section 4 checks out `main`. `main` now also has the dashboard work (PR 10). The spec author's "Seen" results come from the PR branch. Is `main` at its current head acceptable, or should the run pin the commit the author used? The spec does not name that commit.
 5. **Package granularity.** This is a sequential runbook on one shared `$HOME`, not code. Splitting it gains little: only WP-B, WP-C and WP-D run in parallel, and they finish within minutes of each other. Should the conductor run all five packages, or give the whole spec to a single worker with this plan as a checklist? A single worker also avoids the apt-lock and shared-shell hazards.
-6. **Emulator package URL and Cognito behaviour are untested.** `downloads.aws.com/aws-emulator/...` was checked by the author only up to the signature, and 7C has never been run. If the emulator's Cognito issuer does not match `https://127.0.0.1:9297/<poolId>`, or Tacet cannot fetch its JWKS, the spec says to fall back to passes only. Should a worker also capture the emulator's OIDC discovery document (`<issuer>/.well-known/openid-configuration`) as diagnostic evidence? It is not secret, but the spec does not ask for it.
+6. **Emulator package URL and Cognito behaviour.** Resolved by the 2026-11-25 run: AWS Emulator 1.0.611's tokens and discovery document name `https://cognito-idp.<region>.localhost:9297/<poolId>`, a host its certificate does not cover, so the first 7C failed. The spec now has `make-cognito.sh` read the issuer from the discovery document at `127.0.0.1` and write a `jwksUri` at `127.0.0.1`, which `write-settings.mjs` passes on; that worked with no change to Tacet. If a worker still hits a difference, the spec says to fall back to passes only.
 7. **Leaving things running.** The spec ends with the emulator and the gateway left running for the tests spec. Is the same conductor run going straight on to `2026-11-25-linux-machine-tests.md`, or should WP-E stop the processes once the report is written?
