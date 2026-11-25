@@ -231,7 +231,8 @@ export function reduce(state: State, action: Action): State {
       const worker = state.workers[event.workerId];
       return {
         ...next,
-        workers: worker ? put({ ...worker, lastReport: event.report }) : state.workers,
+        // A worker that says it is done is not waiting on its question any more; the gateway withdraws the question's card too.
+        workers: worker ? put({ ...worker, lastReport: event.report, waitingOn: event.report.status === "done" && event.report.structured ? undefined : worker.waitingOn }) : state.workers,
         reports: { ...state.reports, [event.workerId]: [...(state.reports[event.workerId] ?? []), event.report].slice(-MAX_REPORTS) },
         lines: info(`Worker ${event.workerId} reported ${event.report.status}`),
       };
