@@ -309,8 +309,10 @@ test("a workflow worker is told about its servers too", async () => {
   const w = world();
   const g = await open(w, { mock: server({}, { description: "Mock things" }) });
   await start(g, { mcp: ["mock"], command: "/review" });
-  await until(() => w.agent.sessions[0]?.prompts[0] !== undefined, "the first message");
-  const brief = w.agent.sessions[0]!.prompts[0]!;
+  // A workflow start may first open a throwaway session to see who offers the command; the worker's is the one that gets a prompt.
+  const prompted = () => w.agent.sessions.find((s) => s.prompts[0] !== undefined);
+  await until(() => prompted() !== undefined, "the first message");
+  const brief = prompted()!.prompts[0]!;
   assert.ok(brief.startsWith("/review "));
   assert.match(brief, /Tools from these MCP servers are also available to you: mock \(Mock things\)/);
 });

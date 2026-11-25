@@ -49,14 +49,18 @@ export const defaultProfiles: AgentProfile[] = [
   {
     name: "claude-code",
     agent: "claude-code",
+    description: "Anthropic's Claude Code; runs Claude models",
     command: process.execPath,
     args: [claudeAdapter()],
     tags: ["backend", "frontend", "review"],
     installHint: "Log in to Claude Code (run: claude), or set ANTHROPIC_API_KEY",
+    // Its own "auto" mode decides permissions itself and never asks, so Tacet could not govern it.
+    sessionMode: "default",
   },
   {
     name: "kiro",
     agent: "kiro",
+    description: "Kiro CLI",
     command: "kiro-cli",
     args: ["acp"],
     tags: ["backend", "frontend"],
@@ -65,13 +69,17 @@ export const defaultProfiles: AgentProfile[] = [
   {
     name: "codex",
     agent: "codex",
+    description: "OpenAI's Codex; runs OpenAI models",
     command: "codex-acp",
     tags: ["backend", "frontend", "image-gen"],
     installHint: "npm install -g @agentclientprotocol/codex-acp, then sign in to Codex",
+    // Its default "agent" mode reviews approvals itself; these let its approval requests through to Tacet.
+    sessionMode: { ask: "read-only", standard: "workspace-write", trust: "workspace-write" },
   },
   {
     name: "opencode",
     agent: "opencode",
+    description: "OpenCode",
     command: "opencode",
     args: ["acp"],
     tags: ["backend", "frontend"],
@@ -80,6 +88,7 @@ export const defaultProfiles: AgentProfile[] = [
   {
     name: "goose",
     agent: "goose",
+    description: "Goose",
     command: "goose",
     args: ["acp"],
     tags: ["backend", "frontend"],
@@ -88,6 +97,7 @@ export const defaultProfiles: AgentProfile[] = [
   {
     name: "gemini",
     agent: "gemini",
+    description: "Google's Gemini CLI; runs Gemini models",
     command: "gemini",
     args: ["--acp"],
     tags: ["backend", "frontend"],

@@ -14,6 +14,16 @@ export interface AgentProfile {
   entry?: string;
   /** Capability tags used for routing, e.g. "frontend", "backend". */
   tags?: string[];
+  /** One line on what this agent is, shown to the conductor when it chooses an agent. */
+  description?: string;
+  /** At most this many workers open on this profile at once. Unset: only the global limit applies. */
+  maxWorkers?: number;
+  /**
+   * The agent's own session mode Tacet selects when a session opens, so that its permission requests reach Tacet
+   * (an agent in an auto-approving mode of its own never sends one). A string applies to every trust mode; an object is
+   * looked up by Tacet's trust mode, and a missing key leaves the agent's mode alone. Unset: leave it alone.
+   */
+  sessionMode?: string | Partial<Record<"ask" | "standard" | "trust", string>>;
 }
 
 /**
@@ -38,6 +48,23 @@ export interface CheckResult {
 }
 
 /**
+ * What the conductor says "done" means for one worker, checked by the gateway and never by running anything.
+ * - file: this path exists in the worker's working directory.
+ * - changed: at least one file the worker changed matches the glob.
+ * - only: every file the worker changed matches at least one of the globs.
+ */
+export type AcceptCondition = { file: string } | { changed: string } | { only: string[] };
+
+/** What the gateway found for one condition. */
+export interface AcceptResult {
+  /** The condition in words, such as "file docs/plan.md exists". */
+  condition: string;
+  passed: boolean;
+  /** Why it failed. */
+  detail?: string;
+}
+
+/**
  * The gateway's own finding on a worker's branch, as opposed to the worker's account of it.
  * - passed / failed: the project's checks were run.
  * - skipped: there was nothing to check, for the reason in `note`.
@@ -46,6 +73,8 @@ export interface CheckResult {
 export interface Verification {
   status: "running" | "passed" | "failed" | "skipped" | "none";
   checks: CheckResult[];
+  /** One result per acceptance condition the worker was started with. Absent when it had none. */
+  acceptance?: AcceptResult[];
   note?: string;
   at: string;
 }
@@ -100,6 +129,8 @@ export interface WorkerInfo {
   stopping?: boolean;
   /** The gateway's latest check of this worker's branch. */
   verification?: Verification;
+  /** What "done" means for this worker, as the conductor stated it when starting it. */
+  accept?: AcceptCondition[];
   /** How many times failing checks have been sent back to this worker to fix. */
   fixRounds?: number;
   /** What the conductor asked this worker to do, shortened. A reviewer is told this. */
@@ -116,6 +147,10 @@ export interface WorkerInfo {
   stuck?: Stuck;
   /** What the agent last reported about its own consumption, when it reports any. */
   usage?: WorkerUsage;
+  /** The worker this one's work was handed to, when it stopped and another agent took it over. */
+  handedTo?: string;
+  /** The worker whose work this one took over. It may share that worker's worktree and branch. */
+  continues?: string;
 }
 
 export interface WorkerUsage {
@@ -384,6 +419,8 @@ export type GatewayEventBody =
   | { type: "chat.block"; block: ChatBlock }
   /** The human started a new conversation. The conductor remembers nothing before this point. */
   | { type: "chat.cleared"; actor?: Actor }
+  /** Tacet replaced a long, idle conductor session with a fresh one. The chat is not cleared; the human sees no break. */
+  | { type: "conductor.rollover"; turns: number; reason: "turns" | "context" }
   | { type: "conductor.tool"; title: string; status?: string }
   | { type: "conductor.state"; state: ConductorState; error?: string }
   | { type: "card.raised"; card: Card }

@@ -1,6 +1,6 @@
 /**
  * Optional check that a token from AWS Emulator's Cognito is accepted by HostedAuth.
- * Skipped unless TACET_AWS_EMULATOR=1; see "Running the optional check" in HOSTED.md.
+ * Skipped unless TACET_AWS_EMULATOR=1; see "Running the optional check" in docs/hosted-mode.md.
  * Cognito is driven through the AWS CLI, so no SDK dependency is needed.
  */
 import assert from "node:assert/strict";
@@ -50,7 +50,7 @@ describe("AWS Emulator Cognito", () => {
   before(async () => {
     if (skip) return;
     const raw = process.env.AWS_ENDPOINT_URL;
-    if (!raw) throw new Error("TACET_AWS_EMULATOR=1 is set but AWS_ENDPOINT_URL is not. Point the shell at the emulator first (HOSTED.md, Running the optional check). Nothing was created.");
+    if (!raw) throw new Error("TACET_AWS_EMULATOR=1 is set but AWS_ENDPOINT_URL is not. Point the shell at the emulator first (docs/hosted-mode.md, Running the optional check). Nothing was created.");
     const address = raw.replace(/\/+$/, "");
     let host: string;
     try { host = new URL(address).hostname; } catch { throw new Error(`AWS_ENDPOINT_URL is not a valid address (${raw}). Nothing was created.`); }

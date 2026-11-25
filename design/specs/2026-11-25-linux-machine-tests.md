@@ -54,7 +54,7 @@ git status --short
 | ID | Test | Expected | Mark |
 |---|---|---|---|
 | A1 | `npm run typecheck` | Ends with no error output, exit 0 | Seen |
-| A2 | `npm test` | `# fail 0` and `# cancelled 0`. The author saw `# tests 709`, `# pass 708`, `# skipped 1`, with the GUI built as the setup spec leaves it. The run takes about three minutes. A later commit may have more tests; what matters is zero failures. | Seen |
+| A2 | `npm test` | `# fail 0` and `# cancelled 0`. The author saw `# tests 769`, `# pass 768`, `# skipped 1`, with the GUI built as the setup spec leaves it. The run takes about three minutes. A later commit may have more tests; what matters is zero failures. | Seen |
 | A3 | `npm run build` | Ends with `✓ built in ...` and exit 0. Warnings about chunk size are normal. | Seen |
 | A4 | `npm run test:cloud` with nothing set up | `# pass 0`, `# fail 0`, `# skipped 2`: the emulator check skips itself | Seen |
 | A5 | `git status --short` at the end | Prints nothing | Seen |

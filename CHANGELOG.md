@@ -9,7 +9,7 @@ Notable changes to Tacet. The format follows [Keep a Changelog](https://keepacha
 - A files and artifacts viewer. Each worker has a list of the files it produced, with a Files screen in the web GUI, Files, Plan and Reports tabs on a worker, a reader that renders Markdown, Mermaid diagrams, images, tables, JSON and code, and `/files` in the terminal.
 - An `artifact` tool that lets a worker name a file, or a piece of text, as something it wants you to see.
 - Themes for the terminal UI and the web GUI, with `tacet theme` commands.
-- Hosted mode, switched on by a server settings file (`--server-config` or `TACET_SERVER_CONFIG`) and described in [HOSTED.md](HOSTED.md): a public listener with its own sign-in by site token, pass or redirect, who-did-what on events, and a company layer of MCP servers and rules.
+- Hosted mode, switched on by a server settings file (`--server-config` or `TACET_SERVER_CONFIG`) and described in [Hosted mode](docs/hosted-mode.md): a public listener with its own sign-in by site token, pass or redirect, who-did-what on events, and a company layer of MCP servers and rules.
 
 ### Fixed
 

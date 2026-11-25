@@ -167,7 +167,7 @@ test("chat, workers, cards and rules can all be driven through the API", async (
 test("the event stream replays from any sequence number, so a late client sees the same history", async () => {
   const read = async (after: number) => {
     const controller = new AbortController();
-    const response = await call("GET", `/v1/events?after=${after}`, undefined, {});
+    const response = await fetch(`${gateway.url}/v1/events?after=${after}`, { headers: { cookie }, signal: controller.signal });
     assert.match(response.headers.get("content-type")!, /text\/event-stream/);
     const reader = response.body!.getReader();
     let text = "";
@@ -176,8 +176,10 @@ test("the event stream replays from any sequence number, so a late client sees t
       const chunk = await Promise.race([reader.read(), new Promise<undefined>((resolve) => setTimeout(() => resolve(undefined), 100))]);
       if (chunk?.value) text += new TextDecoder().decode(chunk.value);
     }
+    // Close the stream before going on. Left open, it sometimes killed this file's process on Windows
+    // (exit code 0xC0000409, about 1 run in 75 under load) before any test had reported.
+    await reader.cancel().catch(() => {});
     controller.abort();
-    void reader.cancel();
     return text
       .split("\n\n")
       // Named events (appearance) are not history; an EventSource's default handler never sees them either.

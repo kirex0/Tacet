@@ -160,10 +160,10 @@ describe("tacet theme", () => {
     assert.equal(await run(), 2);
   });
 
-  it("the README's example theme passes check", () => {
-    const readme = readFileSync(new URL("../README.md", import.meta.url), "utf8");
-    const match = /<!-- theme-example -->\s*```json\r?\n([\s\S]*?)\r?\n```/.exec(readme);
-    assert.ok(match?.[1], "README.md has a fenced json block after <!-- theme-example -->");
+  it("the theme guide's example theme passes check", () => {
+    const guide = readFileSync(new URL("../docs/themes.md", import.meta.url), "utf8");
+    const match = /<!-- theme-example -->\s*```json\r?\n([\s\S]*?)\r?\n```/.exec(guide);
+    assert.ok(match?.[1], "docs/themes.md has a fenced json block after <!-- theme-example -->");
     const { theme, errors, warnings } = parseTheme("pond", match[1]);
     assert.deepEqual([errors, warnings], [[], []]);
     assert.ok(theme?.scene);

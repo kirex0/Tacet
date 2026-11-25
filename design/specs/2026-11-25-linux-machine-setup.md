@@ -123,14 +123,14 @@ else
   git checkout ccr-2943a237-ryz650
 fi
 git log --oneline -1
-test -f HOSTED.md && echo "hosted mode is on this checkout"
+test -f src/providers/hosted-auth.ts && echo "hosted mode is on this checkout"
 grep -c 'mock:start-worker' test/fixtures/mock-agent.ts
 npm ci
 npm run build:gui
 ```
 
 - If the clone asks for a login, the repository is private to you: stop and report. Do not paste a token into a command.
-- `test -f HOSTED.md` must succeed. If it does not, you are on a commit without hosted mode: stop and report.
+- The `test -f` line must print its message. If it does not, you are on a commit without hosted mode: stop and report.
 - The `grep` must print a number above `0`. It shows that the mock agent on this checkout can start a worker when a chat message asks it to, which the tests spec's group H needs. If it prints `0`, the checkout is older than that change: carry on, and say in the report that group H cannot run.
 - `npm ci` must end without errors. `npm run build:gui` must end with a line like `✓ built in 2s`; warnings about chunk size are normal.
 
@@ -509,7 +509,7 @@ If all of that matches, setup is complete. Leave the emulator and the gateway ru
 - **What survives a restart.** Tacet keeps its state in `~/tacet-lab/project/.tacet/local/tacet.db`. The emulator keeps nothing.
 - **Tacet reads `~/.tacet/` in the home folder** for a person's own MCP servers, their approvals and their appearance settings. On a fresh machine it does not exist. If it does, its MCP servers will show up in listings as personal servers; note that in the report and do not delete anything there.
 - **Logs.** `~/tacet-lab/logs/gateway.log` and `~/tacet-lab/logs/emulator.log`. Check that neither contains the session secret or the server key before you quote from them: `grep -c -f ~/tacet-lab/secrets/session-secret ~/tacet-lab/logs/gateway.log` must print `0`.
-- **The guide.** `~/tacet-lab/Tacet/HOSTED.md` explains every setting and each way of signing in.
+- **The guide.** `~/tacet-lab/Tacet/docs/hosted-mode.md` explains every setting and each way of signing in.
 
 ## 10. Report back
 

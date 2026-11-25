@@ -316,7 +316,7 @@ A company can fix one standard setup for everyone on a gateway: MCP servers, and
 | Project | The team | `.tacet/` in the repository | Anyone who can commit |
 | Person | Each person | Their own settings | That person |
 
-Company MCP servers are written like a project's `mcp` entries (see the README). They start with no approval card, because you control the file. A project or personal entry with the same name is ignored, and it is listed as overridden: "the company's server of the same name is used instead".
+Company MCP servers are written like a project's `mcp` entries (see [MCP servers](mcp-servers.md#declaring-servers)). They start with no approval card, because you control the file. A project or personal entry with the same name is ignored, and it is listed as overridden: "the company's server of the same name is used instead".
 
 A secret that all the servers share can come from the gateway's environment as `${env:NAME}`. A secret that must belong to each person is named in `personalSecrets`. The names there must be ones the entry reads through `${env:NAME}`.
 
