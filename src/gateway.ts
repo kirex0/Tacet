@@ -16,6 +16,7 @@ import { McpHub, type McpTool, type McpTuning } from "./mcp/upstream.js";
 import type {
   AcceptCondition,
   AcceptResult,
+  Actor,
   AgentProfile,
   Card,
   CardOption,
@@ -50,13 +51,15 @@ import { conductorMayNot, defaultBlocklist, evaluatePermission, forwardedToolTit
 import { decide as decideMcpRule, isReadOnly as isReadOnlyMcpTool } from "./mcp/rules.js";
 import type { AuthProvider, Principal } from "./providers/auth.js";
 import type { RunnerProvider } from "./providers/runner.js";
+import { EnvSecrets, type SecretsProvider } from "./providers/secrets.js";
 import type { StorageProvider } from "./providers/storage.js";
 import { sendNotice, type NotifyOptions } from "./notify.js";
 import { resolveModel } from "./models.js";
-import { parseScope, RuleStore } from "./rules/store.js";
+import { COMPANY_RULE_FIXED, parseScope, RuleStore } from "./rules/store.js";
 import { describeSchedule, isDue, nextDue, parseSchedule, ScheduleStore, type Schedule } from "./schedules.js";
 import { createApi } from "./server/api.js";
-import { startToolServer, type ToolServer } from "./server/http.js";
+import { startPublicServer, startToolServer, type ToolServer } from "./server/http.js";
+import type { McpSources, ServerSettings, StandardRule } from "./server/settings.js";
 import { describeTickets, detectTickets } from "./tickets.js";
 import { workflowOf } from "./core/commands.js";
 import type { Appearance, AppearanceState } from "./theme/appearance.js";
@@ -120,6 +123,8 @@ export interface GatewayOptions {
   /** Themes and the human's appearance choices. Left out: the built-in themes only, kept in memory. */
   themes?: ThemeStore;
   auth: AuthProvider;
+  /** Where MCP entries and agent profiles read their secrets. Default: the process environment. */
+  secrets?: SecretsProvider;
   storage: StorageProvider;
   runner: RunnerProvider;
   adapter: AgentAdapter;
@@ -156,8 +161,12 @@ export interface GatewayOptions {
   schedulesFile?: string;
   /** How often schedules are checked. Default 30 seconds. */
   scheduleTickMs?: number;
-  /** Preferred port for the API and GUI. Default: any free port. */
+  /** Preferred port for the API and GUI. Default: any free port. Not used in hosted mode: the public port comes from the server settings (default 4747). */
   port?: number;
+  /** Hosted mode: a second, public listener with these settings. The loopback listener then takes any free port. */
+  server?: ServerSettings;
+  /** Who may use the public listener. Required with `server`; the loopback listener keeps `auth`. */
+  publicAuth?: AuthProvider;
   budget?: Budget;
   /** Commands run on a worker's branch before its "done" is believed. Empty or absent: nothing is checked. */
   checks?: Check[];
@@ -177,6 +186,12 @@ export interface GatewayOptions {
   userMcpFile?: string;
   /** Which project servers the human allowed. Used only when given; `createGateway` passes ~/.tacet/approved-mcp.json. */
   mcpApprovalsFile?: string;
+  /** The deployer's MCP servers, as written. Always approved; a project or user entry of the same name is not run. */
+  standardMcp?: Record<string, unknown>;
+  /** Which declarations besides the company's may run. Default "all". */
+  mcpSources?: McpSources;
+  /** The deployer's rules. Listed first, applied like the file's, never written to it and never removed. */
+  standardRules?: StandardRule[];
   /** How long `/internal/tools` waits for a server that is still starting. Default 20 seconds. */
   mcpReadyWaitMs?: number;
   /** Restart delays, queue limit and start timeout of MCP servers. For tests. */
@@ -341,6 +356,8 @@ export const DEFAULT_ALWAYS_HUMAN = ["acceptance_criteria", "scope", "destructiv
 
 const TRANSCRIPT_LIMIT = 20_000;
 const now = () => new Date().toISOString();
+/** The `actor` field of an event, left out altogether when nobody in particular caused it. */
+const by = (actor?: Actor) => (actor ? { actor } : {});
 const today = () => new Date().toISOString().slice(0, 10);
 const shortId = () => randomUUID().slice(0, 6);
 const asString = (value: unknown, name: string): string => {
@@ -397,11 +414,12 @@ export class Gateway {
   private readonly tokens = new Map<string, Caller>();
   private readonly cards = new Map<string, Card>();
   private readonly cardActions = new Map<string, CardAction>();
-  private readonly permissionWaiters = new Map<string, (answer: CardAnswer | undefined) => void>();
+  private readonly permissionWaiters = new Map<string, (answer: CardAnswer | undefined, actor?: Actor) => void>();
   private readonly questions = new Map<string, Question>();
   private readonly questionTimers = new Map<string, NodeJS.Timeout>();
   private readonly ledger = new Map<string, LedgerEntry>();
-  private readonly loginCodes = new Map<string, number>();
+  /** One-time codes: a local sign-in link (no principal) or a hosted pass (with one). */
+  private readonly loginCodes = new Map<string, { expires: number; principal?: Principal }>();
   private readonly workflows = new Map<string, { at: number; commands: AgentCommand[] }>();
   private readonly workflowProbes = new Map<string, Promise<AgentCommand[]>>();
   /** Each agent's model list as last seen, and when. Also kept in storage so a restart has it at once. */
@@ -445,10 +463,12 @@ export class Gateway {
   /** Which files each worker made, merged from its tool calls, git, a sweep and the artifact tool. */
   private readonly files: FileTracker;
   private readonly mcp: McpHub;
+  private readonly secrets: SecretsProvider;
   private readonly trustMode: TrustMode;
   private readonly alwaysHuman: Set<string>;
   private available: string[] = [];
   private toolServer?: ToolServer;
+  private publicServer?: ToolServer;
   private closing = false;
   /** Serialises event writes so sequence numbers match arrival order. */
   private eventChain: Promise<unknown> = Promise.resolve();
@@ -493,6 +513,7 @@ export class Gateway {
   private pendingThemeNote: string | undefined;
 
   constructor(private readonly options: GatewayOptions) {
+    if (options.server && !options.publicAuth) throw new Error("hosted mode needs publicAuth: the sign-in provider for the public listener");
     // The default must not touch the real ~/.tacet, so it looks in a folder that is never created.
     this.themes = options.themes ?? new ThemeStore({ watch: false, userDir: join(tmpdir(), "tacet-no-user-themes") });
     this.unwatchThemes = this.themes.onChange((state, note) => {
@@ -504,7 +525,7 @@ export class Gateway {
     this.models = { conductor: options.conductorModel };
     this.alwaysHuman = new Set(options.alwaysHuman ?? DEFAULT_ALWAYS_HUMAN);
     this.rollover = resolveRollover(options.conductorRollover);
-    this.rules = new RuleStore(options.rulesFile ?? join(options.projectRoot, ".tacet", "rules.json"));
+    this.rules = new RuleStore(options.rulesFile ?? join(options.projectRoot, ".tacet", "rules.json"), options.standardRules);
     this.schedules = new ScheduleStore(options.schedulesFile ?? join(options.projectRoot, ".tacet", "schedules.json"));
     this.files = new FileTracker({
       projectRoot: options.projectRoot,
@@ -512,11 +533,14 @@ export class Gateway {
       storeDir: join(options.projectRoot, ".tacet", "local", "files"),
       log: (workerId, line) => this.emit({ type: "worker.log", workerId, line }),
     });
+    this.secrets = options.secrets ?? new EnvSecrets();
     this.mcp = new McpHub({
       projectRoot: options.projectRoot,
+      secrets: this.secrets,
       project: options.mcp,
       userFile: options.userMcpFile,
       approvalsFile: options.mcpApprovalsFile,
+      ...(options.standardMcp !== undefined || options.mcpSources !== undefined ? { company: { entries: options.standardMcp ?? {}, sources: options.mcpSources ?? "all" } } : {}),
       tuning: options.mcpTuning,
       onStatus: (server, status, reason) => this.emit({ type: "mcp.status", server, status, ...(reason !== undefined ? { reason } : {}) }),
     });
@@ -529,6 +553,7 @@ export class Gateway {
 
   /** Loads rules, detects usable agents, starts the HTTP server and picks up whatever an earlier run left behind. */
   async listen(): Promise<void> {
+    await this.secrets.load?.();
     await this.rules.load();
     const known = (await this.options.storage.get<Record<string, { at: number; models: string[] }>>("state", "models")) ?? {};
     for (const [profile, entry] of Object.entries(known)) this.catalogue.set(profile, entry);
@@ -540,7 +565,7 @@ export class Gateway {
         return this.handleTool(caller, tool, args);
       },
       {
-        port: this.options.port,
+        port: this.options.server ? 0 : this.options.port,
         routes: createApi(this, guiDir),
         tools: (token, server) => {
           const caller = this.tokens.get(token);
@@ -549,6 +574,20 @@ export class Gateway {
         },
       },
     );
+    const settings = this.options.server;
+    if (settings && !this.publicServer) {
+      try {
+        this.publicServer = await startPublicServer(createApi(this, guiDir, { kind: "public", settings }), {
+          bind: settings.bind,
+          // Only the server settings choose this port; --port, TACET_PORT and the project config are for local mode.
+          port: settings.port ?? 4747,
+        });
+      } catch (error) {
+        await this.toolServer.close();
+        this.toolServer = undefined;
+        throw error;
+      }
+    }
     await this.loadRuns();
     await this.files.load();
     // Read before workers are reopened: a resumed worker's servers are judged by what is declared now.
@@ -576,24 +615,61 @@ export class Gateway {
 
   // ---- sign-in and state for front ends -----------------------------------
 
-  authenticate(token: string | undefined): Promise<Principal | null> {
+  /** Checks a token with the provider of the listener it arrived on. The public one never accepts the local token. */
+  async authenticate(token: string | undefined, via: "local" | "public" = "local"): Promise<Principal | null> {
+    if (via === "public") return (await this.options.publicAuth?.authenticate({ token })) ?? null;
     return this.options.auth.authenticate({ token });
+  }
+
+  /** The address people use in hosted mode, from the server settings. Undefined in local mode. */
+  get publicUrl(): string | undefined {
+    return this.options.server?.publicUrl;
+  }
+
+  /** The port the public listener is bound to, once listening. Undefined in local mode. */
+  get publicPort(): number | undefined {
+    return this.publicServer?.port;
+  }
+
+  get publicAuth(): AuthProvider | undefined {
+    return this.options.publicAuth;
   }
 
   /** A link that signs a browser in once. It expires after five minutes. */
   loginLink(): string {
     if (!this.options.auth.sessionToken) throw new Error("this auth provider does not support sign-in links");
-    const code = randomBytes(16).toString("hex");
-    this.loginCodes.set(code, Date.now() + 5 * 60_000);
+    const code = this.newCode(5 * 60_000);
     return `${this.url}/auth/${code}`;
   }
 
-  /** Trades a sign-in code for the session token. Each code works once. */
+  /** Trades a sign-in code for the session token. Each code works once. A pass is not one of these: `redeemPass` takes it. */
   redeemLoginCode(code: string): string | undefined {
-    const expires = this.loginCodes.get(code);
+    const entry = this.loginCodes.get(code);
+    if (entry?.principal) return undefined;   // a pass: left for `redeemPass`
     this.loginCodes.delete(code);
-    if (!expires || expires < Date.now()) return undefined;
+    if (!entry || entry.expires < Date.now()) return undefined;
     return this.options.auth.sessionToken?.();
+  }
+
+  /** A one-time code for `principal`, valid for 60 seconds. Hosted mode only; the public listener redeems it. */
+  issuePass(principal: Principal): string {
+    return this.newCode(60_000, principal);
+  }
+
+  /** Who a pass signs in. Each pass works once: the first of any number of racing callers gets it. A local sign-in code is not one of these. */
+  redeemPass(code: string): Principal | undefined {
+    const entry = this.loginCodes.get(code);
+    if (!entry?.principal) return undefined;   // unknown, or a local code: left for `redeemLoginCode`
+    this.loginCodes.delete(code);   // no await between the read and the delete, so exactly one caller gets here with the entry
+    return entry.expires < Date.now() ? undefined : entry.principal;
+  }
+
+  private newCode(lifetimeMs: number, principal?: Principal): string {
+    const now = Date.now();
+    for (const [code, entry] of this.loginCodes) if (entry.expires < now) this.loginCodes.delete(code);
+    const code = randomBytes(16).toString("hex");
+    this.loginCodes.set(code, { expires: now + lifetimeMs, ...(principal ? { principal } : {}) });
+    return code;
   }
 
   /** Set by the process that owns this gateway, so `tacet stop` can ask it to exit cleanly. */
@@ -679,8 +755,14 @@ export class Gateway {
   }
 
   /** Stops the conductor's current turn. Queued messages are kept. */
-  async interruptConductor(): Promise<void> {
+  async interruptConductor(actor?: Actor): Promise<void> {
+    if (actor) this.emit({ type: "conductor.interrupt_requested", actor });
     if (this.conductor.busy) await this.conductor.session?.cancel().catch(() => {});
+  }
+
+  /** Records that someone signed in: a pass was issued for them, or the redirect sign-in completed. */
+  noteSignIn(actor: Actor, method: "pass" | "login"): void {
+    this.emit({ type: "session.started", method, actor });
   }
 
   /** Subscribes to events. Pass the last sequence number seen to replay what was missed first. */
@@ -837,9 +919,9 @@ export class Gateway {
   // ---- human chat ---------------------------------------------------------
 
   /** A message from the human to the conductor. Returns at once; replies arrive as events. */
-  chat(text: string): void {
+  chat(text: string, actor?: Actor): void {
     if (!this.options.conductorProfile) throw new Error("this gateway was started without a conductor");
-    this.emit({ type: "chat.message", from: "human", text });
+    this.emit({ type: "chat.message", from: "human", text, ...by(actor) });
     this.toConductor({ from: "human", text, notes: [...describeTickets(detectTickets(text)), ...this.workflowNote(text)] });
   }
 
@@ -908,7 +990,7 @@ export class Gateway {
    * Workers, cards, rules, the ledger, the event log and anything queued for the conductor are kept.
    * Only the human can do this; there is no tool for it.
    */
-  async clearConversation(): Promise<{ cleared: boolean }> {
+  async clearConversation(actor?: Actor): Promise<{ cleared: boolean }> {
     if (!this.options.conductorProfile) throw new Error("this gateway was started without a conductor");
     const conductor = this.conductor;
     if (conductor.clearing) return { cleared: false };
@@ -931,7 +1013,7 @@ export class Gateway {
       // Saved before returning, so a restart from here on cannot resume the old session.
       await this.saveConductor();
       if (conductor.state === "failed") this.setConductorState("idle");
-      this.emit({ type: "chat.cleared" });
+      this.emit({ type: "chat.cleared", ...by(actor) });
     } finally {
       conductor.clearing = false;
     }
@@ -958,7 +1040,7 @@ export class Gateway {
   }
 
   /** The human's answer to a card: one of its options, or their own words where the card allows it. */
-  async answerCard(cardId: string, answer: CardAnswer): Promise<void> {
+  async answerCard(cardId: string, answer: CardAnswer, actor?: Actor): Promise<void> {
     const card = this.cards.get(cardId);
     if (!card) throw new Error(`no card with id "${cardId}"`);
     if (card.status !== "open") throw new Error(`card ${cardId} is already ${card.status}`);
@@ -972,7 +1054,7 @@ export class Gateway {
     }
     card.status = "answered";
     card.answer = { optionId: answer.optionId, text };
-    await this.closeCard(card, card.answer);
+    await this.closeCard(card, card.answer, actor);
   }
 
   private raiseCard(
@@ -990,12 +1072,12 @@ export class Gateway {
     return card;
   }
 
-  private async closeCard(card: Card, answer: CardAnswer | undefined): Promise<void> {
+  private async closeCard(card: Card, answer: CardAnswer | undefined, actor?: Actor): Promise<void> {
     const action = this.cardActions.get(card.id);
     this.cardActions.delete(card.id);
     await this.options.storage.put("cards", card.id, { card });
-    this.emit({ type: "card.resolved", card: { ...card } });
-    if (action) await this.applyCard(card, action, answer);
+    this.emit({ type: "card.resolved", card: { ...card }, ...by(actor) });
+    if (action) await this.applyCard(card, action, answer, actor);
   }
 
   /** If the card is still waiting after a while, the human is probably not looking: tell them where they are. */
@@ -1028,24 +1110,24 @@ export class Gateway {
   }
 
   /** Carries out what a card's answer means. `answer` is undefined when the card expired. */
-  private async applyCard(card: Card, action: CardAction, answer: CardAnswer | undefined): Promise<void> {
+  private async applyCard(card: Card, action: CardAction, answer: CardAnswer | undefined, actor?: Actor): Promise<void> {
     switch (action.type) {
       case "permission":
-        this.permissionWaiters.get(card.id)?.(answer);
+        this.permissionWaiters.get(card.id)?.(answer, actor);
         this.permissionWaiters.delete(card.id);
         return;
       case "question": {
         const question = this.questions.get(action.questionId);
-        if (answer && question?.open) this.resolveQuestion(question, this.answerLabel(card, answer), "human");
+        if (answer && question?.open) this.resolveQuestion(question, this.answerLabel(card, answer), "human", actor);
         return;
       }
       case "rule_add":
-        if (answer?.optionId === "accept") await this.addRule(action.rule);
+        if (answer?.optionId === "accept") await this.addRule(action.rule, actor);
         // A lesson can be kept in the human's own wording.
-        else if (answer?.text && action.rule.kind === "lesson") await this.addRule({ ...action.rule, text: answer.text.slice(0, 400) });
+        else if (answer?.text && action.rule.kind === "lesson") await this.addRule({ ...action.rule, text: answer.text.slice(0, 400) }, actor);
         return;
       case "rule_remove":
-        if (answer?.optionId === "accept") await this.removeRule(action.ruleId);
+        if (answer?.optionId === "accept") await this.removeRule(action.ruleId, actor);
         return;
       case "conductor":
         if (answer) this.toConductor({ from: "system", run: card.scheduleRun, text: `The human answered your card "${action.title}": ${this.answerLabel(card, answer)}` });
@@ -1065,13 +1147,13 @@ export class Gateway {
         if (!answer || !worker || !isOpen(worker.info)) return;
         if (worker.info.waitingOn === card.id) worker.info.waitingOn = undefined;
         if (answer.optionId === "finished") {
-          this.emit({ type: "question.answered", workerId: worker.info.id, questionId: card.id, by: "human", answer: "Marked as finished" });
+          this.emit({ type: "question.answered", workerId: worker.info.id, questionId: card.id, by: "human", answer: "Marked as finished", ...by(actor) });
           this.recordReport(worker, { status: "done", summary: card.body, structured: false, at: now() });
           await this.saveWorker(worker);
           return;
         }
         const reply = this.answerLabel(card, answer);
-        this.emit({ type: "question.answered", workerId: worker.info.id, questionId: card.id, by: "human", answer: reply });
+        this.emit({ type: "question.answered", workerId: worker.info.id, questionId: card.id, by: "human", answer: reply, ...by(actor) });
         // Sent as the human wrote it: the workflow is expecting their words, not a message about them.
         this.enqueue(worker, reply);
         return;
@@ -1080,7 +1162,7 @@ export class Gateway {
         if (answer?.optionId !== "accept") return;
         await this.schedules.set(action.schedule);
         this.scheduleLastRun.delete(action.schedule.name);
-        this.emit({ type: "schedule.changed", schedules: this.listSchedules() });
+        this.emit({ type: "schedule.changed", schedules: this.listSchedules(), ...by(actor) });
         this.toConductor({ from: "system", run: card.scheduleRun, text: `The human accepted the schedule "${action.schedule.name}" (${describeSchedule(action.schedule)}).` });
         return;
       case "mcp_server":
@@ -1088,7 +1170,7 @@ export class Gateway {
         return;
       case "mcp_call":
         this.releaseMcpCard(card, action);
-        await this.answerMcpCard(card, action, answer);
+        await this.answerMcpCard(card, action, answer, actor);
         return;
       case "pr_open":
         if (answer?.optionId === "open" || answer?.optionId === "draft") {
@@ -1140,16 +1222,21 @@ export class Gateway {
     return this.rules.list();
   }
 
-  async removeRule(ruleId: string): Promise<boolean> {
+  /** Whether a rule is one the deployment fixed, which nobody can remove here. */
+  isFixedRule(ruleId: string): boolean {
+    return this.rules.isFixed(ruleId);
+  }
+
+  async removeRule(ruleId: string, actor?: Actor): Promise<boolean> {
     const removed = await this.rules.remove(ruleId);
-    if (removed) this.emit({ type: "rule.changed", rules: this.rules.list() });
+    if (removed) this.emit({ type: "rule.changed", rules: this.rules.list(), ...by(actor) });
     return removed;
   }
 
   /** Adds a rule directly. The conductor cannot call this; its proposals go through a card. */
-  async addRule(rule: Omit<Rule, "id" | "createdAt">): Promise<Rule> {
+  async addRule(rule: Omit<Rule, "id" | "createdAt">, actor?: Actor): Promise<Rule> {
     const saved = await this.rules.add({ ...rule, scope: parseScope(rule.scope) });
-    this.emit({ type: "rule.changed", rules: this.rules.list() });
+    this.emit({ type: "rule.changed", rules: this.rules.list(), ...by(actor) });
     return saved;
   }
 
@@ -1478,7 +1565,7 @@ export class Gateway {
   }
 
   /** Delivers a message to a worker as its next turn. A message from the human is also noted to the conductor. */
-  async sendToWorker(workerId: string, message: string, from: "conductor" | "human" = "conductor"): Promise<void> {
+  async sendToWorker(workerId: string, message: string, from: "conductor" | "human" = "conductor", actor?: Actor): Promise<void> {
     const worker = this.worker(workerId);
     if (from === "conductor") {
       if (isOpen(worker.info)) {
@@ -1487,6 +1574,7 @@ export class Gateway {
       }
       return this.enqueue(worker, followUp(message));
     }
+    this.emit({ type: "worker.message", workerId, text: message, ...by(actor) });
     this.enqueue(worker, `Message from the human:\n${message}`);
     this.toConductor({ from: "system", text: `The human sent worker ${workerId} (task ${worker.info.taskId}) a message directly: ${message}` });
   }
@@ -1518,9 +1606,10 @@ export class Gateway {
    * through a task is first asked where it got to, so its work is reported and not lost.
    * `now` skips or cuts short that summary. Resolves when the worker is fully stopped.
    */
-  stopWorker(workerId: string, options: { now?: boolean } = {}): Promise<void> {
+  stopWorker(workerId: string, options: { now?: boolean; actor?: Actor } = {}): Promise<void> {
     const worker = this.worker(workerId);
     if (!isOpen(worker.info)) return Promise.resolve();
+    if (options.actor) this.emit({ type: "worker.stop_requested", workerId, now: options.now === true, actor: options.actor });
     if (worker.stop) {
       if (options.now) worker.abortSummary?.();
       return worker.stop;
@@ -1644,6 +1733,8 @@ export class Gateway {
       this.appearanceListeners.clear();
       this.themes.close();
     }
+    await this.publicServer?.close();
+    this.publicServer = undefined;
     await this.toolServer?.close();
     this.toolServer = undefined;
     await Promise.allSettled([...this.reading]);
@@ -1734,18 +1825,18 @@ export class Gateway {
     return card;
   }
 
-  private resolveQuestion(question: Question, answer: string, by: "human" | "conductor"): void {
+  private resolveQuestion(question: Question, answer: string, answeredBy: "human" | "conductor", actor?: Actor): void {
     if (!question.open) throw new Error(`question ${question.id} has already been answered`);
     question.open = false;
     clearTimeout(this.questionTimers.get(question.id));
     this.saveQuestion(question);
     const worker = this.live.get(question.workerId);
-    this.emit({ type: "question.answered", workerId: question.workerId, questionId: question.id, by, answer });
+    this.emit({ type: "question.answered", workerId: question.workerId, questionId: question.id, by: answeredBy, answer, ...(answeredBy === "human" ? by(actor) : {}) });
     if (worker && isOpen(worker.info)) {
       if (worker.info.waitingOn === question.id) worker.info.waitingOn = undefined;
-      this.enqueue(worker, `Answer to your question "${question.text}" (from ${by === "human" ? "the human" : "the conductor"}):\n${answer}`);
+      this.enqueue(worker, `Answer to your question "${question.text}" (from ${answeredBy === "human" ? "the human" : "the conductor"}):\n${answer}`);
     }
-    if (by === "human") {
+    if (answeredBy === "human") {
       this.toConductor({
         from: "system",
         text: `The human answered worker ${question.workerId}'s question "${question.text}": ${answer}. It has been passed to the worker. If this should apply from now on, propose it with rule_set.`,
@@ -1772,6 +1863,7 @@ export class Gateway {
       const asked = (question.fields.length === 1 ? question.message : undefined) || field.description || field.title || question.message || "The agent is asking for input";
       const details = field.options.filter((o) => o.description).map((o) => `${o.label}: ${o.description}`);
       let cardId = "";
+      let answeredBy: Actor | undefined;
       const answer = await new Promise<CardAnswer | undefined>((resolve) => {
         const card = this.raiseCard(
           {
@@ -1786,7 +1878,10 @@ export class Gateway {
           { type: "permission" },
         );
         cardId = card.id;
-        this.permissionWaiters.set(card.id, resolve);
+        this.permissionWaiters.set(card.id, (given, actor) => {
+          answeredBy = actor;
+          resolve(given);
+        });
         if (worker) {
           worker.info.waitingOn = card.id;
           this.emit({ type: "question.asked", workerId: worker.info.id, questionId: card.id, text: asked, category: "workflow", route: "card" });
@@ -1805,7 +1900,7 @@ export class Gateway {
         if (field.options.length > 0 && field.customKey) content[field.customKey] = answer.text;
         else content[field.key] = field.multiple ? [answer.text] : answer.text;
       }
-      if (worker) this.emit({ type: "question.answered", workerId: worker.info.id, questionId: cardId, by: "human", answer: shown });
+      if (worker) this.emit({ type: "question.answered", workerId: worker.info.id, questionId: cardId, by: "human", answer: shown, ...by(answeredBy) });
     }
     return { action: "accept", content };
   }
@@ -1845,7 +1940,7 @@ export class Gateway {
 
   private async probeWorkflows(profileName: string): Promise<AgentCommand[]> {
     const session = await this.options.adapter.start({
-      profile: this.profile(profileName),
+      profile: this.withSecrets(this.profile(profileName)),
       cwd: this.options.projectRoot,
       runner: this.options.runner,
       hooks: { onUpdate: () => {}, onLog: () => {}, onPermission: async () => ({ outcome: "cancelled", reason: "listing workflows" }), onQuestion: async () => ({ action: "cancel" }) },
@@ -1877,7 +1972,7 @@ export class Gateway {
     if (running) return running;
     const probe = (async () => {
       const session = await this.options.adapter.start({
-        profile: this.profile(profileName),
+        profile: this.withSecrets(this.profile(profileName)),
         cwd: this.options.projectRoot,
         runner: this.options.runner,
         hooks: { onUpdate: () => {}, onLog: () => {}, onPermission: async () => ({ outcome: "cancelled", reason: "listing models" }), onQuestion: async () => ({ action: "cancel" }) },
@@ -1962,7 +2057,7 @@ export class Gateway {
    * Changes the conductor's or the default worker's model. A string sets it, null goes back to the agent's default,
    * a key left out is untouched. Nothing changes if a name does not resolve. Running workers keep the model they have.
    */
-  async setModels(change: { conductorModel?: string | null }): Promise<ModelSettings> {
+  async setModels(change: { conductorModel?: string | null }, actor?: Actor): Promise<ModelSettings> {
     const next = { ...this.models };
     const written: Record<string, string | null> = {};
     const pick = async (key: "conductor", value: string | null | undefined, profile: string | undefined) => {
@@ -1983,7 +2078,7 @@ export class Gateway {
     await this.writeConfig(written);
     const conductorChanged = "conductorModel" in written && next.conductor !== this.models.conductor;
     this.models = next;
-    this.emit({ type: "models.changed", models: this.modelSettings() });
+    this.emit({ type: "models.changed", models: this.modelSettings(), ...by(actor) });
     if (conductorChanged) await this.applyConductorModel(next.conductor ?? null);
     return this.modelSettings();
   }
@@ -2177,6 +2272,7 @@ export class Gateway {
           servers: this.mcp.list().map((s) => ({
             name: s.name,
             description: s.description,
+            source: s.source,
             runs: s.runs,
             status: s.status,
             reason: s.reason ?? null,
@@ -2304,6 +2400,7 @@ export class Gateway {
         const id = asString(args.rule_id, "rule_id");
         const rule = this.rules.list().find((r) => r.id === id);
         if (!rule) throw new Error(`no rule with id "${id}"`);
+        if (this.rules.isFixed(id)) throw new Error(COMPANY_RULE_FIXED);
         const card = this.raiseCard(
           {
             kind: "rule",
@@ -2596,6 +2693,17 @@ export class Gateway {
   }
 
   // ---- internals ----------------------------------------------------------
+
+  /** A copy of the profile whose environment also holds the secrets it names and the provider has. */
+  private withSecrets(profile: AgentProfile): AgentProfile {
+    if (!profile.secrets?.length) return profile;
+    const env = { ...profile.env };
+    for (const name of profile.secrets) {
+      const value = this.secrets.get(name);
+      if (value !== undefined) env[name] = value;
+    }
+    return { ...profile, env };
+  }
 
   private profile(name: string): AgentProfile {
     const profile = this.options.profiles.find((p) => p.name === name);
@@ -3000,7 +3108,7 @@ export class Gateway {
     // A list that arrives after the session opened is as good as one that came with it, under the same rule as below.
     const fresh = !options.model && !options.resumeSessionId;
     const hooks = { ...options.hooks, onModels: (models: ModelChoice[]) => fresh && this.noteModels(profile.name, models.map((m) => m.id), false, models) };
-    const session = await this.options.adapter.start({ profile, ...options, hooks });
+    const session = await this.options.adapter.start({ profile: this.withSecrets(profile), ...options, hooks });
     // Only a new session on the agent's own default shows the list as it really is: Claude Code, for one,
     // renames the selected model in a session's list ("claude-fable-5-2" becomes "fable"), which would
     // make an id that was valid a minute ago look unknown.
@@ -3181,6 +3289,13 @@ export class Gateway {
     return this.mcp.call(server, tool, args);
   }
 
+  /** Each server name once, as the declaration that runs under it: a blocked one only where nothing else has the name. */
+  private mcpByName(): Map<string, McpServerInfo> {
+    const byName = new Map<string, McpServerInfo>();
+    for (const info of this.mcp.list()) if (!byName.has(info.name)) byName.set(info.name, info);
+    return byName;
+  }
+
   /** Why a server cannot be used now, in words for the conductor; undefined when it can (ready or still starting). */
   private mcpWhy(info: McpServerInfo): string | undefined {
     if (info.status === "ready" || info.status === "starting") return undefined;
@@ -3195,8 +3310,8 @@ export class Gateway {
    * out and reported, so the worker's brief can say so.
    */
   private resolveMcp(tags: string[], named: string[]): McpResolution {
-    const infos = this.mcp.list();
-    const byName = new Map(infos.map((info) => [info.name, info]));
+    const byName = this.mcpByName();
+    const infos = [...byName.values()];
     const chosen = new Set<string>();
     for (const name of named) {
       const info = byName.get(name);
@@ -3244,7 +3359,7 @@ export class Gateway {
    * told in its next message, and an event says so. The stored set is kept so a later resume can restore it.
    */
   private sessionMcp(caller: Caller): string[] {
-    const infos = new Map(this.mcp.list().map((info) => [info.name, info]));
+    const infos = this.mcpByName();
     if (caller.role === "conductor") {
       const names = [...infos.values()].filter((i) => i.roles.includes("conductor") && !this.mcpWhy(i)).map((i) => i.name).sort();
       this.conductor.mcp = names;
@@ -3373,7 +3488,7 @@ export class Gateway {
   }
 
   /** The human answered a worker's tool-call card. An expired card (the worker is gone) calls nothing. */
-  private async answerMcpCard(card: Card, action: Extract<CardAction, { type: "mcp_call" }>, answer: CardAnswer | undefined): Promise<void> {
+  private async answerMcpCard(card: Card, action: Extract<CardAction, { type: "mcp_call" }>, answer: CardAnswer | undefined, actor?: Actor): Promise<void> {
     const worker = this.live.get(action.workerId);
     if (!answer || !worker || !isOpen(worker.info) || worker.info.stopping) return;
     const { server, tool } = action;
@@ -3392,7 +3507,7 @@ export class Gateway {
         if (otherAction?.type !== "mcp_call" || otherAction.workerId !== worker.info.id || otherAction.server !== server || otherAction.tool !== tool) continue;
         other.status = "answered";
         other.answer = { optionId: "tool" };
-        await this.closeCard(other, other.answer);
+        await this.closeCard(other, other.answer, actor);
       }
     }
     void this.runApprovedMcpCall(worker.info.id, server, tool, action.args);
@@ -3487,20 +3602,20 @@ export class Gateway {
     return this.schedules.list().find((s) => s.name.toLowerCase() === wanted);
   }
 
-  async removeSchedule(name: string): Promise<boolean> {
+  async removeSchedule(name: string, actor?: Actor): Promise<boolean> {
     const found = this.findSchedule(name);
     const removed = await this.schedules.remove(name);
     if (removed && found) {
       // Its history goes with it: a run of a schedule that no longer exists has nothing to hang on.
       for (const run of this.listScheduleRuns(found.name, Infinity)) this.dropRun(run.id);
       if (this.scheduleLastRun.delete(found.name)) await this.saveLastRuns();
-      this.emit({ type: "schedule.changed", schedules: this.listSchedules() });
+      this.emit({ type: "schedule.changed", schedules: this.listSchedules(), ...by(actor) });
     }
     return removed;
   }
 
   /** Stops a schedule firing on its timer, or lets it fire again. Resuming does not make up the runs it missed. */
-  async setSchedulePaused(name: string, paused: boolean): Promise<ScheduleInfo> {
+  async setSchedulePaused(name: string, paused: boolean, actor?: Actor): Promise<ScheduleInfo> {
     const found = this.findSchedule(name);
     if (!found) throw new Error(`no schedule named "${name}"`);
     if (Boolean(found.paused) !== paused) {
@@ -3510,7 +3625,7 @@ export class Gateway {
         this.scheduleLastRun.set(found.name, now());
         await this.saveLastRuns();
       }
-      this.emit({ type: "schedule.changed", schedules: this.listSchedules() });
+      this.emit({ type: "schedule.changed", schedules: this.listSchedules(), ...by(actor) });
     }
     return this.listSchedules().find((s) => s.name === found.name)!;
   }
@@ -3528,12 +3643,12 @@ export class Gateway {
   }
 
   /** Fires a schedule now, paused or not. The timer's own clock is left alone. */
-  async runScheduleNow(name: string): Promise<ScheduleRun> {
+  async runScheduleNow(name: string, actor?: Actor): Promise<ScheduleRun> {
     if (!this.options.conductorProfile) throw new Error("this gateway was started without a conductor");
     if (this.closing) throw new Error("the gateway is shutting down");
     const schedule = this.findSchedule(name);
     if (!schedule) throw new Error(`no schedule named "${name}"`);
-    const run = this.startRun(schedule, "manual");
+    const run = this.startRun(schedule, "manual", actor);
     await this.options.storage.put("scheduleRuns", run.id, run);
     return structuredClone(run);
   }
@@ -3552,7 +3667,7 @@ export class Gateway {
     return this.options.storage.put("state", "scheduleRuns", Object.fromEntries(this.scheduleLastRun));
   }
 
-  private startRun(schedule: Schedule, trigger: ScheduleRun["trigger"]): ScheduleRun {
+  private startRun(schedule: Schedule, trigger: ScheduleRun["trigger"], actor?: Actor): ScheduleRun {
     const when = describeSchedule(schedule);
     const text =
       trigger === "timer"
@@ -3567,8 +3682,8 @@ export class Gateway {
     const mine = this.listScheduleRuns(schedule.name, Infinity);
     for (const old of mine.slice(MAX_RUNS_PER_SCHEDULE)) this.dropRun(old.id);
     this.emit({ type: "schedule.ran", name: schedule.name, run: run.id });
-    this.emit({ type: "schedule.run", run: structuredClone(run) });
-    this.emit({ type: "schedule.changed", schedules: this.listSchedules() });
+    this.emit({ type: "schedule.run", run: structuredClone(run), ...by(actor) });
+    this.emit({ type: "schedule.changed", schedules: this.listSchedules(), ...by(actor) });
     this.toConductor({ from: "system", text, run: run.id });
     return run;
   }

@@ -1,8 +1,5 @@
 # Hosted mode
 
-> **Not merged yet.** This guide describes [kirex0/Tacet#5](https://github.com/kirex0/Tacet/pull/5), where it lives at `HOSTED.md`. Nothing on this page works until that pull request is merged. The pull request covers the server side only: the web GUI under a base path, a GUI that holds a token, and embedding in another site are a second plan.
-
-
 Hosted mode lets people reach one Tacet gateway over a network, signed in through a service you already run. This guide is for the person who deploys that gateway. It covers the settings file, each way of signing in, the company layer, and what you must understand before you let anyone else onto a gateway.
 
 Read [Security notes](#security-notes) before you open a gateway to anyone but yourself.

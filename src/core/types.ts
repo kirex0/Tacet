@@ -6,6 +6,8 @@ export interface AgentProfile {
   command: string;
   args?: string[];
   env?: Record<string, string>;
+  /** Names of secrets passed to the agent as environment variables. */
+  secrets?: string[];
   /** Shown by `tacet doctor` when the command is not installed. */
   installHint?: string;
   /** A workflow command, such as "/sdlc", that every worker on this profile is started with. */
@@ -240,6 +242,8 @@ export interface Rule {
   agent?: string;
   model?: string;
   createdAt: string;
+  /** Set on rules the deployer fixed. */
+  source?: "company";
 }
 
 export interface CardOption {
@@ -371,13 +375,15 @@ export interface McpServerInfo {
   name: string;
   description: string;
   runs: "gateway" | "agent";
-  /** Which file declared it. The project wins over the user file. */
-  source: "project" | "user";
+  /** Where it was declared: the deployer's settings, the project or the user file. The company's wins over both, and the project over the user file. */
+  source: "company" | "project" | "user";
   status: McpStatus;
   reason?: string;
   attach?: "always" | { tags: string[] };
   roles: Array<"conductor" | "worker">;
   toolCount: number;
+  /** Variables the person must supply themselves, never a shared value. */
+  personalSecrets?: string[];
 }
 
 export type ConductorState = "off" | "starting" | "idle" | "thinking" | "failed";
@@ -394,10 +400,10 @@ export type GatewayEventBody =
   | { type: "worker.stuck"; workerId: string; stuck?: Stuck }
   | { type: "worker.review"; workerId: string; review?: Review }
   | { type: "pr.changed"; pr: PullRequest; note: string }
-  | { type: "schedule.changed"; schedules: ScheduleInfo[] }
+  | { type: "schedule.changed"; schedules: ScheduleInfo[]; actor?: Actor }
   | { type: "schedule.ran"; name: string; run: string }
-  | { type: "schedule.run"; run: ScheduleRun }
-  | { type: "models.changed"; models: ModelSettings }
+  | { type: "schedule.run"; run: ScheduleRun; actor?: Actor }
+  | { type: "models.changed"; models: ModelSettings; actor?: Actor }
   | { type: "mcp.status"; server: string; status: McpStatus; reason?: string }
   /** One MCP tool call that reached a decision. Never carries arguments or results. */
   | { type: "mcp.call"; caller: string; server: string; tool: string; decision: "allowed" | "carded" | "denied"; ms: number; isError: boolean }
@@ -408,20 +414,33 @@ export type GatewayEventBody =
   | { type: "worker.ended"; worker: WorkerInfo }
   | { type: "worker.recovered"; worker: WorkerInfo; how: "resumed" | "restarted" }
   | { type: "gateway.restarted"; workers: number; openCards: number }
-  | { type: "chat.message"; from: "human" | "conductor"; text: string }
+  | { type: "chat.message"; from: "human" | "conductor"; text: string; actor?: Actor }
   | { type: "chat.delta"; text: string }
   | { type: "chat.block"; block: ChatBlock }
   /** The human started a new conversation. The conductor remembers nothing before this point. */
-  | { type: "chat.cleared" }
+  | { type: "chat.cleared"; actor?: Actor }
   /** Tacet replaced a long, idle conductor session with a fresh one. The chat is not cleared; the human sees no break. */
   | { type: "conductor.rollover"; turns: number; reason: "turns" | "context" }
   | { type: "conductor.tool"; title: string; status?: string }
   | { type: "conductor.state"; state: ConductorState; error?: string }
   | { type: "card.raised"; card: Card }
-  | { type: "card.resolved"; card: Card }
-  | { type: "rule.changed"; rules: Rule[] }
+  | { type: "card.resolved"; card: Card; actor?: Actor }
+  | { type: "rule.changed"; rules: Rule[]; actor?: Actor }
   | { type: "question.asked"; workerId: string; questionId: string; text: string; category: string; route: "card" | "conductor" }
-  | { type: "question.answered"; workerId: string; questionId: string; by: "human" | "conductor"; answer: string };
+  | { type: "question.answered"; workerId: string; questionId: string; by: "human" | "conductor"; answer: string; actor?: Actor }
+  /** A person sent a worker a message directly, through the API. */
+  | { type: "worker.message"; workerId: string; text: string; actor?: Actor }
+  /** A person asked for a worker to be stopped, through the API. */
+  | { type: "worker.stop_requested"; workerId: string; now: boolean; actor?: Actor }
+  | { type: "conductor.interrupt_requested"; actor?: Actor }
+  /** Someone signed in: a pass was issued for them, or the redirect sign-in completed. */
+  | { type: "session.started"; method: "pass" | "login"; actor: Actor };
+
+/** The person behind a change that came through the API. Never set for the conductor, a worker, a timer or recovery. */
+export interface Actor {
+  userId: string;
+  name?: string;
+}
 
 /** Every event carries a sequence number so a client can resume from the last one it saw. */
 export type GatewayEvent = GatewayEventBody & { seq: number; at: string };

@@ -20,6 +20,7 @@ New here? Read [Getting started](getting-started.md), then come back for whateve
 | [Workflows, schedules and notifications](automation.md) | Running your agent's own workflows, prompts on a timer, a message when a card is waiting |
 | [MCP servers](mcp-servers.md) | Giving workers Figma, a database or another tool, and deciding what they may call |
 | [Themes](themes.md) | Choosing a look, motion levels, and writing a theme of your own |
+| [Hosted mode](hosted-mode.md) | Opening one gateway to people signed in through a login you already run: the settings file, sign-in, owners, company standards |
 
 ## Reference
 
@@ -28,16 +29,6 @@ New here? Read [Getting started](getting-started.md), then come back for whateve
 | [Configuration](configuration.md) | Every key of `.tacet/config.json`, the files Tacet reads and writes, environment variables, trust modes and the blocklist |
 | [HTTP API](http-api.md) | Every route of the gateway, sign-in, and the event stream |
 | [How Tacet works](architecture.md) | The gateway, the conductor's tools, state and recovery, security, limitations, the source layout |
-
-## Not merged yet
-
-These describe open pull requests. They are written so the documentation is ready when the code lands, and each is marked where it appears.
-
-| Feature | Pull request | Where it is documented |
-| --- | --- | --- |
-| Hosted mode: a public listener, sign-in through a site's own login, owners, company standards | [kirex0/Tacet#5](https://github.com/kirex0/Tacet/pull/5) | [Hosted mode](hosted-mode.md), and notes in [MCP servers](mcp-servers.md), [Rules and lessons](rules-and-lessons.md), [HTTP API](http-api.md#coming-with-hosted-mode) and [Commands](cli.md#flags) |
-
-When a pull request merges, remove its "Not merged yet" notes and its row here.
 
 ## Project
 

@@ -3,6 +3,8 @@ import { randomBytes, timingSafeEqual } from "node:crypto";
 export interface Principal {
   userId: string;
   tenantId: string;
+  /** A display name, when the sign-in service gives one. */
+  name?: string;
 }
 
 /** Identifies the caller of an API request. Local and cloud deployments plug in different ones. */

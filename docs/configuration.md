@@ -72,7 +72,7 @@ There is no default model for workers, on purpose: see [Models](agents-and-model
 | `NO_COLOR` | Turns colour off |
 | `NO_MOTION`, `REDUCE_MOTION` | Sets [motion](themes.md#motion) to `off` for the terminal UI |
 | `SSH_CONNECTION`, `SSH_TTY` | When set, motion `full` becomes `calm` |
-| `TACET_SERVER_CONFIG` | Server settings file for [hosted mode](hosted-mode.md). Not merged yet. |
+| `TACET_SERVER_CONFIG` | Server settings file for [hosted mode](hosted-mode.md) |
 
 An MCP entry can read any variable with `${env:NAME}`; see [MCP servers](mcp-servers.md#secrets). Tacet also sets `TACET_URL`, `TACET_TOKEN` and `TACET_ROLE` for the tool server it gives each agent; they are not for you to set.
 

@@ -113,3 +113,53 @@ export async function startToolServer(handle: ToolHandler, options: ServerOption
       }),
   };
 }
+
+/** The base a public request target is parsed against; a target that changes this origin is refused. */
+const PLACEHOLDER = "http://127.0.0.1";
+
+/**
+ * The public listener of hosted mode. It serves `routes` and nothing else: the internal tool endpoints
+ * stay on the loopback listener. A taken port is an error; there is no fallback to another one.
+ */
+export async function startPublicServer(routes: RouteHandler, options: { bind: string; port: number }): Promise<{ url: string; port: number; close(): Promise<void> }> {
+  const server = createServer(async (req, res) => {
+    try {
+      // Only a path with one leading "/" and no backslash: a target starting "//" would be read as a host name, the
+      // URL parser reads "\\" as "/", and an absolute-form target names its own host, so a front proxy's path rules
+      // could disagree with what is served. The origin check catches any other spelling the parser reads as a host.
+      const target = req.url ?? "";
+      const url = /^\/(?!\/)/.test(target) && !target.includes("\\") ? new URL(target, PLACEHOLDER) : undefined;
+      if (!url || url.origin !== PLACEHOLDER) {
+        sendJson(res, 400, { ok: false, error: "the request target must be a path starting with a single /" });
+        return;
+      }
+      if (await routes(req, res, url)) return;
+      sendJson(res, 404, { ok: false, error: "not found" });
+    } catch (error) {
+      if (!res.headersSent) sendJson(res, 500, { ok: false, error: error instanceof Error ? error.message : String(error) });
+      else res.end();
+    }
+  });
+
+  await new Promise<void>((resolve, reject) => {
+    const onError = (error: NodeJS.ErrnoException) =>
+      reject(error.code === "EADDRINUSE" ? new Error(`port ${options.port} is already in use`) : error);
+    server.once("error", onError);
+    server.listen(options.port, options.bind, () => {
+      server.off("error", onError);
+      resolve();
+    });
+  });
+  const { port } = server.address() as AddressInfo;
+  const host = options.bind.includes(":") ? `[${options.bind}]` : options.bind;
+
+  return {
+    url: `http://${host}:${port}`,
+    port,
+    close: () =>
+      new Promise((resolve) => {
+        server.closeAllConnections();
+        server.close(() => resolve());
+      }),
+  };
+}
