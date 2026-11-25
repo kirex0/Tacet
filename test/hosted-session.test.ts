@@ -174,7 +174,9 @@ test("another provider does not get these routes", async () => {
   try {
     assert.equal((await raw(plain.port, "POST", "/v1/passes", server, '{"userId":"u1"}')).status, 401);
     const auth = await raw(plain.port, "GET", `/auth/${"a".repeat(32)}`, h);
-    assert.ok(auth.status === 404 || auth.status === 503, `fell through to ${auth.status}`);   // the static fallback, not a sign-in
+    // The static fallback, not a sign-in: the app shell when the GUI is built, 503 when it is not.
+    assert.ok(auth.status === 200 || auth.status === 503, `fell through to ${auth.status}`);
+    assert.equal(auth.headers.location, undefined);
     assert.equal(auth.headers["set-cookie"], undefined);
   } finally {
     await plain.close();
