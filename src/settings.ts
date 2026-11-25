@@ -4,6 +4,7 @@ import { AcpAdapter } from "./adapters/acp.js";
 import { detectChecks, type Check } from "./checks.js";
 import { defaultProfiles } from "./config.js";
 import type { AgentProfile } from "./core/types.js";
+import type { RolloverConfig } from "./conductor/snapshot.js";
 import type { NotifyOptions } from "./notify.js";
 import { defaultApprovalsFile, defaultUserMcpFile, type McpServerConfig } from "./mcp/registry.js";
 import { Gateway, type Budget, type PullRequestOptions, type ReviewPolicy, type Watch } from "./gateway.js";
@@ -43,6 +44,12 @@ export interface ProjectConfig {
    * A limit of 0 turns that test off.
    */
   watch?: Watch;
+  /**
+   * When the conductor's session is replaced by a fresh one while it is idle: after `turns` turns (default 40) or when
+   * `contextPercent` of the agent's context window is in use (default 70), once `idleMinutes` (default 20) have passed
+   * since its last turn. A limit of 0 turns that test off; turns and contextPercent both 0 turn rollover off.
+   */
+  conductorRollover?: Partial<RolloverConfig>;
   /**
    * Independent review of finished work. mode "optional" (default): the conductor asks for one when it judges
    * the work needs it. "required": nothing is merged without an approving review. "off": no reviews.
@@ -183,6 +190,7 @@ export function createGateway(flags: Flags): { gateway: Gateway; settings: Resol
     checkTimeoutMs: config.checkTimeoutSeconds ? config.checkTimeoutSeconds * 1000 : undefined,
     maxFixRounds: config.maxFixRounds,
     watch: config.watch,
+    conductorRollover: config.conductorRollover,
     review: config.review,
     pr: config.pullRequests,
     mcp: config.mcp,

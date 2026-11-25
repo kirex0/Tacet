@@ -50,6 +50,29 @@ export function forwardedToolTitle(title: string | undefined, servers: Array<{ n
 
 const READ_KINDS = new Set(["read", "search", "think", "fetch"]);
 
+const CONDUCTOR_FORBIDDEN_KINDS = new Set(["edit", "delete", "move", "execute"]);
+
+/**
+ * What a permission title looks like when it names an MCP tool: the conductor's own tools and the human's servers.
+ * Whole title only, as for `forwardedTitleForms`, so a shell command cannot pass as one.
+ */
+const MCP_TITLE_SHAPES = [/^@[\w.-]+\/[\w.-]+$/, /^[\w.-]+: ?[\w.-]+$/, /^mcp__[\w.-]+__[\w.-]+$/, /^[\w.-]+ \([\w.-]+ MCP\)$/];
+
+/**
+ * The conductor's brief says it does not edit the project or run commands; this makes the gateway hold it to that.
+ * Refused: a request whose kind changes files or runs a command, and a request with no kind at all unless its title
+ * names an MCP tool. Kiro sends its shell commands with no kind and the command as the title (seen with a real
+ * conductor), so a missing kind cannot be read as harmless. Refused as the blocklist is: the reject option if there is one.
+ */
+export function conductorMayNot(request: PermissionRequest): PermissionDecision | undefined {
+  const title = request.title?.trim() ?? "";
+  const refused = request.toolKind ? CONDUCTOR_FORBIDDEN_KINDS.has(request.toolKind) : !MCP_TITLE_SHAPES.some((shape) => shape.test(title));
+  if (!refused) return undefined;
+  const reject = request.options.find((o) => o.kind === "reject_once");
+  const reason = "the conductor does not change files or run commands; start a worker for it";
+  return reject ? { outcome: "selected", optionId: reject.optionId, reason } : { outcome: "cancelled", reason };
+}
+
 /** Either a decision the gateway can give at once, or "card": a human must decide. */
 export function evaluatePermission(
   mode: TrustMode,
