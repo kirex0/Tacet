@@ -332,7 +332,11 @@ test("GET /v1/commands lists the workflows and the agent", async () => {
   const got = await call();
   assert.equal(got.status, 200);
   assert.deepEqual(got.body.result, {
-    workflows: [{ name: "review", description: "Review a change" }, { name: "ship" }, { name: "clear" }],
+    workflows: [
+      { name: "review", description: "Review a change", agents: ["alpha", "boss"] },
+      { name: "ship", agents: ["alpha", "boss"] },
+      { name: "clear", agents: ["alpha", "boss"] },
+    ],
     agent: "claude-code",
   });
 

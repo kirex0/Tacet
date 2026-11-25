@@ -1,0 +1,118 @@
+# HTTP API
+
+The gateway serves one API, and both front ends use nothing else: anything the terminal UI or the web GUI does, a script can do. This page lists every route.
+
+Tacet is pre-1.0. A minor version may change the API or the event contract.
+
+## Address and sign-in
+
+The gateway listens on `http://127.0.0.1:4747` by default (`--port`, `TACET_PORT`, or `port` in the config file). It is up while `tacet`, `tacet serve` or `tacet start` is running.
+
+Every `/v1` route needs one of:
+
+- **The session cookie**, set by opening a one-time sign-in link. `tacet serve` prints one, and `tacet open` and `/ui` make a fresh one and open it.
+- **A bearer token**: `Authorization: Bearer <token>`. For a script on the same machine, the token of the running gateway is in `.tacet/local/gateway.json`, a file only your account can read.
+
+Requests whose `Host` header is not `127.0.0.1`, `localhost` or `[::1]`, and requests with an `Origin` other than the gateway's own, are refused with 403.
+
+```bash
+TOKEN=$(node -p "require('./.tacet/local/gateway.json').token")
+curl -s -H "Authorization: Bearer $TOKEN" http://127.0.0.1:4747/v1/state
+```
+
+## Responses
+
+A JSON route answers `{ "ok": true, "result": ... }`. A failure answers `{ "ok": false, "error": "<what was wrong>" }` with a status of 400 (a bad request), 401 (not signed in), 403 (refused) or 404 (no such thing).
+
+## State and events
+
+| Route | What it does |
+| --- | --- |
+| `GET /v1/state` | The gateway's settings and standing state: project, trust mode, agent profiles, models, checks, budget, rules, schedules, pull requests, MCP servers and appearance |
+| `GET /v1/events` | The event stream, as server-sent events |
+
+Workers, cards and the conversation are not in `GET /v1/state`: a front end builds them from the event stream. `GET /v1/events` replays history and then stays open. Each event has an `id`, its sequence number; reconnect with a `Last-Event-ID` header, or `?after=<n>`, to get only what came later. After the history the stream sends a named `ready` event, so a client can tell replay from live. A named `appearance` event carries the theme settings whenever they change. A comment line is sent every 25 seconds to keep the connection open.
+
+Events are JSON objects with a `type`, such as `chat.message`, `worker.started`, `worker.report`, `worker.checks`, `card.raised`, `card.resolved`, `rule.changed`, `schedule.ran` and `pr.changed`. Each also has `seq` and `at`, the time it happened. The full list is the `GatewayEventBody` type in `src/core/types.ts`.
+
+## Conversation
+
+| Route | Body | What it does |
+| --- | --- | --- |
+| `POST /v1/chat/messages` | `{ "text" }` | Sends a message to the conductor |
+| `POST /v1/chat/interrupt` | | Interrupts the conductor's current turn |
+| `POST /v1/chat/clear` | | Starts a new conversation. Workers, cards, rules and the ledger are kept. |
+| `POST /v1/cards/<id>/answer` | `{ "optionId" }` or `{ "text" }` | Answers a card with one of its options, or in your own words |
+
+## Workers and files
+
+| Route | Body | What it does |
+| --- | --- | --- |
+| `GET /v1/workers/<id>` | | One worker: its record (state, task, agent, branch, last report, checks, review), the end of its output and its last ten tool calls |
+| `POST /v1/workers/<id>/messages` | `{ "text" }` | Sends the worker a message from you |
+| `POST /v1/workers/<id>/stop` | `{ "now": true }` to skip the summary | Stops the worker. Answers at once; the summary can take a minute. |
+| `GET /v1/workers/<id>/files` | | The files the worker produced, and whether the list was cut at 300 |
+| `GET /v1/workers/<id>/files/<fileId>` | | The file's bytes. `?download=1` sends it as a download; `?preview=1` serves an HTML file as a sandboxed page. |
+| `GET /v1/workers/<id>/files/<fileId>/diff` | | The diff of a changed text file |
+
+A file is found by its id in the worker's own list, never by a path. Inline text is cut at 2 MB, with an `x-tacet-truncated: 1` header; a download is the whole file. Audio and video accept `Range` requests. See [Files and artifacts](workers.md#files-and-artifacts).
+
+There is no route that starts a worker. Workers are started by the conductor: send it a message.
+
+## Rules
+
+| Route | Body | What it does |
+| --- | --- | --- |
+| `POST /v1/rules` | `{ "text", "scope", "kind", "agent", "model" }` | Adds a rule. `kind` is `instruction` (default) or `routing`; `agent` and `model` are for routing rules. |
+| `DELETE /v1/rules/<id>` | | Removes a rule or a lesson |
+
+Rules are read from `GET /v1/state`. A rule added here is active at once, because the request comes from you; a rule the conductor proposes still goes to a card. See [Rules and lessons](rules-and-lessons.md).
+
+## Models and workflows
+
+| Route | Body | What it does |
+| --- | --- | --- |
+| `GET /v1/models` | | The current model settings and what each agent in use offers, with the agent's own name for each model |
+| `GET /v1/models?profile=<name>` | | What one agent profile offers |
+| `PUT /v1/models` | `{ "conductorModel" }` | Changes the conductor's model and writes it to `.tacet/config.json`. `null` goes back to the agent's default. |
+| `GET /v1/commands` | | The workflows the worker agents offer. The first call can take a few seconds; the answer is then cached for five minutes. |
+
+See [Models](agents-and-models.md#models) and [Running your own workflows](automation.md#running-your-own-workflows).
+
+## Schedules
+
+| Route | What it does |
+| --- | --- |
+| `GET /v1/schedules` | Every schedule, with when it runs, when it is next due, whether it is paused and how its last run went |
+| `GET /v1/schedules/<name>/runs` | A schedule's runs, newest first |
+| `POST /v1/schedules/<name>/run` | Runs it now |
+| `POST /v1/schedules/<name>/pause`, `.../resume` | Pauses or resumes it |
+| `DELETE /v1/schedules/<name>` | Removes it and its runs |
+
+Names are URL-encoded. There is no route to create a schedule: the conductor proposes one in chat and you confirm it on a card. See [Schedules](automation.md#schedules).
+
+## Appearance
+
+| Route | Body | What it does |
+| --- | --- | --- |
+| `GET /v1/themes` | | Every theme, where it comes from, and any that failed to load |
+| `GET /v1/appearance` | | The current theme, mode, motion and scene settings |
+| `PUT /v1/appearance` | any of `theme`, `mode`, `motion`, `scene`, `idleMinutes`, `paintBackground`, `accent` | Changes them, for every open front end |
+
+See [Themes](themes.md).
+
+## For other `tacet` commands
+
+| Route | What it does |
+| --- | --- |
+| `POST /v1/login-link` | Makes a fresh one-time sign-in link. `tacet open` uses it. |
+| `POST /v1/shutdown` | Asks the gateway to stop cleanly. `tacet stop` uses it. |
+| `GET /auth/<code>` | Trades a sign-in link's code for the session cookie and redirects to the GUI. Works once. |
+
+## Coming with hosted mode
+
+> **Not merged yet** ([kirex0/Tacet#5](https://github.com/kirex0/Tacet/pull/5)).
+
+- `GET /v1/meta` needs no sign-in and returns the API version and the mode (`local` or `hosted`).
+- Events caused by an API request carry an `actor` (`{ "userId": "local" }` locally), and three event types are added: `worker.message`, `worker.stop_requested` and `conductor.interrupt_requested`.
+- A hosted gateway adds `POST /v1/passes`, `POST /v1/session/end`, `GET <base>/healthz` and the `/auth/login` and `/auth/callback` routes. See [Hosted mode](hosted-mode.md).

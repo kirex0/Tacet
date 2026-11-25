@@ -12,6 +12,16 @@ export interface AgentProfile {
   entry?: string;
   /** Capability tags used for routing, e.g. "frontend", "backend". */
   tags?: string[];
+  /** One line on what this agent is, shown to the conductor when it chooses an agent. */
+  description?: string;
+  /** At most this many workers open on this profile at once. Unset: only the global limit applies. */
+  maxWorkers?: number;
+  /**
+   * The agent's own session mode Tacet selects when a session opens, so that its permission requests reach Tacet
+   * (an agent in an auto-approving mode of its own never sends one). A string applies to every trust mode; an object is
+   * looked up by Tacet's trust mode, and a missing key leaves the agent's mode alone. Unset: leave it alone.
+   */
+  sessionMode?: string | Partial<Record<"ask" | "standard" | "trust", string>>;
 }
 
 /**
@@ -135,6 +145,10 @@ export interface WorkerInfo {
   stuck?: Stuck;
   /** What the agent last reported about its own consumption, when it reports any. */
   usage?: WorkerUsage;
+  /** The worker this one's work was handed to, when it stopped and another agent took it over. */
+  handedTo?: string;
+  /** The worker whose work this one took over. It may share that worker's worktree and branch. */
+  continues?: string;
 }
 
 export interface WorkerUsage {

@@ -66,6 +66,8 @@ const settle = async () => {
     calm = gateway.isQuiet() ? calm + 1 : 0;
   }
 };
+/** The worker's session. Starting on a command can first open a throwaway one to see which agent offers it. */
+const worked = () => adapter.sessions.find((s) => s.options.mcpServers)!;
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 async function fresh(overrides: Partial<GatewayOptions> = {}): Promise<void> {
@@ -103,7 +105,7 @@ test("a worker started on a command gets the command first, alone on its line, w
   await settle();
 
   assert.equal(started.workflow, "/ai-sdlc");
-  const prompt = adapter.sessions[0]!.prompts[0]!;
+  const prompt = worked().prompts[0]!;
   assert.equal(prompt.split("\n")[0], "/ai-sdlc add rate limiting");
   assert.match(prompt, /\[Tacet\] You were started on this workflow for task T-1/);
   assert.match(prompt, /Standing rules from the human[\s\S]*- Write tests first/);
@@ -114,7 +116,7 @@ test("a worker started on a command gets the command first, alone on its line, w
 test("a profile's entry command is used when the conductor names none, and bad commands are refused", async () => {
   await gateway.handleTool(conductor, "worker_start", { task: "T-1", brief: "the feature", profile: "flow" });
   await settle();
-  assert.equal(adapter.sessions[0]!.prompts[0]!.split("\n")[0], "/sdlc the feature");
+  assert.equal(worked().prompts[0]!.split("\n")[0], "/sdlc the feature");
 
   for (const command of ["review", "/two\nlines", "/ leading-space", "//x"]) {
     await assert.rejects(gateway.handleTool(conductor, "worker_start", { task: "T-2", brief: "x", command }), /must be a single line starting with "\/"/);
@@ -139,7 +141,7 @@ test("a workflow that stops without reporting is waiting on the human, not done:
 
   await gateway.answerCard(card.id, { text: "Support agents. They can't find old tickets." });
   await settle();
-  const worker = adapter.sessions.find((s) => s.options.profile.name === "alpha")!;
+  const worker = adapter.sessions.find((s) => s.options.profile.name === "alpha" && s.options.mcpServers)!;
   assert.equal(worker.prompts[1], "Support agents. They can't find old tickets.", "sent exactly as the human wrote it");
 
   // The workflow asked again, so there is a new card.
