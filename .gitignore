@@ -3,6 +3,7 @@ dist/
 
 # Personal and local: not part of the project
 .claude/
-docs/
+docs/specs/
+docs/superpowers/
 .tacet/
 *.tgz

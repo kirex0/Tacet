@@ -1,0 +1,78 @@
+# Agents and models
+
+Which coding agents Tacet can drive, how it chooses one for a piece of work, and how a model is chosen.
+
+## Agents
+
+Tacet drives agents through the [Agent Client Protocol](https://agentclientprotocol.com), so any ACP agent can be the conductor or a worker. Profiles are built in for these:
+
+| Profile | Started with | State |
+| --- | --- | --- |
+| `kiro` | `kiro-cli acp` | Works. Used for all end-to-end testing. |
+| `claude-code` | bundled `claude-agent-acp` adapter | Handshake works; not run with a logged-in account. |
+| `codex` | `codex-acp` (`npm i -g @agentclientprotocol/codex-acp`) | Untested |
+| `opencode` | `opencode acp` | Untested |
+| `goose` | `goose acp` | Untested |
+| `gemini` | `gemini --acp` | Untested |
+
+`tacet doctor` tells you which of these are ready on your machine and what the others need. `conductor` in the config file, or `--conductor`, names the profile the conductor runs on (default `kiro`); `worker` names the one workers use (default: the same as the conductor).
+
+## Agent profiles
+
+Add an agent of your own, or replace a built-in profile of the same name, under `profiles` in `.tacet/config.json`:
+
+```json
+{
+  "profiles": [
+    { "name": "my-agent", "agent": "my-agent", "command": "my-agent", "args": ["acp"], "tags": ["backend"], "description": "In-house agent", "maxWorkers": 2 }
+  ]
+}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `name` | What you call the profile in `conductor`, `worker`, rules and chat |
+| `agent` | Which agent it is. Several profiles can share one agent. |
+| `command`, `args` | How the agent is started. It must speak ACP over stdio. |
+| `tags` | The kinds of work it suits, such as `backend` or `review`. Used by `auto` mode and by rules with a `tag:` scope. |
+| `description` | One line on what the agent is. The conductor reads it when choosing. |
+| `maxWorkers` | How many workers this agent may have open at once |
+| `entry` | A workflow command every worker of this profile starts on; see [Running your own workflows](automation.md#running-your-own-workflows) |
+
+## Several agents
+
+`"worker": "auto"` (or `--worker auto`) is for projects with more than one agent set up. Instead of raising a card, Tacet picks an agent for each task: one whose `tags` share a tag with the work if there is one, then the one with the fewest open workers, then the first in the profile list. The conductor can still name an agent when you do ("have codex do it") or when the task clearly fits one agent's `description`. `"ask"` keeps the card, and a profile name always uses that agent.
+
+A profile's `description` is one line on what the agent is; the conductor reads it in `worker_list`. `maxWorkers` limits how many workers that agent has open at once. Work that was sent to a full agent by name or by a rule fails with that said; otherwise, in `auto` mode, it goes to another agent.
+
+A named model or workflow picks its agent when nothing firmer does. If you ask for a model only one of your agents offers, or a workflow only one of them defines, the worker starts on that agent. A name you give in the request or in a routing rule is never overridden. The `/` menu lists the workflows of every agent, and says which agents offer each.
+
+## Models
+
+Tacet asks each agent what it offers and shows exactly that; it keeps no model list of its own. An agent gives each model an id, which is what selects it, and usually a name. The two can look unrelated: Claude Code selects its newest models by bare aliases, so the id `opus` is the model it names "Opus 5.5", while an older one keeps a full id such as `claude-opus-4-8` ("Opus 4.8"). Tacet shows the agent's name wherever it shows a model, so you can see which model an id really is, and which one the agent's own default is today.
+
+You do not need the exact id. Name a model the way you would say it and Tacet finds it, in this order:
+
+1. A name in `modelAliases`.
+2. An exact id: `sonnet`.
+3. The agent's own name for it: `Sonnet 5.5`, `opus 4.8`, `claude sonnet 5`. A version picks that version.
+4. A word that is a whole part of an id, taking the first in the agent's own order: `deepseek` gives `deepseek-3.2`; `son` matches nothing.
+5. A full id saved earlier whose model the agent now lists under a short name, when the version agrees.
+
+If nothing matches, the request fails and Tacet lists what the agent offers, with its names.
+
+Say it in chat: "write the doc with fable, then review it with sonnet". The conductor starts one worker on one model, then a review on the other. Ask "which models are available?" to see what the agent offers. A worker's model is fixed when it starts.
+
+**Your agent's own configuration is the base, and Tacet only goes over it where you said so.** A worker runs on whatever your agent and your workflows are already set up to use, exactly as when you use the agent directly. Tacet selects a model for a worker in three cases only, first that applies wins:
+
+1. You named one for that piece of work in chat.
+2. A routing rule you confirmed names one for work of that kind ("implementation work uses fable").
+3. It is a reviewer and `review.model` is set.
+
+There is no blanket model for all workers. If you want one, set it in the agent itself, or write a routing rule with scope `all`, which is then visible on the Rules screen. The conductor uses `conductorModel`.
+
+A model Tacet does select is the session's model. Tested on Claude Code: a skill or subagent that pins its own model keeps it whatever the session runs on, and only parts that inherit the session's model follow it. Kiro and any other agent that reports its models over ACP work the same way: Tacet reads the list the agent sends, whether flat or grouped by provider, with the new session or a moment after it, and selects a model by the agent's own id.
+
+While Tacet runs, `PUT /v1/models` with `{ "conductorModel": "sonnet" }` changes the conductor's model (`null` goes back to the agent's default) and writes the change to `.tacet/config.json`. `GET /v1/models` shows the current settings and what each agent offers. A new conductor model applies after its current turn and the conversation is kept.
+
+In the web GUI, the conductor's model is chosen with the select under the message box on the Conversation screen, listing what its agent offers. In the terminal UI, use `/model`.
