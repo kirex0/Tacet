@@ -1,6 +1,6 @@
 # Dashboard
 
-The Dashboard is a screen of the web GUI. It answers three questions at a glance: what needs you, what your workers are doing now, and what happened to work that has gone quiet. Open it from the side nav or type `/dashboard` in the message box. The count beside it in the nav is how many things need you.
+The Dashboard is a screen of the web GUI. It answers three questions at a glance: what needs you, what your workers are doing now, and what happened to work that has gone quiet. Open it from the side nav or type `/dashboard` (or the old `/board`) in the message box. The count beside it in the nav is how many things need you.
 
 | Section | What it shows |
 | --- | --- |
@@ -10,7 +10,7 @@ The Dashboard is a screen of the web GUI. It answers three questions at a glance
 | [Artifacts](#artifacts) | The latest files workers handed over on purpose |
 | [Tasks and older work](#tasks-and-older-work) | One row per task, with how it ended up |
 
-The page keeps itself current. Each event from the gateway reads again only the lists it can change, a moment after the last one, and the tasks, Needs you and the pulse are read again every minute for what changes with the clock alone, such as a task going quiet.
+The page keeps itself current. Each event from the gateway reads again only the lists it can change, a moment after the last one, and the tasks, Needs you and the pulse are read again every minute for what changes with the clock alone, such as a task going quiet. If what needs you could not be read, the section says so and why, and it is read again with the next event or minute.
 
 ## Pulse
 
@@ -38,7 +38,9 @@ One list, oldest first. It cannot be hidden. Each row has its own actions.
 | 80 % or more of the day's turn budget used | Open Settings |
 | A task that has gone quiet | Open its latest worker, ask the conductor, or archive the task |
 
-"Ask the conductor" sends it a message about the item and takes you to the conversation.
+"Ask the conductor" sends it a message about the item and takes you to the conversation. For a failed worker, the message quotes what the worker reported, as the worker's words rather than yours.
+
+An item that is already an open card shows once, as the card: a stuck worker with its stuck card, a schedule run with the card it is waiting on, or today's turn budget once its card is up.
 
 ### How an item leaves Needs you
 
@@ -46,7 +48,7 @@ A card leaves when it is answered. Cards are never dismissed.
 
 Every other item is worked out from the state of your workers, pull requests, schedules and tasks, and that state does not reset on its own: a failed worker stays failed. So an item leaves in one of three ways:
 
-1. **It is resolved.** What raised it changes: the worker is handed on, the checks pass, the review is redone, the pull request merges. Overlapping files count only while neither worker's changes are merged and neither task is archived or landed.
+1. **It is resolved.** What raised it changes: the worker is handed on, the checks pass, the review is redone, the pull request merges. Overlapping files count only while neither worker's changes are merged and neither task is archived or landed. A task landing clears nothing else: a failed worker on a landed task stays until you archive the task or dismiss it.
 2. **Its task is archived.** Archiving says you are done with a task, whatever state it is in. Its items leave Needs you.
 3. **You dismiss it.** Every item that is not a card has **Dismiss**. A dismissal is kept against the item and the state that raised it, such as the time of the failure or the check run. If the same thing goes wrong again later, the item comes back.
 
@@ -84,7 +86,9 @@ Each task has exactly one outcome, the first that applies:
 | Quiet | Its work is still on a branch, and nothing has happened for 7 days. It also appears in Needs you. |
 | Ended | Nothing is left to land: every worker stopped or failed without changes still on a branch. |
 
-"In your current branch" means the tip of the task's integration branch, `tacet/<task>`, or of each worker branch with changes when there is none, is an ancestor of `HEAD` in your main checkout. A pull request closed without merging does not count as landed.
+"In your current branch" means the tip of the task's integration branch, `tacet/<task>`, or of each worker branch with changes when there is none, is an ancestor of `HEAD` in your main checkout. Once a worker has been merged into `tacet/<task>`, that branch holds its work, even after the worker's own branch and worktree are removed; so merging `tacet/<task>` into your branch yourself lands the task. A pull request closed without merging does not count as landed.
+
+Changes left uncommitted in a closed worker's worktree are work that has not landed. Only you change such a worktree, so Tacet looks at it again at most once a minute. An open worker's worktree is never looked at: its task is active whatever it holds.
 
 **Known gap:** a squash merge, or a rebase, made outside a pull request leaves new commits in your branch rather than the branch's own, so Tacet cannot see that the work arrived. Such a task shows as Not landed, then Quiet, until you archive it. Work merged through a pull request that Tacet follows counts as landed however it was merged.
 

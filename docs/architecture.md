@@ -86,7 +86,7 @@ The full notes are in [Hosted mode](hosted-mode.md#security-notes); read them be
 ## Limitations
 
 - **Worktrees are not a sandbox.** They stop workers overwriting each other. They do not stop an agent running any command it is allowed to.
-- **Budgets count turns, not money.** Cost is shown per worker only when the agent reports it.
+- **Budgets count turns, not money.** Cost is shown only when the agent reports it: per worker, and as today's total for workers on the [Dashboard](dashboard.md#how-cost-is-counted).
 - **The event log is never trimmed.**
 - **Cards cannot be answered remotely in local mode.** Notifications tell you one is waiting; answering needs the machine Tacet runs on, or a [hosted](hosted-mode.md) gateway.
 - **Hosted mode is server-side only.** [Hosted mode](hosted-mode.md) covers the listener, sign-in and the company layer. The web GUI under a path or inside another site is not built, storage is still local files, and workers still run on the gateway's machine. A hosted gateway has one shared chat and one set of workers for everyone signed in to it.
@@ -122,6 +122,7 @@ src/
   rules/            the standing-rule store and scope matching
   git/              worktrees, changes and integration-branch merges
   files/            the per-worker file list, kept copies and file kinds
+  dashboard/        task outcomes, landing checks, what needs you and the cost ledger
   theme/            theme schema, loading, appearance and the scene engine
   core/             shared types, events and the slash-command list
   commands/         init, doctor, mcp, theme and the background gateway
