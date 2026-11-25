@@ -235,6 +235,66 @@ test("other questions go to the conductor, which can answer or escalate but not 
   await assert.rejects(gateway.handleTool(conductor, "question_answer", { question_id: ids[2], answer: "yes" }), /only be answered by the human/);
 });
 
+test("a question the conductor answers after escalating it, e.g. once the human said it in the chat, takes its card with it", async () => {
+  await fresh({ conductorProfile: "boss" });
+  adapter.onPrompt = async (session, text) => {
+    if (session.options.profile.name === "boss" || !text.includes("Task T-1")) return;
+    const [worker] = await gateway.listWorkers();
+    await gateway.handleTool({ role: "worker", workerId: worker!.id }, "ask", { question: "Which test runner?", category: "other" });
+  };
+  await gateway.handleTool(conductor, "worker_start", { task: "T-1", brief: "work" });
+  await settle();
+  const questionId = events.flatMap((e) => (e.type === "question.asked" ? [e.questionId] : []))[0]!;
+  const escalated = (await gateway.handleTool(conductor, "question_escalate", { question_id: questionId })) as { card: string };
+  // The human chats with the conductor meanwhile: the card is still open and answerable.
+  gateway.chat("use node:test for that question");
+  await settle();
+  assert.equal(gateway.listCards().find((c) => c.id === escalated.card)?.status, "open");
+
+  await gateway.handleTool(conductor, "question_answer", { question_id: questionId, answer: "node:test" });
+  await settle();
+  assert.equal(gateway.listCards(false).find((c) => c.id === escalated.card)!.status, "expired");
+  assert.ok(events.some((e) => e.type === "card.resolved" && e.card.id === escalated.card));
+  assert.equal((await gateway.listWorkers())[0]!.waitingOn, undefined);
+  // Answered once: a late answer on the card is refused, not delivered twice.
+  await assert.rejects(gateway.answerCard(escalated.card, { text: "late" }), /already expired/);
+  assert.equal(adapter.workers()[0]!.prompts.filter((p) => p.includes("Answer to your question")).length, 1);
+});
+
+test("a worker that reports done drops its unanswered questions and their cards", async () => {
+  let worker = "";
+  adapter.onPrompt = async (_session, text) => {
+    if (!text.includes("Task T-1")) return;
+    worker = (await gateway.listWorkers())[0]!.id;
+    await gateway.handleTool({ role: "worker", workerId: worker }, "ask", { question: "Ship on Friday?", category: "scope" });
+  };
+  await gateway.handleTool(conductor, "worker_start", { task: "T-1", brief: "work" });
+  await settle();
+  const card = cardOf("question")!;
+  await gateway.handleTool({ role: "worker", workerId: worker }, "report", { summary: "did it without that", status: "done" });
+  await settle();
+  assert.equal(gateway.listCards(false).find((c) => c.id === card.id)!.status, "expired");
+  assert.equal((await gateway.listWorkers())[0]!.waitingOn, undefined);
+});
+
+test("the conductor can withdraw its own card, and only its own", async () => {
+  const raised = (await gateway.handleTool(conductor, "card_raise", { title: "Which colour?", options: ["Red", "Blue"] })) as { card: string };
+  assert.deepEqual(await gateway.handleTool(conductor, "card_withdraw", { card_id: raised.card }), { withdrawn: true });
+  await settle();
+  assert.equal(gateway.listCards(false).find((c) => c.id === raised.card)!.status, "expired");
+  assert.ok(events.some((e) => e.type === "card.resolved" && e.card.id === raised.card));
+  assert.equal(((await gateway.handleTool(conductor, "card_withdraw", { card_id: raised.card })) as { withdrawn: boolean }).withdrawn, false);
+
+  adapter.onPrompt = async (_session, text) => {
+    if (!text.includes("Task T-1")) return;
+    const [w] = await gateway.listWorkers();
+    await gateway.handleTool({ role: "worker", workerId: w!.id }, "ask", { question: "Q?", category: "scope" });
+  };
+  await gateway.handleTool(conductor, "worker_start", { task: "T-1", brief: "work" });
+  await settle();
+  await assert.rejects(gateway.handleTool(conductor, "card_withdraw", { card_id: cardOf("question")!.id }), /no card of yours/);
+});
+
 test("an unanswered question times out: the worker is told to carry on, and the card stays open", async () => {
   await fresh({ askTimeoutMs: 40 });
   adapter.onPrompt = async (_session, text) => {

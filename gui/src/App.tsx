@@ -11,6 +11,7 @@ import { clock, DecisionCard, Icon, PHASE_LABEL, PHASE_TONE, phaseOf, Prose, Res
 
 const REVIEW_LABEL = { running: "in progress", approved: "approved", changes_requested: "changes requested", unclear: "no clear verdict" } as const;
 import { finishedSince, readSeen, Schedules, writeSeen } from "./schedules.tsx";
+import { RecentSteps } from "./steps.tsx";
 import { canRemoveRule, ruleLabel } from "./rules.ts";
 import { api, useGateway, type Line, type Settings, type State, type ThemeEntry } from "./store.ts";
 import { AppearanceSection, brokenNote, NO_PREVIEW, useAppearance, type Preview } from "./appearance.tsx";
@@ -1003,14 +1004,7 @@ function Inspector({
         {tools.length > 0 && (
           <section>
             <h3 className="label">Recent steps</h3>
-            <ul className="card steps">
-              {tools.map((tool) => (
-                <li key={tool.id} data-status={tool.status}>
-                  <span>{tool.title}</span>
-                  <span className="step-status">{tool.status.replace("_", " ")}</span>
-                </li>
-              ))}
-            </ul>
+            <RecentSteps steps={tools} />
           </section>
         )}
 
