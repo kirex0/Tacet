@@ -10,6 +10,8 @@ Tacet's new hosted mode was built and reviewed, and its automated tests pass. Th
 - sign-in with tokens from a sign-in service that Tacet's own tests did not make (here, the emulator's Cognito);
 - the whole thing on a machine other than the one it was built on.
 
+Groups A to G cover those. Groups H to J go further than single requests: one piece of work from a chat message to a finished file with a restart in the middle (H), two people signed in at once (I), and the gateway behind an HTTPS address (J). The author has run H, I and J; they are here to be repeated on a second machine.
+
 Your job is to run every test below, compare each result with what this spec expects, and report exactly what you saw. **A result that differs from the expectation is the most useful thing you can bring back.** Do not adjust anything to make a test pass.
 
 ## How to read the expectations
@@ -30,7 +32,7 @@ In addition to the setup spec's rules:
 
 - **Run the groups in order.** Later groups assume the state earlier ones leave.
 - **Change nothing in the Tacet checkout.** Group A must end with `git status --short` printing nothing.
-- **Restore the default state after each group that changes it** (groups D, E and F say how).
+- **Restore the default state after each group that changes it** (groups D, E, F and J say how; group H's runner does it itself).
 - **Tokens stay in shell variables.** The scripts below are written so that no token is printed. Keep it that way if you run a command by hand.
 - **If a test hangs for more than five minutes, stop it, record "hung", and move on.**
 
@@ -52,7 +54,7 @@ git status --short
 | ID | Test | Expected | Mark |
 |---|---|---|---|
 | A1 | `npm run typecheck` | Ends with no error output, exit 0 | Seen |
-| A2 | `npm test` | `# fail 0` and `# cancelled 0`. The author saw `# tests 703`, `# pass 702`, `# skipped 1`, with the GUI built as the setup spec leaves it. The run takes about three minutes. A later commit may have more tests; what matters is zero failures. | Seen |
+| A2 | `npm test` | `# fail 0` and `# cancelled 0`. The author saw `# tests 708`, `# pass 707`, `# skipped 1`, with the GUI built as the setup spec leaves it. The run takes about three minutes. A later commit may have more tests; what matters is zero failures. | Seen |
 | A3 | `npm run build` | Ends with `✓ built in ...` and exit 0. Warnings about chunk size are normal. | Seen |
 | A4 | `npm run test:cloud` with nothing set up | `# pass 0`, `# fail 0`, `# skipped 2`: the emulator check skips itself | Seen |
 | A5 | `git status --short` at the end | Prints nothing | Seen |
@@ -336,20 +338,236 @@ Skip this group, and say so, if you have no browser you can control on this mach
 | G4 | The approval card for `project-tool` | Visible, with Allow and Not now. Do not answer it. | Unseen |
 | G5 | Open the same one-time address again | "This sign-in link has expired or was already used." | Seen with `curl` |
 
+## Group H: a full work cycle
+
+One piece of work from start to finish through the hosted gateway: a chat message starts a worker, the worker asks permission, a second person answers, the worker writes a file, the file is read back, the gateway restarts in the middle, and a second worker is stopped part-way. The mock agent stands in for a real coding agent. It does what a chat message tells it to: `[mock:start-worker <task>]` makes the conductor start a worker, and `[mock:write-notes]` makes that worker really write `notes.md` once it is allowed to. The setup spec's section 4 checks that the checkout has these; if it printed `0` there, record this group as not run.
+
+The gateway is started with `--trust ask` for this group, so that a worker's request to edit a file becomes a card a person must answer. With the default setting Tacet allows such an edit by itself.
+
+Write the runner, then run it. It takes about a minute, restarts the gateway three times, and puts the default gateway back at the end.
+
+```bash
+. ~/tacet-lab/env.sh
+cat > "$LAB/work-cycle.sh" <<'EOF'
+#!/usr/bin/env bash
+# Group H: one full work cycle through the hosted gateway with the mock agent, a restart in the middle, and a stop.
+# Prints: <ID> <pass|DIFFERS|info> <what> [expected -> actual]. Restarts the gateway with --trust ask, and with the defaults at the end.
+set -uo pipefail
+. "$HOME/tacet-lab/env.sh"
+G="$GATEWAY"; KEY=$(cat "$LAB/secrets/server-key"); J='Content-Type: application/json'; FAILS=0; STAMP=$(date +%s)
+code()  { curl -s -o /dev/null -w '%{http_code}' "$@"; }
+# Evaluates an expression over the JSON on standard input, which it calls r.
+pick()  { node -e 'const r=JSON.parse(require("fs").readFileSync(0,"utf8"));console.log(String('"$1"'))' 2>/dev/null; }
+check() { if [ "$3" = "$4" ]; then echo "$1 pass     $2"; else echo "$1 DIFFERS  $2  expected [$3] -> actual [$4]"; FAILS=$((FAILS+1)); fi; }
+info()  { echo "$1 info     $2  -> [$3]"; }
+tok()   { curl -s -X POST $G/v1/passes -H "Authorization: Bearer $KEY" -H "$J" -d "{\"userId\":\"$1\",\"name\":\"$2\"}" | pick r.result.token; }
+# Every event so far, one JSON object per line. The stream says "ready" once it has replayed the history.
+events() { curl -s -N --max-time 10 "$G/v1/events?after=0" -H "Authorization: Bearer $T1" | sed '/^event: ready/q' | grep '^data:' | sed 's/^data: *//'; }
+# Runs a function body over the list of events, which it calls L. W and W2 are the two workers' ids.
+ask()   { events | W="${W:-}" W2="${W2:-}" node -e 'const L=require("fs").readFileSync(0,"utf8").split("\n").filter(Boolean).map(l=>JSON.parse(l)).filter(e=>e.type);const W=process.env.W,W2=process.env.W2;console.log(String((()=>{'"$1"'})()))'; }
+# Waits up to 30 seconds for ask "$1" to print something other than an empty line, "undefined" or "false".
+until_() { local out; for i in $(seq 60); do out=$(ask "$1"); case "$out" in ""|undefined|false) sleep 0.5;; *) echo "$out"; return 0;; esac; done; echo "timed-out"; return 1; }
+
+"$LAB/stop-gateway.sh" > /dev/null 2>&1; "$LAB/start-gateway.sh" --trust ask > /dev/null || { echo "the gateway did not start"; exit 1; }
+T1=$(tok user-1 "Uma Example"); T2=$(tok user-2 "Omar Example")
+A1=(-H "Authorization: Bearer $T1"); A2=(-H "Authorization: Bearer $T2")
+TASK="LAB-$STAMP"
+
+# --- a chat message starts a worker
+check H01 "the first person's chat message is accepted"      "200" "$(code -X POST $G/v1/chat/messages "${A1[@]}" -H "$J" -d "{\"text\":\"[mock:start-worker $TASK] Write the notes. [mock:write-notes]\"}")"
+W=$(until_ 'const e=L.filter(e=>e.type==="worker.started"&&e.worker.taskId==="'$TASK'").pop();return e&&e.worker.id'); export W
+check H02 "the conductor started a worker for the task"      "started" "$([ "$W" != timed-out ] && echo started || echo "$W")"
+check H03 "the worker runs the mock agent in its own folder" "mock true" "$(curl -s $G/v1/workers/$W "${A2[@]}" | pick 'r.result.worker.agent+" "+r.result.worker.cwd.includes("/.tacet/local/worktrees/")')"
+
+# --- the worker asks permission; the second person answers
+CARD=$(until_ 'const e=L.filter(e=>e.type==="card.raised"&&e.card.kind==="permission"&&e.card.workerId===W).pop();return e&&e.card.id')
+check H04 "the worker's permission request is a card"        "raised" "$([ "$CARD" != timed-out ] && echo raised || echo "$CARD")"
+check H05 "the card offers the three answers"                "allow,always,reject" "$(ask 'return L.filter(e=>e.type==="card.raised"&&e.card.id==="'$CARD'").pop().card.options.map(o=>o.id).join(",")')"
+check H06 "nothing is written before the answer"             "0" "$(curl -s $G/v1/workers/$W/files "${A2[@]}" | pick r.result.files.length)"
+check H07 "the second person answers the card"               "200" "$(code -X POST $G/v1/cards/$CARD/answer "${A2[@]}" -H "$J" -d '{"optionId":"allow"}')"
+check H08 "the answer is recorded against the second person" "answered user-2" "$(until_ 'const e=L.filter(e=>e.type==="card.resolved"&&e.card.id==="'$CARD'").pop();return e&&(e.card.status+" "+(e.actor&&e.actor.userId))')"
+check H09 "the card cannot be answered twice"                "400" "$(code -X POST $G/v1/cards/$CARD/answer "${A1[@]}" -H "$J" -d '{"optionId":"reject"}')"
+
+# --- the worker finishes; its file can be read
+check H10 "the worker's turn ends"                           "idle" "$(until_ 'const e=L.filter(e=>e.type==="worker.turn_ended"&&e.worker.id===W).pop();return e&&e.worker.state')"
+check H11 "the worker reported"                              "done" "$(curl -s $G/v1/workers/$W "${A1[@]}" | pick r.result.worker.lastReport.status)"
+FILES=$(curl -s $G/v1/workers/$W/files "${A1[@]}")
+check H12 "the worker's file is listed as created"           "notes.md created" "$(printf '%s' "$FILES" | pick 'r.result.files.map(f=>f.path+" "+f.change).join(",")')"
+FID=$(printf '%s' "$FILES" | pick 'r.result.files.find(f=>f.path==="notes.md").id')
+check H13 "the file's content can be read"                   "# Notes||Written by the mock agent.|" "$(curl -s $G/v1/workers/$W/files/$FID "${A1[@]}" | tr '\n' '|')"
+check H14 "the file's diff can be read"                      "true" "$(curl -s $G/v1/workers/$W/files/$FID/diff "${A1[@]}" | pick 'r.result.diff.includes("+Written by the mock agent.")')"
+check H15 "the file is served so a page cannot run it"       "1" "$(curl -s -D - -o /dev/null $G/v1/workers/$W/files/$FID "${A1[@]}" | grep -i '^content-security-policy:' | grep -c "default-src 'none'")"
+check H16 "the work is on its own branch"                    "1" "$(git -C "$LAB/project" branch --list "tacet/*-$W" | wc -l | tr -d ' ')"
+check H17 "the project's own folder is untouched"            "absent" "$([ -e "$LAB/project/notes.md" ] && echo present || echo absent)"
+
+# --- a second turn, refused this time
+check H18 "the first person sends the worker a message"      "200" "$(code -X POST $G/v1/workers/$W/messages "${A1[@]}" -H "$J" -d '{"text":"One more thing."}')"
+check H19 "the message is recorded against the first person" "One more thing. user-1" "$(until_ 'const e=L.filter(e=>e.type==="worker.message"&&e.workerId===W).pop();return e&&(e.text+" "+(e.actor&&e.actor.userId))')"
+CARD2=$(until_ 'const e=L.filter(e=>e.type==="card.raised"&&e.card.kind==="permission"&&e.card.workerId===W&&e.card.id!=="'$CARD'").pop();return e&&e.card.id')
+check H20 "the first person refuses the second request"      "200" "$(code -X POST $G/v1/cards/$CARD2/answer "${A1[@]}" -H "$J" -d '{"optionId":"reject"}')"
+for i in $(seq 40); do R=$(curl -s $G/v1/workers/$W "${A1[@]}" | pick 'r.result.worker.state+" "+r.result.worker.turns+" "+String(r.result.recentOutput).includes("The write was not permitted")'); [ "$R" = "idle 2 true" ] && break; sleep 0.5; done
+check H21 "the worker carries on and says it was refused"    "idle 2 true" "$R"
+
+# --- a restart in the middle
+"$LAB/stop-gateway.sh" > /dev/null 2>&1; "$LAB/start-gateway.sh" --trust ask > /dev/null
+check H22 "a sign-in from before the restart still works"    "200" "$(code $G/v1/state "${A1[@]}")"
+check H23 "the worker is still there after the restart"      "idle 2" "$(curl -s $G/v1/workers/$W "${A1[@]}" | pick 'r.result.worker.state+" "+r.result.worker.turns')"
+check H24 "its file can still be read"                       "# Notes||Written by the mock agent.|" "$(curl -s $G/v1/workers/$W/files/$FID "${A1[@]}" | tr '\n' '|')"
+check H25 "the restart is recorded with the worker counted"  "true" "$(ask 'const e=L.filter(e=>e.type==="gateway.restarted").pop();return !!e&&e.workers>=1')"
+code -X POST $G/v1/workers/$W/messages "${A1[@]}" -H "$J" -d '{"text":"Are you still there?"}' > /dev/null
+info  H26 "MOCK LIMIT: the mock agent cannot resume a session, so a message after a restart ends the worker" "$(until_ 'const e=L.filter(e=>e.type==="worker.ended"&&e.worker.id===W).pop();return e&&(e.worker.state+": "+e.worker.error)')"
+
+# --- a second worker, stopped part-way by the second person
+TASK2="LAB-$STAMP-B"
+code -X POST $G/v1/chat/messages "${A1[@]}" -H "$J" -d "{\"text\":\"[mock:start-worker $TASK2] Write more notes. [mock:write-notes]\"}" > /dev/null
+W2=$(until_ 'const e=L.filter(e=>e.type==="worker.started"&&e.worker.taskId==="'$TASK2'").pop();return e&&e.worker.id'); export W2
+until_ 'const e=L.filter(e=>e.type==="card.raised"&&e.card.kind==="permission"&&e.card.workerId===W2).pop();return e&&e.card.id' > /dev/null
+check H27 "the second person stops a worker that is waiting" "200" "$(code -X POST $G/v1/workers/$W2/stop "${A2[@]}" -H "$J" -d '{"now":true}')"
+check H28 "the stop is recorded against the second person"   "true user-2" "$(until_ 'const e=L.filter(e=>e.type==="worker.stop_requested"&&e.workerId===W2).pop();return e&&(e.now+" "+(e.actor&&e.actor.userId))')"
+check H29 "the worker ends as stopped"                       "stopped" "$(until_ 'const e=L.filter(e=>e.type==="worker.ended"&&e.worker.id===W2).pop();return e&&e.worker.state')"
+check H30 "it wrote nothing"                                 "0" "$(curl -s $G/v1/workers/$W2/files "${A1[@]}" | pick r.result.files.length)"
+
+# --- back to the default gateway
+"$LAB/stop-gateway.sh" > /dev/null 2>&1; "$LAB/start-gateway.sh" > /dev/null || echo "the default gateway did not start again"
+echo; echo "group H: $FAILS differ"
+EOF
+chmod +x "$LAB/work-cycle.sh"
+"$LAB/work-cycle.sh" 2>&1 | tee "$LAB/logs/work-cycle.log"
+```
+
+**Expected (Seen):** every line from `H01` to `H30` says `pass`, except `H26`, which is an `info` line reading `-> [failed: could not be resumed after a restart (mock cannot resume an earlier session)]`. The last line says `group H: 0 differ`.
+
+What the lines show, in plain terms:
+
+- **H01 to H03.** A signed-in person's chat message reaches the conductor, and the conductor starts a worker in a folder and branch of its own.
+- **H04 to H09.** The worker's request to write a file waits as a card. Nothing is written until someone answers. Either signed-in person can answer, the answer is recorded against whoever gave it, and a card takes one answer only.
+- **H10 to H17.** The worker finishes and reports. Its file can be listed, read and compared through the gateway, and it lives on the worker's branch, not in the project's own folder.
+- **H18 to H21.** A second message starts a second turn. This time the request is refused, and the worker carries on without writing.
+- **H22 to H25.** After a restart, people stay signed in, the worker is still listed, and its file can still be read.
+- **H27 to H30.** A worker that is waiting for an answer can be stopped, and the stop is recorded against the person who asked.
+
+About H26: a real coding agent picks its session up again after a restart. The mock agent cannot, so the first message to a worker after a restart ends that worker as `failed`, with the reason in its record. This is a limit of the mock, not of Tacet, and it means **resuming a worker's conversation after a restart is not tested here**.
+
+If a line says `timed-out`, the event it waited for did not arrive within 30 seconds. Look at the end of `$LAB/logs/gateway.log` and quote what you find (check first that it holds no secret).
+
+The runner leaves two workers in the lab project's history (one failed, one stopped), their two folders under `project/.tacet/local/worktrees/`, and their two branches. They are harmless. Run the group twice and there will be four.
+
+## Group I: two people at once
+
+Needs the gateway running with the default settings, which is how group H leaves it. Checks that two signed-in people share one gateway and that each one's actions are recorded against the right person.
+
+```bash
+. ~/tacet-lab/env.sh
+G="$GATEWAY"; K=$(cat "$LAB/secrets/server-key"); J='Content-Type: application/json'
+code() { curl -s -o /dev/null -w '%{http_code}' "$@"; }
+tok()  { curl -s -X POST $G/v1/passes -H "Authorization: Bearer $K" -H "$J" -d "{\"userId\":\"$1\",\"name\":\"$2\"}" | node -pe 'JSON.parse(require("fs").readFileSync(0,"utf8")).result.token'; }
+T1=$(tok user-1 "Uma Example"); T2=$(tok user-2 "Omar Example")
+STAMP=$(date +%s)
+echo "I1: $(code $G/v1/state -H "Authorization: Bearer $T1") $(code $G/v1/state -H "Authorization: Bearer $T2")"
+code -X POST $G/v1/chat/messages -H "Authorization: Bearer $T1" -H "$J" -d "{\"text\":\"first person $STAMP\"}" > /dev/null
+code -X POST $G/v1/chat/messages -H "Authorization: Bearer $T2" -H "$J" -d "{\"text\":\"second person $STAMP\"}" > /dev/null
+sleep 2
+events() { (timeout 4 curl -s -N "$G/v1/events?after=0" -H "Authorization: Bearer $1" || true) | grep '^data:' | sed 's/^data: *//'; }
+ask() { printf '%s\n' "$1" | STAMP=$STAMP node -e 'const L=require("fs").readFileSync(0,"utf8").split("\n").filter(Boolean).map(l=>JSON.parse(l));const S=process.env.STAMP;console.log(String(('"$2"')(L,S)))'; }
+E1=$(events "$T1"); E2=$(events "$T2")
+echo "I2: $(ask "$E1" '(L,S)=>JSON.stringify((L.find(e=>e.type==="chat.message"&&e.text==="first person "+S)||{}).actor)')"
+echo "I3: $(ask "$E1" '(L,S)=>JSON.stringify((L.find(e=>e.type==="chat.message"&&e.text==="second person "+S)||{}).actor)')"
+echo "I4: $(ask "$E1" '(L,S)=>L.filter(e=>e.type==="chat.message"&&e.from==="human"&&e.text.endsWith(S)).length') $(ask "$E2" '(L,S)=>L.filter(e=>e.type==="chat.message"&&e.from==="human"&&e.text.endsWith(S)).length')"
+echo "I5: $(ask "$E1" 'L=>["user-1","user-2"].every(u=>L.some(e=>e.type==="session.started"&&e.actor.userId===u))')"
+D=$(mktemp -d); for i in $(seq 10); do code $G/v1/state -H "Authorization: Bearer $T1" > $D/a$i & code $G/v1/state -H "Authorization: Bearer $T2" > $D/b$i & done; wait
+echo "I6: $(cat $D/* | grep -o 200 | wc -l) of 20"; rm -rf $D; unset T1 T2 K
+```
+
+| ID | Test | Expected | Mark |
+|---|---|---|---|
+| I1 | Both people are signed in at once | `200 200` | Seen |
+| I2 | The first person's message is recorded against them | `{"userId":"user-1","name":"Uma Example"}` | Seen |
+| I3 | The second person's message is recorded against them | `{"userId":"user-2","name":"Omar Example"}` | Seen |
+| I4 | Each person's event stream shows both messages | `2 2` | Seen |
+| I5 | A sign-in is recorded for each person | `true` | Seen |
+| I6 | Twenty reads at once, ten from each person | `20 of 20` | Seen |
+
+Both people share one chat and one set of workers. That is how a shared gateway works: it is for a team that trusts its members. People who should not see each other's work get a gateway each.
+
+## Group J: behind an HTTPS front
+
+Checks that the gateway behaves correctly when people reach it through an HTTPS address, as they would in any real deployment. The lab's front is the small Node program from the setup spec (section 6, "An HTTPS front"), listening on `https://tacet.lab.test:8443` and passing everything to the gateway on port 4747. It stands in for a real proxy or load balancer; it is not one.
+
+`curl` is told where `tacet.lab.test` lives and which certificate to trust, so nothing on the machine has to change.
+
+```bash
+. ~/tacet-lab/env.sh
+"$LAB/stop-gateway.sh"
+LAB_PUBLIC_URL=https://tacet.lab.test:8443 node "$LAB/write-settings.mjs"
+"$LAB/start-gateway.sh"
+nohup node "$LAB/proxy/proxy.mjs" > "$LAB/logs/proxy.log" 2>&1 &
+sleep 1; cat "$LAB/logs/proxy.log"
+
+P=https://tacet.lab.test:8443
+C=(--noproxy '*' --cacert "$LAB/proxy/cert.pem" --resolve tacet.lab.test:8443:127.0.0.1)
+code() { curl -s -o /dev/null -w '%{http_code}' "$@"; }
+K=$(cat "$LAB/secrets/server-key"); J='Content-Type: application/json'; JAR=$(mktemp); HDR=$(mktemp); OUT=$(mktemp)
+echo "J1: $(grep -c 'listening on https://tacet.lab.test:8443 (hosted)' "$LAB/logs/gateway.log")"
+echo "J2: $(curl -s "${C[@]}" $P/healthz)"
+echo "J3: $(code --noproxy '*' http://127.0.0.1:4747/v1/state)"
+PASS=$(curl -s "${C[@]}" -X POST $P/v1/passes -H "Authorization: Bearer $K" -H "$J" -d '{"userId":"user-1","name":"Uma Example"}')
+URL=$(printf '%s' "$PASS" | node -pe 'JSON.parse(require("fs").readFileSync(0,"utf8")).result.url')
+TOKEN=$(printf '%s' "$PASS" | node -pe 'JSON.parse(require("fs").readFileSync(0,"utf8")).result.token')
+echo "J4: $(printf '%s' "$URL" | sed -E 's#/auth/[a-f0-9]{32}$#/auth/<32 hex>#')"
+curl -s "${C[@]}" -D "$HDR" -o /dev/null -c "$JAR" "$URL"
+echo "J5: $(grep -i '^set-cookie:' "$HDR" | tr -d '\r' | sed -E 's/^[^:]+: //; s/tacet_session=[^;]+/tacet_session=<token>/')"
+echo "J6: $(code "${C[@]}" -b "$JAR" $P/v1/state)"
+echo "J7: $(code "${C[@]}" -b "$JAR" -X POST $P/v1/chat/messages -H "Origin: $P" -H "$J" -d '{"text":"through the front"}')"
+echo "J8: $(code "${C[@]}" -b "$JAR" -X POST $P/v1/chat/messages -H 'Origin: http://127.0.0.1:4747' -H "$J" -d '{"text":"x"}')"
+echo "J9: $(code --noproxy '*' -b "$JAR" http://127.0.0.1:4747/v1/state -H 'Host: tacet.lab.test:8443')"
+( timeout 6 curl -s -N "${C[@]}" "$P/v1/events?after=0" -H "Authorization: Bearer $TOKEN" > "$OUT" & ); sleep 1.5
+PROBE="stream-probe-$(date +%s)"; A=$(date +%s%N)
+curl -s "${C[@]}" -o /dev/null -X POST $P/v1/chat/messages -H "Authorization: Bearer $TOKEN" -H "$J" -d "{\"text\":\"$PROBE\"}"
+for i in $(seq 30); do grep -q "$PROBE" "$OUT" && break; sleep 0.1; done; B=$(date +%s%N)
+echo "J10: $(grep -c "$PROBE" "$OUT") line, after $(( (B-A)/1000000 )) ms"
+echo "J11: $(code "${C[@]}" --path-as-is "$P//x/v1/state" -H "Authorization: Bearer $TOKEN")"
+echo "J12: $(code --noproxy '*' http://127.0.0.1:4747/v1/state -H 'Host: tacet.lab.test:8443' -H "Authorization: Bearer $TOKEN")"
+rm -f "$JAR" "$HDR" "$OUT"; unset TOKEN K PASS URL
+
+# restore
+pkill -f "$LAB/proxy/proxy.mjs"; "$LAB/stop-gateway.sh" && node "$LAB/write-settings.mjs" && "$LAB/start-gateway.sh"
+```
+
+| ID | Test | Expected | Mark |
+|---|---|---|---|
+| J1 | The gateway announces the public HTTPS address | `1` | Seen |
+| J2 | Health through the front | `ok` | Seen |
+| J3 | The gateway's own port, addressed by its own address | `403`: it now answers only to the public name | Seen |
+| J4 | A pass's one-time address uses the public HTTPS address | `https://tacet.lab.test:8443/auth/<32 hex>` | Seen |
+| J5 | The session cookie is marked `Secure` | `tacet_session=<token>; HttpOnly; SameSite=Lax; Path=/; Max-Age=28800; Secure` | Seen |
+| J6 | The cookie signs in through the front | `200` | Seen |
+| J7 | A write from the public address's own origin | `200` | Seen |
+| J8 | A write claiming the gateway's inner address as its origin | `403` | Seen |
+| J9 | The `Secure` cookie is not sent over plain HTTP | `401`: `curl` withholds it, as a browser would | Seen |
+| J10 | A live update arrives through the front promptly | `1 line, after <N> ms` with N well under 1000 (the author saw 20) | Seen |
+| J11 | An address starting `//` through the front | `400` | Seen |
+| J12 | **Known gap:** the gateway's own port, reached directly with the public name and a valid token | `200` | Seen |
+
+About J12: anything that can reach the gateway's own port can skip the front, by sending the public name itself. Here that port is on `127.0.0.1`, so only this machine can. In a real deployment the gateway's port must be reachable only by the proxy. This is a deployment rule, not something Tacet enforces.
+
 ## What this spec does not test
 
 Say in your report that these remain untested; do not try to cover them.
 
 - **Redirect sign-in.** The emulator's sign-in pages are reported incomplete, and there is no real sign-in service here.
+- **A real proxy or load balancer.** Group J's front is a 20-line stand-in. It shows Tacet behaves correctly behind an HTTPS address; it says nothing about nginx, Caddy or an AWS load balancer, each of which has its own settings for long-lived event streams and forwarded headers.
+- **A worker's conversation resuming after a restart.** The mock agent cannot resume (H26). It needs a real coding agent.
+- **Many people or many workers at once.** Group I uses two people and group H two workers. Nothing here measures load.
 - **An event stream closing when its sign-in expires.** The shortest sign-in the lab can make lasts an hour. The automated tests cover it.
 - **Workers in containers, cloud storage, and the GUI under a path or embedded in another site.** Not built yet.
-- **Real coding agents.** The lab uses the mock agent.
+- **Real coding agents.** The lab uses the mock agent, which follows a script. Whether a real agent's work is any good is not something this lab can show.
 - **Windows and macOS.**
 
 ## Leave the machine tidy
 
 ```bash
 . ~/tacet-lab/env.sh
+pkill -f "$LAB/proxy/proxy.mjs"             # the HTTPS front, if group J left it running
 "$LAB/stop-gateway.sh"
 rm -f "$LAB/project/.tacet/rules.json"
 node "$LAB/write-settings.mjs"
@@ -364,10 +582,10 @@ Write `~/tacet-lab/test-report.md` and give the same text as your final answer.
 
 1. **Summary:** one paragraph. How many tests passed, differed and were not run; the one or two findings that matter most.
 2. **Environment:** Tacet's commit and branch, Node version, the three lines of `aws-emulator -v`, the date.
-3. **Results table:** one row per test ID (A1 to G5) with pass, differs or not run, and for anything but pass, the actual result or the reason.
+3. **Results table:** one row per test ID (A1 to J12) with pass, differs or not run, and for anything but pass, the actual result or the reason.
 4. **Findings:** for each test that differed, what you saw, the exact command, and anything you learned while looking into it. Keep observation and guess apart: say "the gateway answered 401" separately from "I think the certificate was not trusted".
 5. **The emulator's Cognito:** did sign-in with its tokens work (F2, F3, F7)? If not, what exactly differed. This is the question the owner most needs answered.
-6. **Known gaps confirmed:** C31 and C49, with what you saw.
+6. **Known gaps confirmed:** C31, C49 and J12, and the mock's limit at H26, with what you saw.
 7. **Not tested:** the list above, plus anything you skipped.
 
-Attach or quote `gateway-tests.log`. Do not include the session secret, the server key or any token; quoting an issuer address, a pool id or an app id is fine.
+Attach or quote `gateway-tests.log` and `work-cycle.log`. Do not include the session secret, the server key or any token; quoting an issuer address, a pool id or an app id is fine.

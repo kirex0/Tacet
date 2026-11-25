@@ -13,7 +13,7 @@ Your job is to build that machine's setup, exactly as written, and report what h
 1. The machine has git, Node 22.13 or later, the AWS CLI version 2 and the usual small tools.
 2. Tacet is cloned at `~/tacet-lab/Tacet`, its dependencies are installed, and its web GUI is built.
 3. AWS Emulator is installed from a package whose signature you checked, and it runs on `https://127.0.0.1:9297`.
-4. A lab folder `~/tacet-lab` holds a throwaway project, two generated secrets, a settings file and five small scripts.
+4. A lab folder `~/tacet-lab` holds a throwaway project, two generated secrets, a settings file, five small scripts and a small HTTPS front for one of the test groups.
 5. A hosted Tacet gateway runs on `http://127.0.0.1:4747`, and one sign-in through it works (section 8).
 6. You have written the report in section 10.
 
@@ -34,7 +34,7 @@ Each rule has its reason, so you can judge cases this spec did not foresee.
 
 | Part | Status |
 |---|---|
-| The Tacet steps (sections 6, 7A and 8) | Run by the author on 2026-11-25 on Linux with Node 22.23.5, from the commands in this document as written. The outputs shown are from that run. Section 4 (`npm ci`, `npm run build:gui`) was run the same day; the clone itself was not. |
+| The Tacet steps (sections 6, 7A and 8) | Run by the author on 2026-11-25 on Linux with Node 22.23.5, from the commands in this document as written. The outputs shown are from that run. This includes the HTTPS front in section 6. Section 4 (`npm ci`, `npm run build:gui`) was run the same day; the clone itself was not. |
 | Installing Node and the AWS CLI (section 3) | Standard commands, **not run by the author**. Judge them by the checks given. |
 | Installing AWS Emulator (section 5) | Commands copied from AWS's user guide on 2026-11-24. The author ran the download and the signature check, which passed. **Nobody has started the emulator.** |
 | The emulator's Cognito (section 7, step C) | Taken from the emulator's own issue tracker. **Never run.** It may differ; the spec says what to do if it does. |
@@ -50,6 +50,7 @@ Where something is not checked, expect that it may differ, and treat a differenc
 | Throwaway project | `~/tacet-lab/project` |
 | Emulator | `https://127.0.0.1:9297`, files in `~/.aws/emulator/9297/` |
 | Hosted gateway, public listener | `http://127.0.0.1:4747` |
+| HTTPS front (tests group J only) | `https://tacet.lab.test:8443`, on `127.0.0.1`; not started during setup |
 | Hosted gateway, loopback listener | a free port chosen at start; recorded in `~/tacet-lab/project/.tacet/local/gateway.json` |
 | Tacet branch | `ccr-2943a237-ryz650` (pull request 5 of `kirex0/Tacet`), or `main` once that pull request is merged |
 
@@ -123,12 +124,14 @@ else
 fi
 git log --oneline -1
 test -f HOSTED.md && echo "hosted mode is on this checkout"
+grep -c 'mock:start-worker' test/fixtures/mock-agent.ts
 npm ci
 npm run build:gui
 ```
 
 - If the clone asks for a login, the repository is private to you: stop and report. Do not paste a token into a command.
 - `test -f HOSTED.md` must succeed. If it does not, you are on a commit without hosted mode: stop and report.
+- The `grep` must print a number above `0`. It shows that the mock agent on this checkout can start a worker when a chat message asks it to, which the tests spec's group H needs. If it prints `0`, the checkout is older than that change: carry on, and say in the report that group H cannot run.
 - `npm ci` must end without errors. `npm run build:gui` must end with a line like `✓ built in 2s`; warnings about chunk size are normal.
 
 In this lab Tacet is always run from the checkout as `npx tsx src/cli.ts`, because the mock agent exists only in a source checkout. Section 6 wraps that in a shell function called `tacet`.
@@ -258,6 +261,7 @@ cat > "$LAB/write-settings.mjs" <<'EOF'
 // Writes $LAB/server.json. Adds the emulator's Cognito as a sign-in service when $LAB/cognito.json exists.
 // Usage: node write-settings.mjs [all | company-and-project | company-only]     (default company-and-project)
 //        LAB_OWNERS=user-1,user-2 node write-settings.mjs                        (limit the gateway to those users)
+//        LAB_PUBLIC_URL=https://tacet.lab.test:8443 node write-settings.mjs      (the address people use, when a front sits before the gateway)
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -272,7 +276,7 @@ const mockServer = {
   args: [join(tacetHome, "test", "fixtures", "mock-mcp.ts")],
 };
 const settings = {
-  publicUrl: "http://127.0.0.1:4747",
+  publicUrl: process.env.LAB_PUBLIC_URL ?? "http://127.0.0.1:4747",
   port: 4747,
   sessionSecretEnv: "TACET_SESSION_SECRET",
   auth: { serverKeys: [createHash("sha256").update(serverKey).digest("hex")] },
@@ -310,6 +314,7 @@ What the settings model, so you can read the results later:
 cat > "$LAB/start-gateway.sh" <<'EOF'
 #!/usr/bin/env bash
 # Starts the hosted gateway in the background and waits until it answers.
+# Anything after the script's name is passed on to "tacet serve", for example: start-gateway.sh --trust ask
 set -euo pipefail
 . "$HOME/tacet-lab/env.sh"
 export TACET_SESSION_SECRET="$(cat "$LAB/secrets/session-secret")"
@@ -318,7 +323,7 @@ CA="$HOME/.aws/emulator/9297/ca.pem"            # lets the gateway trust the emu
 [ -f "$CA" ] && export NODE_EXTRA_CA_CERTS="$CA"
 cd "$TACET_HOME"
 nohup npx tsx src/cli.ts serve --server-config "$LAB/server.json" --cwd "$LAB/project" \
-  --conductor mock --worker mock > "$LAB/logs/gateway.log" 2>&1 &
+  --conductor mock --worker mock "$@" > "$LAB/logs/gateway.log" 2>&1 &
 for i in $(seq 60); do
   if curl -sf "$GATEWAY/healthz" > /dev/null; then echo "gateway is up at $GATEWAY"; exit 0; fi
   sleep 0.5
@@ -334,6 +339,47 @@ tacet stop
 EOF
 chmod +x "$LAB/start-gateway.sh" "$LAB/stop-gateway.sh"
 ```
+
+**An HTTPS front**, for the tests spec's group J. In any real deployment people reach the gateway through an HTTPS address that a proxy or load balancer serves. The lab stands in for that with a certificate it makes for itself and a 20-line Node program. Nothing is installed, and it listens on `127.0.0.1` only. It is not a real proxy: it shows that Tacet behaves correctly behind an HTTPS address, not that any particular proxy is set up correctly.
+
+```bash
+. "$LAB/env.sh"
+mkdir -p "$LAB/proxy" && cd "$LAB/proxy"
+( umask 077; openssl req -x509 -newkey rsa:2048 -nodes -keyout key.pem -out cert.pem -days 30 \
+    -subj "/CN=tacet.lab.test" -addext "subjectAltName=DNS:tacet.lab.test" 2> /dev/null )
+openssl x509 -in cert.pem -noout -subject -ext subjectAltName
+
+cat > "$LAB/proxy/proxy.mjs" <<'EOF'
+// The lab's HTTPS front: https://tacet.lab.test:8443 on this machine, passing every request to the gateway on port 4747.
+import { readFileSync } from "node:fs";
+import { request } from "node:http";
+import { createServer } from "node:https";
+import { join } from "node:path";
+
+const lab = process.env.LAB;
+if (!lab) throw new Error("Set LAB first (source env.sh).");
+const tls = { key: readFileSync(join(lab, "proxy", "key.pem")), cert: readFileSync(join(lab, "proxy", "cert.pem")) };
+
+createServer(tls, (req, res) => {
+  const upstream = request(
+    { host: "127.0.0.1", port: 4747, method: req.method, path: req.url, headers: req.headers },
+    (answer) => {
+      res.writeHead(answer.statusCode ?? 502, answer.headers);
+      answer.pipe(res);
+    },
+  );
+  upstream.on("error", () => {
+    if (!res.headersSent) res.writeHead(502, { "content-type": "text/plain" });
+    res.end("the gateway did not answer");
+  });
+  res.on("close", () => upstream.destroy());
+  req.pipe(upstream);
+}).listen(8443, "127.0.0.1", () => console.log("proxy: https://tacet.lab.test:8443 -> http://127.0.0.1:4747 (this machine only)"));
+EOF
+cd "$LAB"
+```
+
+The `openssl x509` line must print `subject=CN = tacet.lab.test` (spacing varies with the OpenSSL version) and `DNS:tacet.lab.test`. The name `tacet.lab.test` is never added to the machine's hosts file: the tests tell `curl` where it lives. The front passes the `Host` header through unchanged, which is what Tacet's check of the public address relies on. Do not start it now; group J starts and stops it.
 
 ## 7. Start the gateway
 
