@@ -28,7 +28,8 @@ export function refreshesOn(event: GatewayEvent): Refresh[] {
     case "task.archived":
       return [...ALL];
     case "worker.update":
-      return event.update.kind === "usage" ? ["metrics"] : [];
+      // Only a cost moves the pulse; context use is shown from the worker itself.
+      return event.update.kind === "usage" && event.update.usage.cost ? ["metrics"] : [];
     case "worker.files":
       return ["artifacts"];
     case "question.asked":

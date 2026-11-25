@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Card, GatewayEventBody, WorkerFile, WorkerInfo } from "../src/core/types.js";
 import { MemoryStorage } from "../src/providers/storage.js";
-import { LandingChecker } from "../src/dashboard/landed.js";
+import { LandingChecker, type GitRun } from "../src/dashboard/landed.js";
 import { DashboardService, type DashboardSource } from "../src/dashboard/service.js";
 
 const worker = (id: string, extra: Partial<WorkerInfo> = {}): WorkerInfo => ({
@@ -15,7 +15,9 @@ const file = (id: string, updatedAt: string, artifact = true): WorkerFile => ({
   ...(artifact ? { artifact: { title: id } } : {}), size: 1, binary: false, added: null, removed: null, updatedAt, available: true,
 });
 
-function setup(workers: WorkerInfo[] = [], storage = new MemoryStorage()) {
+const noGit: GitRun = async () => ({ code: 128, stdout: "" });
+
+function setup(workers: WorkerInfo[] = [], storage = new MemoryStorage(), run: GitRun = noGit) {
   const events: GatewayEventBody[] = [];
   const state = { workers, cards: [] as Card[], files: new Map<string, WorkerFile[]>() };
   const source: DashboardSource = {
@@ -30,7 +32,7 @@ function setup(workers: WorkerInfo[] = [], storage = new MemoryStorage()) {
     files: (id) => ({ files: state.files.get(id) ?? [], truncated: false }),
     emit: (e) => { events.push(e); },
   };
-  const service = new DashboardService(source, new LandingChecker("/x", async () => ({ code: 128, stdout: "" })));
+  const service = new DashboardService(source, new LandingChecker("/x", run));
   return { service, events, state, storage };
 }
 
@@ -117,4 +119,91 @@ test("dismissals and archives survive a new service on the same storage", async 
   await second.service.load();
   assert.equal((await second.service.attention()).some((i) => i.id === item.id), false);
   assert.deepEqual((await second.service.tasks()).map((t) => t.task), []);
+});
+
+/** A fake git that counts its calls: HEAD is h1, and every worker has a branch with a commit of its own. */
+function countingGit(calls: string[], held?: Promise<void>): GitRun {
+  return async (_cwd, args) => {
+    calls.push(args[0] ?? "");
+    await held;
+    if (args[0] === "rev-parse") return { code: 0, stdout: "h1\n" };
+    if (args[0] === "for-each-ref") return { code: 0, stdout: "tacet/a\tbbbb\n" };
+    if (args[0] === "merge-base") return { code: 1, stdout: "" };
+    return { code: 0, stdout: "" };
+  };
+}
+
+test("tasks, what needs you and metrics read at once share one landing round, and a second read within 2 s runs no git", async () => {
+  const calls: string[] = [];
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => (release = resolve));
+  const { service } = setup([worker("a", { state: "stopped", branch: "tacet/a", baseCommit: "aaaa" })], new MemoryStorage(), countingGit(calls, held));
+  await service.load();
+  const reads = Promise.all([service.tasks(), service.attention(), service.metrics()]);
+  release();
+  const [tasks] = await reads;
+  assert.equal(tasks[0]!.landing, "unlanded");
+  assert.deepEqual(calls, ["rev-parse", "for-each-ref", "merge-base"]);
+  calls.length = 0;
+  await service.tasks();
+  await service.attention();
+  await service.setArchived("t-a", true);
+  assert.deepEqual(calls, [], "within the TTL no git runs at all");
+});
+
+test("a landing round is run again once a worker's state changes, even within 2 s", async () => {
+  const calls: string[] = [];
+  const w = worker("a", { branch: "tacet/a", baseCommit: "aaaa" });
+  const { service } = setup([w], new MemoryStorage(), countingGit(calls));
+  await service.load();
+  assert.equal((await service.tasks())[0]!.outcome, "active");
+  calls.length = 0;
+  w.state = "stopped";
+  assert.equal((await service.tasks())[0]!.outcome, "unlanded");
+  assert.ok(calls.includes("rev-parse"), "a new round ran");
+});
+
+test("metrics on its own reuses the last landing round, however old, rather than running one", async () => {
+  const calls: string[] = [];
+  const { service } = setup([worker("a", { state: "stopped", branch: "tacet/a", baseCommit: "aaaa" })], new MemoryStorage(), countingGit(calls));
+  await service.load();
+  await service.tasks();
+  calls.length = 0;
+  const realNow = Date.now;
+  Date.now = () => realNow() + 10 * 60_000;
+  try {
+    await service.metrics();
+    await service.metrics();
+  } finally {
+    Date.now = realNow;
+  }
+  assert.deepEqual(calls, []);
+});
+
+test("usage noted before load is held, then counted once on top of what was stored", async () => {
+  const storage = new MemoryStorage();
+  const day = new Date().toISOString().slice(0, 10);
+  await storage.put("dashboard", "usage", { days: { [day]: { claude: { USD: 5 } } }, last: { "z|USD": 5 } });
+  const w = worker("a");
+  const { service } = setup([w], storage);
+  const at = new Date().toISOString();
+  service.noteUsage(w, { cost: { amount: 2, currency: "USD" } }, at);
+  service.noteUsage(w, { cost: { amount: 3, currency: "USD" } }, at);
+  await service.load();
+  assert.deepEqual((await service.metrics()).costToday, [{ amount: 8, currency: "USD" }]);
+});
+
+test("usage noted before the first load does not stop the rebuild from the event log, and is not counted twice", async () => {
+  const storage = new MemoryStorage();
+  const a = worker("a");
+  const b = worker("b");
+  await storage.appendEvent({ type: "worker.started", worker: b });
+  await storage.appendEvent({ type: "worker.update", workerId: "b", update: { kind: "usage", usage: { cost: { amount: 4, currency: "USD" } } } });
+  await storage.appendEvent({ type: "worker.started", worker: a });
+  await storage.appendEvent({ type: "worker.update", workerId: "a", update: { kind: "usage", usage: { cost: { amount: 2, currency: "USD" } } } });
+  const { service } = setup([a, b], storage);
+  // The gateway notes a report and then writes it to the log, so the rebuild reads it as well.
+  service.noteUsage(a, { cost: { amount: 2, currency: "USD" } }, new Date().toISOString());
+  await service.load();
+  assert.deepEqual((await service.metrics()).costToday, [{ amount: 6, currency: "USD" }]);
 });

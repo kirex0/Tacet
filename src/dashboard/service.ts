@@ -1,7 +1,7 @@
 /** The dashboard's data behind one object, over a narrow view of the gateway so it can be tested with a fake. */
 import type { SnapshotTask } from "../conductor/snapshot.js";
 import type {
-  Actor, ArtifactEntry, AttentionItem, Card, DashboardMetrics, GatewayEventBody, McpServerInfo, PullRequest,
+  Actor, ArtifactEntry, AttentionItem, Card, DashboardMetrics, GatewayEventBody, Landing, McpServerInfo, PullRequest,
   ScheduleRun, TaskSummary, WorkerFile, WorkerInfo, WorkerUsage,
 } from "../core/types.js";
 import type { StorageProvider } from "../providers/storage.js";
@@ -9,7 +9,7 @@ import { attentionItems } from "./attention.js";
 import { LandingChecker, type LandingWorker } from "./landed.js";
 import { QUIET_DAYS, summariseTasks } from "./tasks.js";
 import { DashboardStore } from "./store.js";
-import { UsageLedger } from "./usage.js";
+import { UsageLedger, type UsageSample } from "./usage.js";
 
 export interface DashboardSource {
   projectRoot: string;
@@ -27,12 +27,21 @@ export interface DashboardSource {
 
 const DEFAULT_ARTIFACTS = 50;
 const MAX_ARTIFACTS = 200;
+/** One refresh of the page reads tasks, what needs you and metrics at once; they share one landing round. */
+const LANDING_TTL_MS = 2_000;
 const today = () => new Date().toISOString().slice(0, 10);
+
+/** A landing round, and what it was run for: the same workers in the same states give the same answer. */
+interface Round { key: string; result: Promise<Map<string, Landing>>; done?: number }
+type TaskOptions = { since?: string; archived?: boolean; quietDays?: number };
 
 export class DashboardService {
   private readonly store: DashboardStore;
   private readonly usage: UsageLedger;
   private readonly landing: LandingChecker;
+  private round?: Round;
+  /** Usage reported before the ledger was read: held, so that reading it neither drops nor repeats them. */
+  private held?: UsageSample[] = [];
 
   constructor(private readonly source: DashboardSource, landing?: LandingChecker) {
     this.store = new DashboardStore(source.storage);
@@ -44,22 +53,47 @@ export class DashboardService {
     await this.store.load();
     const agents = new Map(this.source.workers().map((w) => [w.id, w.agent]));
     await this.usage.load((id) => agents.get(id));
+    const held = this.held ?? [];
+    this.held = undefined;
+    for (const sample of held) this.usage.note(sample);
   }
 
   noteUsage(worker: WorkerInfo, usage: WorkerUsage, at: string): void {
     if (!usage.cost) return;
-    this.usage.note({ workerId: worker.id, agent: worker.agent, cost: usage.cost, at });
+    const sample = { workerId: worker.id, agent: worker.agent, cost: usage.cost, at };
+    if (this.held) this.held.push(sample);
+    else this.usage.note(sample);
   }
 
-  async tasks(options: { since?: string; archived?: boolean; quietDays?: number } = {}): Promise<TaskSummary[]> {
-    const workers = this.source.workers();
+  /**
+   * The landing of every task. A round that is running, or finished less than LANDING_TTL_MS ago, for the same workers
+   * in the same states, is shared rather than run again. `anyAge` takes the latest round however old, for a count
+   * that can wait for the next refresh.
+   */
+  private landings(workers: WorkerInfo[], anyAge = false): Promise<Map<string, Landing>> {
+    const key = JSON.stringify(workers.map((w) => [w.taskId, w.id, w.state, w.branch, w.baseCommit, w.isolated, w.workspaceRemoved, w.merged, w.endedAt]));
+    const last = this.round;
+    const fresh = last && last.key === key && (last.done === undefined || Date.now() - last.done < LANDING_TTL_MS);
+    if (last && (fresh || anyAge)) return last.result;
     const byTask = new Map<string, LandingWorker[]>();
     for (const w of workers) {
       const list = byTask.get(w.taskId);
       if (list) list.push(w);
       else byTask.set(w.taskId, [w]);
     }
-    const landing = await this.landing.checkAll(byTask);
+    const round: Round = { key, result: this.landing.checkAll(byTask) };
+    const done = () => void (round.done = Date.now());
+    round.result.then(done, done);
+    this.round = round;
+    return round.result;
+  }
+
+  async tasks(options: TaskOptions = {}): Promise<TaskSummary[]> {
+    const workers = this.source.workers();
+    return this.summaries(workers, await this.landings(workers), options);
+  }
+
+  private summaries(workers: WorkerInfo[], landing: ReadonlyMap<string, Landing>, options: TaskOptions = {}): TaskSummary[] {
     const all = summariseTasks({
       workers,
       ledger: this.source.ledger(),
@@ -100,9 +134,11 @@ export class DashboardService {
   }
 
   async metrics(): Promise<DashboardMetrics> {
-    const open = this.source.workers().filter((w) => w.state !== "stopped" && w.state !== "failed");
+    const workers = this.source.workers();
+    const open = workers.filter((w) => w.state !== "stopped" && w.state !== "failed");
     const turns = this.source.turns();
-    const tasks = await this.tasks();
+    // Metrics are read again on every cost report; the quiet count takes the latest round rather than running one.
+    const tasks = this.summaries(workers, await this.landings(workers, true));
     return {
       workersOpen: open.length,
       workersWaiting: open.filter((w) => w.waitingOn).length,

@@ -21,7 +21,8 @@ test("refreshesOn maps each event to what it can change", () => {
   for (const type of ["worker.report", "worker.checks", "worker.review", "worker.stuck", "worker.overlap"]) {
     assert.deepEqual(refreshesOn(ev({ type, workerId: "w1" })), all, type);
   }
-  assert.deepEqual(refreshesOn(ev({ type: "worker.update", workerId: "w1", update: { kind: "usage", usage: {} } })), ["metrics"]);
+  assert.deepEqual(refreshesOn(ev({ type: "worker.update", workerId: "w1", update: { kind: "usage", usage: { cost: { amount: 1, currency: "USD" } } } })), ["metrics"]);
+  assert.deepEqual(refreshesOn(ev({ type: "worker.update", workerId: "w1", update: { kind: "usage", usage: { contextUsed: 5, contextSize: 10 } } })), [], "only a cost moves the pulse");
   assert.deepEqual(refreshesOn(ev({ type: "worker.update", workerId: "w1", update: { kind: "text", text: "x" } })), []);
   assert.deepEqual(refreshesOn(ev({ type: "worker.files", workerId: "w1", total: 1, artifacts: 0 })), ["artifacts"]);
   assert.deepEqual(refreshesOn(ev({ type: "card.raised" })), all);
