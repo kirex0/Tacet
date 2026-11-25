@@ -457,6 +457,15 @@ export interface AttentionItem {
   url?: string; runId?: string; schedule?: string; server?: string;
 }
 export interface Money { amount: number; currency: string }
+/** A file a worker declared as an artifact, with the worker and task it came from. */
+export interface ArtifactEntry { workerId: string; taskId: string; agent: string; file: WorkerFile }
+export interface DashboardMetrics {
+  workersOpen: number; workersWaiting: number; workersStuck: number;
+  cardsOpen: number; turnsToday: number; maxTurnsPerDay?: number;
+  /** Workers only; one entry per currency; empty when nothing was reported. */
+  costToday: Money[];
+  prsOpen: number; tasksQuiet: number;
+}
 export interface TaskSummary {
   task: string;
   goal?: string;
