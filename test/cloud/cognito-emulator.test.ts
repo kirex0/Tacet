@@ -40,6 +40,18 @@ async function aws(...args: string[]): Promise<string> {
   }
 }
 
+/** Reads the issuer from a pool's discovery document on the emulator's own address. */
+async function discoveredIssuer(address: string): Promise<string> {
+  let response: Response;
+  try { response = await fetch(address); } catch (error) {
+    throw new Error(`Could not fetch the pool's discovery document at ${address}: ${(error as Error).message}. If this is a certificate error, start Node with NODE_EXTRA_CA_CERTS pointing at the emulator's ca.pem.`, { cause: error });
+  }
+  if (!response.ok) throw new Error(`The pool's discovery document at ${address} answered ${response.status}.`);
+  const issuer = ((await response.json()) as { issuer?: unknown }).issuer;
+  if (typeof issuer !== "string" || !issuer) throw new Error(`The pool's discovery document at ${address} has no issuer.`);
+  return issuer;
+}
+
 describe("AWS Emulator Cognito", () => {
   let poolId = "";
   let clientId = "";
@@ -80,12 +92,18 @@ describe("AWS Emulator Cognito", () => {
     memberToken = await idToken(MEMBER);
     outsiderToken = await idToken(OUTSIDER);
 
-    const issuer = `${endpoint}/${poolId}`;
+    // The emulator names its issuer https://cognito-idp.<region>.localhost:<port>/<pool>. That host is outside its
+    // certificate (and Node reaches it on ::1 first), so discovery against the issuer fails. Its discovery document is also served on the
+    // endpoint itself, and names the issuer its tokens carry. Take the issuer from there, check the token against it
+    // exactly, and fetch keys from the endpoint through jwksUri.
+    const poolAddress = `${endpoint}/${poolId}`;
+    const issuer = await discoveredIssuer(`${poolAddress}/.well-known/openid-configuration`);
+    const jwksUri = `${poolAddress}/.well-known/jwks.json`;
     const actual = decodeJwt(memberToken).iss;
-    if (actual !== issuer) throw new Error(`The token's issuer differs from the expected one.\n  expected: ${issuer}\n  actual:   ${String(actual)}`);
+    if (actual !== issuer) throw new Error(`The token's issuer differs from the one in the pool's discovery document.\n  expected: ${issuer}\n  actual:   ${String(actual)}`);
 
     hosted = new HostedAuth({
-      issuers: [{ issuer, audience: clientId, require: [{ claim: "cognito:groups", contains: [GROUP] }] }],
+      issuers: [{ issuer, jwksUri, audience: clientId, require: [{ claim: "cognito:groups", contains: [GROUP] }] }],
       sessionSecret: randomBytes(32),
       publicUrl: "http://tacet.test",
     });

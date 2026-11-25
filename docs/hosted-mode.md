@@ -255,9 +255,9 @@ Limits you will meet:
 
 ## Testing against AWS Emulator's Cognito
 
-You can try a Cognito issuer without an AWS account by using AWS Emulator's Cognito. This section follows the emulator's own issue tracker at release v1.0.589. It has not been run.
+You can try a Cognito issuer without an AWS account by using AWS Emulator's Cognito. This section follows the emulator's own issue tracker at release v1.0.589. The optional check below was run against v1.0.611; see there for what differed.
 
-By that tracker, the emulator issues signed tokens and serves a discovery document and keys for each user pool. Its tokens name the emulator's own address plus the pool id as the issuer, for example `https://127.0.0.1:9297/us-east-1_EXAMPLE`, where real Cognito names the `cognito-idp` address. The issuer is a setting, so this is a different value in the settings file and not different code. Its hosted sign-in pages are reported incomplete, so try a site token or a pass against it, not redirect sign-in.
+The emulator issues signed tokens and serves a discovery document and keys for each user pool. By that tracker its tokens name the emulator's own address plus the pool id as the issuer (`https://127.0.0.1:9297/<pool>`). In v1.0.611 they name `https://cognito-idp.<region>.localhost:9297/<pool>` instead. That host is outside the emulator's certificate, so the keys are fetched from the emulator's own address through `jwksUri`, as in the example below (see Running the optional check). The issuer is a setting, so this is a different value in the settings file and not different code. Its hosted sign-in pages are reported incomplete, so try a site token or a pass against it, not redirect sign-in.
 
 <!-- settings -->
 ```json
@@ -268,7 +268,8 @@ By that tracker, the emulator issues signed tokens and serves a discovery docume
   "auth": {
     "issuers": [
       {
-        "issuer": "https://127.0.0.1:9297/us-east-1_EXAMPLE",
+        "issuer": "https://cognito-idp.us-east-1.localhost:9297/us-east-1_EXAMPLE",
+        "jwksUri": "https://127.0.0.1:9297/us-east-1_EXAMPLE/.well-known/jwks.json",
         "audience": "EXAMPLE_APP_CLIENT_ID",
         "audienceClaim": "client_id",
         "require": [{ "claim": "cognito:groups", "contains": ["tacet"] }]
@@ -286,7 +287,7 @@ TACET_SESSION_SECRET="<at least 32 characters>" \
 tacet serve --server-config ./emulator.json
 ```
 
-The `issuer` must be the address in the emulator's discovery document, character for character. If the emulator has no discovery document you can use, set `jwksUri` on the entry to the address of its keys.
+The `issuer` must be the `issuer` in the pool's discovery document, character for character. Read it from `https://127.0.0.1:9297/<pool>/.well-known/openid-configuration`, which the emulator serves on its own address. With `jwksUri` set, the gateway fetches keys from there, skips discovery, and still checks `iss` exactly.
 
 ### Running the optional check
 
@@ -300,7 +301,11 @@ The settings example above checks access tokens, so its issuer uses `"audienceCl
 
 Without `TACET_AWS_EMULATOR=1` the test is skipped. Before it creates anything it checks that the AWS account is the emulator's `000000000000` and that `AWS_ENDPOINT_URL` is this machine, and it deletes its user pool afterwards.
 
-If it fails, do not change the sign-in code to suit the emulator. Write down what differed (the issuer, the key address, a claim) in this section, and change only a setting if the difference is a setting. The result of a run is not yet recorded here, so the statement above that this has not been run still stands.
+If it fails, do not change the sign-in code to suit the emulator. Write down what differed (the issuer, the key address, a claim) in this section, and change only a setting if the difference is a setting.
+
+What differed, against AWS Emulator 1.0.611: its tokens' `iss` is `https://cognito-idp.<region>.localhost:<port>/<pool>`, not `AWS_ENDPOINT_URL/<pool>`. That host is outside the emulator's certificate, so discovery against the issuer fails TLS. In practice it also reaches `::1` first: Node's lookup returns `::1` before `127.0.0.1`. The pool's discovery document is also served at `AWS_ENDPOINT_URL/<pool>/.well-known/openid-configuration`, and its `issuer` is the token's `iss`. So the check reads the issuer from there, requires the token's `iss` to match it exactly, and sets `jwksUri` to `AWS_ENDPOINT_URL/<pool>/.well-known/jwks.json`. Only settings differ; with them the check passes (2 of 2) against 1.0.611.
+
+If the suite's setup fails, both tests are reported as cancelled and `npm run test:cloud` exits 1. Read the exit code of `npm` itself: piped into `tail` or `grep`, `$?` is that command's.
 
 ## Owners
 
