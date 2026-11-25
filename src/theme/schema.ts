@@ -12,12 +12,15 @@ export const DISPLAY_STATES = ["starting", "running", "waiting", "stopping", "id
 export type DisplayState = (typeof DISPLAY_STATES)[number];
 export type GlyphKey = "prompt" | "bullet" | "separator" | "planDone" | "planDoing" | "planTodo" | "more";
 export interface Animation { frames: string[]; asciiFrames?: string[]; interval?: number }
+export const MASCOT_ANIMATIONS = ["waiting", "blink", "conducting", "thinking", "bow", "asleep"] as const;
+export type MascotAnimation = (typeof MASCOT_ANIMATIONS)[number];
+export interface MascotFile extends Partial<Record<MascotAnimation, Animation>> { color?: Role }
 export interface Sprite { art?: string[]; frames?: string[][]; interval?: number; mask?: string[]; color?: string; left?: Sprite }
 export interface Layer extends Sprite { place: "top" | "bottom"; offset?: number; repeat: "once" | "tile" | "scatter"; align?: "left" | "center" | "right"; gap?: [number, number]; minHeight?: number; scroll?: number }
 export interface Effect { type: "rise" | "fall" | "twinkle" | "waves"; glyphs?: string; pattern?: string; row?: "top" | "bottom"; color?: string; density?: number; speed?: number; slant?: -1 | 0 | 1; drift?: boolean; span?: [number, number]; area?: [number, number] }
 export type Leave = "dart" | "sink" | "fly" | "fall" | "fade";
 export interface SceneFile { palette?: Record<string, string | { dark: string; light: string }>; layers?: Layer[]; effects?: Effect[]; actors?: { path: "swim" | "walk" | "float" | "still"; label?: boolean; sprites: Sprite[]; leave?: { done?: Leave; failed?: Leave } }; visitors?: Array<{ sprite: Sprite; path: "cross" | "rise" | "fall"; from?: "left" | "right" | "either"; every: [number, number] }>; celebrate?: { sprite: Sprite; path: "cross" | "rise" | "fall"; count: number } }
-export interface ThemeFile { tacetTheme: 1; name: string; description?: string; author?: string; colors: { dark?: Record<string, string>; light?: Record<string, string> }; ansi16?: Partial<Record<Role, string>>; borders: "single" | "round" | "double" | "heavy" | "ascii"; glyphs?: Partial<Record<GlyphKey, string>>; glyphsAscii?: Partial<Record<GlyphKey, string>>; motion: { thinking: Animation; worker: Record<DisplayState, Animation>; finish?: { done?: Animation; failed?: Animation } }; scene?: SceneFile }
+export interface ThemeFile { tacetTheme: 1; name: string; description?: string; author?: string; colors: { dark?: Record<string, string>; light?: Record<string, string> }; ansi16?: Partial<Record<Role, string>>; borders: "single" | "round" | "double" | "heavy" | "ascii"; glyphs?: Partial<Record<GlyphKey, string>>; glyphsAscii?: Partial<Record<GlyphKey, string>>; motion: { thinking: Animation; worker: Record<DisplayState, Animation>; finish?: { done?: Animation; failed?: Animation } }; mascot?: MascotFile; scene?: SceneFile }
 export interface ThemeProblem { path: string; message: string }
 
 const MAX_BYTES = 256 * 1024;
@@ -29,6 +32,8 @@ const MAX_SPRITE_WIDTH = 60;
 const MAX_SPRITE_HEIGHT = 16;
 const MAX_SPRITE_FRAMES = 16;
 const MAX_FRAME_WIDTH = 8;
+const MAX_MASCOT_WIDTH = 16;
+const MAX_MASCOT_FRAMES = 16;
 const MAX_GLYPH_WIDTH = 4;
 const MAX_NAME = 60;
 const MAX_DESCRIPTION = 200;
@@ -126,6 +131,7 @@ const themeSchema = z.strictObject({
     worker: z.strictObject(Object.fromEntries(DISPLAY_STATES.map((s) => [s, animation])) as Record<DisplayState, typeof animation>),
     finish: z.strictObject({ done: animation.optional(), failed: animation.optional() }).optional(),
   }),
+  mascot: z.strictObject({ color: z.enum(ROLES).optional(), ...(Object.fromEntries(MASCOT_ANIMATIONS.map((a) => [a, animation.optional()])) as Record<MascotAnimation, z.ZodOptional<typeof animation>>) }).optional(),
   scene: z
     .strictObject({
       palette: z.record(z.string(), z.union([z.string(), z.strictObject({ dark: colour, light: colour })])).optional(),
@@ -271,6 +277,7 @@ function parseThemeUnchecked(id: string, text: string): ParseResult {
   checkText(theme, err);
   checkGlyphs(theme, err);
   checkMotion(theme, err, warn);
+  if (theme.mascot) checkMascot(theme.mascot, err, warn);
   if (theme.scene) checkScene(theme.scene, err);
   return errors.length > 0 ? { errors, warnings } : { theme, errors, warnings };
 }
@@ -314,7 +321,7 @@ function checkGlyphs(theme: ThemeFile, err: Report): void {
   }
 }
 
-function checkAnimation(path: string, anim: Animation, width: { value?: number; label: string }, err: Report): void {
+function checkAnimation(path: string, anim: Animation, width: { value?: number; label: string }, err: Report, maxWidth = MAX_FRAME_WIDTH): void {
   let clean = true;
   anim.frames.forEach((frame, i) => {
     const bad = charProblem(frame);
@@ -335,7 +342,7 @@ function checkAnimation(path: string, anim: Animation, width: { value?: number; 
   width.value ??= first;
   const bad = anim.frames.find((f) => cells(f) !== width.value);
   if (bad !== undefined) err(path, `every frame must be ${width.value} cells wide (${width.label}); found one ${cells(bad)} wide`);
-  else if (width.value > MAX_FRAME_WIDTH) err(path, `frames are ${width.value} cells wide; at most ${MAX_FRAME_WIDTH}`);
+  else if (width.value > maxWidth) err(path, `frames are ${width.value} cells wide; at most ${maxWidth}`);
 
   if (anim.asciiFrames) {
     if (anim.asciiFrames.length !== anim.frames.length) err(`${path}.asciiFrames`, `needs ${anim.frames.length} entries to match frames; has ${anim.asciiFrames.length}`);
@@ -358,6 +365,22 @@ function checkMotion(theme: ThemeFile, err: Report, warn: Report): void {
     checkAnimation(path, anim, shared, err);
     const ms = anim.frames.length * (anim.interval ?? DEFAULT_INTERVAL);
     if (ms > MAX_FINISH_MS) warn(path, `plays for ${ms} ms; only the first ${MAX_FINISH_MS} ms are used`);
+  }
+}
+
+// Each animation has its own width: the resolver pads them to the widest, so the line never shifts.
+function checkMascot(mascot: MascotFile, err: Report, warn: Report): void {
+  for (const name of MASCOT_ANIMATIONS) {
+    const anim = mascot[name];
+    if (!anim) continue;
+    const path = `mascot.${name}`;
+    if (anim.frames.length > MAX_MASCOT_FRAMES) {
+      err(path, `at most ${MAX_MASCOT_FRAMES} frames; this has ${anim.frames.length}`);
+      continue;
+    }
+    checkAnimation(path, anim, { label: "the width of the first frame" }, err, MAX_MASCOT_WIDTH);
+    const ms = anim.frames.length * (anim.interval ?? DEFAULT_INTERVAL);
+    if (name === "bow" && ms > MAX_FINISH_MS) warn(path, `plays for ${ms} ms; only the first ${MAX_FINISH_MS} ms are used`);
   }
 }
 

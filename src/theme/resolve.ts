@@ -2,6 +2,7 @@
  * Turns a theme file, a mode and a terminal's abilities into ready-to-draw colours, glyphs, frames
  * and scene sprites. Pure: the terminal UI and the web GUI both call it, so it uses no Node APIs.
  */
+import { resolveMascot, type ResolvedMascot } from "./mascot.js";
 import { DISPLAY_STATES, ROLES, type Animation, type DisplayState, type Effect, type GlyphKey, type Layer, type Leave, type Role, type SceneFile, type Sprite, type ThemeFile } from "./schema.js";
 
 export interface Capabilities { depth: "none" | "16" | "256" | "truecolor"; ascii: boolean }
@@ -17,7 +18,7 @@ export interface ResolvedTheme {
   plain: Record<Role, "bold" | "dim" | "inverse" | "none">;
   borders: BorderChars; glyphs: Record<GlyphKey, string>;
   thinking: Frames; worker: Record<DisplayState, Frames>; finish: { done?: Frames; failed?: Frames };
-  workerWidth: number; scene?: ResolvedScene;
+  workerWidth: number; mascot: ResolvedMascot; scene?: ResolvedScene;
 }
 
 /** The fixed table the GUI uses for ANSI names; a terminal draws these from its own palette instead. */
@@ -169,7 +170,7 @@ export function resolveTheme(id: string, theme: ThemeFile, options: { mode: "dar
     id, name: theme.name, mode, colors, plain: { ...PLAIN },
     borders: { topLeft: border[0], top: border[1], topRight: border[2], left: border[3], right: border[4], bottomLeft: border[5], bottom: border[6], bottomRight: border[7] },
     glyphs, thinking: frames(theme.motion.thinking, ascii), worker, finish,
-    workerWidth: cells(worker.starting.frames[0] ?? ""),
+    workerWidth: cells(worker.starting.frames[0] ?? ""), mascot: resolveMascot(theme.mascot, ascii),
   };
   if (theme.scene && (!ascii || sceneIsAscii(theme.scene))) resolved.scene = resolveScene(theme.scene, mode, colors, (v) => convert(v));
   return resolved;
