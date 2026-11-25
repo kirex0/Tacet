@@ -1,6 +1,6 @@
 # Dashboard: analysis and draft design
 
-Draft for discussion, 2026-11-25. Nothing here is built. Choices marked **(my call)** are proposals the owner can overturn; the one decision that is the owner's to make is in [Open decision](#open-decision).
+Draft for approval, 2026-11-25. Nothing here is built. The owner chose widgets (approach A) on 2026-11-25. Choices marked **(my call)** are proposals the owner can overturn.
 
 ## Intent
 
@@ -12,6 +12,28 @@ Replace the GUI's thin Board with a dashboard that Tacet itself builds and keeps
 - how older work stands: what finished, what merged, and what went quiet.
 
 The human shapes it by asking in chat ("put pull requests at the top", "hide schedules", "show cost per agent this week"), not by editing files.
+
+## Goals, non-goals and anti-goals
+
+**Goals**
+
+- One page answers: what is running, what is it doing, what needs me, what came out of it, and where older work ended up.
+- Every item that needs the human can be acted on from the page.
+- The conductor builds and rearranges the page when asked in chat, and nothing changes until the human keeps it.
+
+**Non-goals**
+
+- Agent-written HTML or JavaScript. The owner chose widgets; see [Approaches](#approaches).
+- Per-person layouts. One gateway is already one person.
+- Replacing the Conversation view, or the inspector that opens when you select a worker.
+- Fixing the unbounded replay of the event log at page load. That is a separate follow-up (see [Risks](#risks)).
+
+**Anti-goals: it fails, even if it works, if**
+
+- it shows a number that is wrong or stale without saying so;
+- it needs conductor turns to stay current;
+- it hides an open card or a failed worker behind a layout the conductor chose. The Needs you section cannot be removed, only moved;
+- it makes the GUI noticeably slower to load.
 
 ## What exists today
 
@@ -65,6 +87,8 @@ From Kiro's docs and changelog ([blog](https://kiro.dev/blog/crew-bots/), [quick
 
 ## Approaches
 
+**Picked: A, widgets.** The owner chose it on 2026-11-25. The sandboxed HTML panel that C would add later is not in this plan. It can be revisited if the catalogue proves too limiting.
+
 ### A. Tacet arranges live widgets (declarative layout, built-in renderer)
 
 The conductor writes a dashboard **spec**: a JSON list of sections. Each section is a widget from a fixed catalogue (workers, attention, tasks, artifacts, pull requests, metrics, a note, a table), with its own filters, grouping and columns. The GUI renders the spec with its own components, live from the event stream.
@@ -84,7 +108,7 @@ A worker writes `.tacet/dashboard/index.html` with HTML, CSS and JavaScript. The
 - **Con: fragile.** It breaks when the data shape changes, and its quality varies from agent to agent.
 - **Con: costly.** Every redesign costs a worker run. Themes, dark mode and accessibility are up to the agent. The TUI gets nothing.
 
-### C. A first, with B as an optional panel later (recommended)
+### C. A first, with B as an optional panel later
 
 Build A as the dashboard: it covers everything asked for, since all of it is gateway data. Add one more widget type later, `custom`: a sandboxed HTML panel written by a worker and fed the same read-only data as B. It is off by default, and each version has to be kept by the human.
 
@@ -95,7 +119,7 @@ The parts that matter most stay reliable: what needs you, and what workers are d
 - **A fixed dashboard with show and hide toggles.** Tacet would not build anything, which misses the point. A's default spec is this, before anyone customises it.
 - **The conductor rewriting a static page on a timer.** It goes stale between turns and burns turns. This is the weakness Kiro's staleness flag works around.
 
-## Draft design for C
+## Design
 
 ### The default dashboard (before anyone customises it)
 
@@ -225,14 +249,6 @@ The new logic goes in a new `src/dashboard/` folder:
 - "Board" in the side nav becomes "Dashboard". Its count is the "Needs you" total, not the open-worker count, since that is the number that asks for action. Conversation stays the home view, with a setting to open on Dashboard instead. **(my call)**
 - *What it is doing now* comes from `State.plans` and `State.tools`, which the reducer already keeps. It needs no new data.
 
-### Phase 4: the optional `custom` panel (approach B, gated)
-
-- **How it gets made.** The human asks for a bespoke visual. The conductor starts a worker on task `dashboard`, with the data contract in its brief. The worker writes an HTML file and declares it as an artifact. The gateway stages it as a `custom` section, and the human keeps or discards it, with the HTML diff available.
-- **Sandbox.** The panel is served from its own route under `sandbox="allow-scripts"`, with no `allow-same-origin`, so it gets an opaque origin. Its CSP is `default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; form-action 'none'`.
-- **Data flow.** Data goes in only through `postMessage`. The only message out is "open worker X" or "open file Y", and the parent checks it against real ids.
-- **Labelling.** The panel is always framed "Page written by a worker" and can never sit inside the Needs you section.
-- **Off by default.** It is controlled by `dashboard.customPanels` in `.tacet/config.json`.
-
 ### Other surfaces
 
 - **TUI:** `/dashboard` prints a text rendering of the pulse strip, attention and workers now. `tacet status` gains the attention list. **(my call; phase 3)**
@@ -246,7 +262,6 @@ The new logic goes in a new `src/dashboard/` folder:
 | 1. Default dashboard | The Dashboard view with the default spec, replacing Board. Attention with inline actions, workers now, artifacts, tasks and older work, pulse. Not customisable yet. | `gui/src/dashboard.tsx`, `App.tsx`, `styles.css` | M |
 | 2. Customising | Spec storage, staging and history; `dashboard_read` and `dashboard_propose`; keep or discard in the view and in chat; direct hide and move; `.tacet/dashboard.json` | `src/dashboard/store.ts`, `gateway.ts`, `mcp/server.ts`, `conductor/briefs.ts`, the mock agent in `test/fixtures` | M–L |
 | 3. Reach | Metrics widgets, activity timeline, TUI `/dashboard`, Download as HTML | `src/tui/*`, `src/dashboard/export.ts` | M |
-| 4. Custom panel (only if decided) | The sandboxed `custom` widget built by a worker | `src/server/api.ts`, `gui/src/dashboard.tsx` | M |
 
 Phase 1 alone already answers most of "leaves much to be desired". Each phase is shippable on its own.
 
@@ -268,6 +283,16 @@ Every new test file is added to the `test` script in `package.json` (`docs/archi
 - **Ledger gaps.** Tasks the conductor never recorded in the ledger still appear, built from their workers' task ids, but with no goal or next step.
 - **Quiet-work false alarms.** The quiet-work rule needs a sensible N (default 7 days) and a way to dismiss a row ("Archive task").
 
-## Open decision
+## Decisions
 
-**How free should the page be?** Under A, Tacet arranges, filters and annotates live widgets from a fixed catalogue: safe, always correct, but limited to what the catalogue offers. Under B, Tacet writes its own HTML and JavaScript, as Kiro's bots do: anything goes, but agent-written script runs in your browser for the first time. The recommendation is A now, with B as a sandboxed, opt-in panel in phase 4. Phases 0 to 2 are the same either way; only phase 4 depends on this.
+**The owner's:**
+
+- Widgets (approach A), not agent-written HTML. The optional custom HTML panel is out of this plan.
+
+**My calls, open to change:**
+
+- Conductor-initiated layout changes go through the same staging as requested ones.
+- Direct hide, move and width edits work in the GUI without a conductor turn.
+- The kept spec lives in gateway storage, `.tacet/dashboard.json` is an optional team default, and Tacet writes that file only on `/dashboard export`.
+- "Board" becomes "Dashboard" in the nav, and its count is the Needs you total. Conversation stays the home view.
+- The TUI `/dashboard` and Download as HTML come in phase 3.
