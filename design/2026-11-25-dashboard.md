@@ -24,7 +24,7 @@ The human shapes it by asking in chat ("put pull requests at the top", "hide sch
 **Non-goals**
 
 - Agent-written HTML or JavaScript. The owner chose widgets; see [Approaches](#approaches).
-- Per-person layouts. One gateway is already one person.
+- Per-person layouts. A shared hosted gateway shares one layout, as it already shares rules, schedules and models.
 - Replacing the Conversation view, or the inspector that opens when you select a worker.
 - Fixing the unbounded replay of the event log at page load. That is a separate follow-up (see [Risks](#risks)).
 
@@ -66,7 +66,11 @@ The human shapes it by asking in chat ("put pull requests at the top", "hide sch
 
 **Tacet deliberately never runs agent-written code in the browser.** HTML artifacts are previewed under `default-src 'none'; ... sandbox`, with scripts off (`src/server/api.ts:502`, `docs/workers.md:160`). Chat blocks are "data only: front ends render every field as text" (`src/core/types.ts`, `ChatBlock`). A live dashboard written as HTML and JavaScript by an agent would cross that line, so it has to be a deliberate decision.
 
-**One gateway is one person.** The hosted design gives each person their own gateway (`design/2026-11-24-open-front-end-and-site-sign-in.md`). One dashboard per gateway is therefore already one dashboard per person. No per-user layouts are needed.
+**A gateway can be shared.** By default, a hosted gateway lets in everyone the sign-in rules allow. It is meant for "a team that trusts its members", who already share its rules, schedules and models (`docs/hosted-mode.md`, Owners and Security notes). A gateway per person is the longer-term plan, but its front door is not written yet. Changes that come through the API record the `Actor` who made them.
+
+**Tacet has no idea of a task being finished.** `WorkerInfo.merged` means merged into the task's integration branch `tacet/<task>`. Tacet never merges into the project's own branch. A pull request merging is the only "landed" signal, and many projects never open one.
+
+**Cost is a running total, not a history.** `WorkerUsage.cost` is the latest total the agent reported for its session, in its own currency or credits (`src/gateway.ts:2792`). A restarted session starts counting again, and the conductor's own cost is not tracked.
 
 ## Prior art: Kiro Crew bot dashboards
 
@@ -141,14 +145,18 @@ Dashboard                                    layout kept 2 h ago · Customise ·
 ┌ Tasks and older work ──────────────────────────────────── open ▾   last 30 days ▾ ┐
 │ payments-retry   building   next: review        2 workers  PR #41 ✗   active 2m   │
 │ login-banner     merged     PR #38 merged ✓     1 worker              3 days ago  │
-│ flaky-ci         quiet ⚠    branch unmerged, nothing for 9 days       9 days ago  │
-└───────────────────────────────────────────────────────────────────────────────────┘
-┌ Conductor's note · written by the conductor · 2 h ago ────────────────────────────┐
-│ Payments is blocked on PR checks; I'd merge the login-banner follow-up first.     │
+│ flaky-ci         quiet ⚠    branch not landed, nothing for 9 days     9 days ago  │
 └───────────────────────────────────────────────────────────────────────────────────┘
 ```
 
 **Pulse strip:** the conductor's state; how many workers are working, waiting and possibly stuck; turns today against the daily budget; cost today; open pull requests. Cost shows a dash when no agent reported one, as Kiro does.
+
+**How cost is counted (my call).**
+
+- **Cost today** is cost *incurred* today. The gateway keeps a small ledger of usage samples. Each time a worker reports usage, it records the increase since that session's previous report. A total lower than the previous one means the session restarted, and the new total is the increase.
+- **History is rebuilt from the log.** On the first start after release, the ledger is built from the `worker.update` usage events already in the event log, so history is not lost.
+- **Currencies are never added together.** Figures in different currencies are shown side by side, for example "$4.12 · 310 credits".
+- **Workers only.** The figure covers workers, is labelled "workers", and leaves the conductor out until it reports a cost.
 
 **Needs you:** one queue, oldest first. Each row has its own action.
 
@@ -164,15 +172,38 @@ Dashboard                                    layout kept 2 h ago · Customise ·
 | Schedule run waiting on you, or failed | `ScheduleRun.status` | Open run |
 | MCP server waiting for approval, or unavailable | `/v1/state` → `mcp` | Open settings |
 | Daily turn budget over 80 % used | `turnsToday` against `budget` | Open settings |
-| Quiet work: an unmerged branch with no activity for N days | Task summary (below) | Open task, Ask the conductor |
+| Quiet work (defined under Tasks and older work) | Task summary (below) | Open task, Ask the conductor, Archive |
+
+**How an item leaves Needs you (my call).** Cards have their own lifecycle. Every other item is worked out from state that does not reset on its own: a failed worker stays failed forever. So an item leaves the queue in one of three ways:
+
+1. **It is resolved.** The state that raised it changes: the worker is handed on, checks pass, or the review is redone. Overlaps count only while both branches are unlanded and neither task is archived.
+2. **Its task is archived.** Archiving says "I'm done with this task, whatever state it is in". Only the human archives a task, from the dashboard. The conductor can suggest it with a card. Archived tasks drop out of Needs you and out of the "open" filter on Tasks, but stay under "all". They can be unarchived.
+3. **The human dismisses it.** A dismissal is stored on the gateway against the item's id *and the state that raised it*, such as the failure's time or the check run. If the same thing goes wrong again, the item comes back.
+
+Each item has a stable id, for example `failed:<workerId>:<endedAt>` or `checks:<workerId>:<verification.at>`. Open cards are not shown a second time as derived items: a stuck worker with an open `stuck` card shows once, as the card. Nothing is dismissed or archived by the conductor, so it can never hide a failure from the human (anti-goal 3).
 
 **Workers now:** grouped by task. Each row gives the phase, agent and model, and *what it is doing now*: the plan entry in progress, else the latest tool call's title, else the last report. It also shows time in the current turn, check and review badges, files changed, artifact count and context use. The Board's four lanes become a grouping option (`groupBy: "phase"`), so nothing is lost.
 
 **Artifacts:** declared artifacts from every worker, newest first, with a kind icon, title, task and age. A click opens the existing viewer.
 
-**Tasks and older work:** one row per task, built from the ledger plus the task's workers and pull request. Each row gives goal, phase, next step, workers by outcome, merged or not, pull request state and checks, and last activity. The outcome is one of active, waiting, done, merged, abandoned or **quiet** (unmerged and untouched for N days). It filters by open or all, and by time range.
+**Tasks and older work:** one row per task, built from the ledger plus the task's workers and pull request. Each row gives goal, phase, next step, workers by outcome, landed or not, pull request state and checks, and last activity. It filters by open or all, and by time range. Tasks the conductor never recorded in the ledger still appear, built from their workers' task ids.
 
-**Conductor's note:** free text the conductor wrote, rendered through the existing markdown renderer with raw HTML off. It carries "written by the conductor" and its age, and turns amber after a day, as Kiro's staleness flag does.
+**A task's outcome (my call).** It covers both ways work leaves Tacet: through a pull request, or by someone merging the branch themselves. Each task is exactly one of these, in this order:
+
+| Outcome | Meaning |
+|---|---|
+| **archived** | The human archived it. |
+| **active** | At least one worker is open. |
+| **waiting** | It has an open card. |
+| **landed** | Its pull request merged, *or* its work is in the project's current branch. The check is `git merge-base --is-ancestor` of the tip of `tacet/<task>`, or of each worker branch with changes when there is no integration branch, against the main checkout's `HEAD`, cached per tip commit. A task whose PR closed unmerged is not landed. |
+| **quiet** | None of the above, its work has not landed, and nothing happened for N days (default 7, set per widget). This is what "what went quiet" catches: work stranded on a branch. |
+| **ended** | None of the above, and nothing is left to land. Every worker is stopped or failed, and none changed files that are still on a branch. |
+
+"Done" and "abandoned" are dropped as outcomes. Tacet cannot tell them apart without the human, and archiving covers the human's side.
+
+**Conductor's note (optional, not in the default).** This is free text the conductor wrote, rendered through the existing markdown renderer with raw HTML off. It carries "written by the conductor" and its age, and turns amber after a day, as Kiro's staleness flag does.
+
+It is not in the default layout, because keeping it current would cost conductor turns. The conductor's running commentary already reaches the page for free: the goal, phase and next step it records in the ledger are shown in Tasks and older work. A note appears when the human asks for one, for example "keep a note of this week's priorities on the dashboard". **(my call)**
 
 ### The spec
 
@@ -184,8 +215,7 @@ Dashboard                                    layout kept 2 h ago · Customise ·
     { "id": "attention", "widget": "attention", "title": "Needs you", "width": 1 },
     { "id": "now", "widget": "workers", "title": "Workers now", "filter": { "open": true }, "groupBy": "task", "width": 2 },
     { "id": "artifacts", "widget": "artifacts", "limit": 12 },
-    { "id": "tasks", "widget": "tasks", "title": "Tasks and older work", "filter": { "since": "30d" }, "quietAfterDays": 7 },
-    { "id": "note", "widget": "note", "text": "…" }
+    { "id": "tasks", "widget": "tasks", "title": "Tasks and older work", "filter": { "since": "30d" }, "quietAfterDays": 7 }
   ]
 }
 ```
@@ -201,6 +231,8 @@ The measures are a fixed, gateway-computed set:
 
 The conductor cannot invent a measure, so every number on the page comes from Tacet's records. Only `note` and `table` carry text the conductor wrote, and they are labelled so.
 
+The `attention` section can be moved and resized, but never hidden or removed. The schema refuses a spec without one, and the GUI offers no Hide on it (anti-goal 3).
+
 The spec is validated with zod, like everything else at the gateway's edge. An invalid spec is refused with an error that names the field and lists the allowed values, so the agent can fix it on its next call.
 
 ### Customising through chat
@@ -215,31 +247,45 @@ The conductor may also propose a layout on its own initiative, for example addin
 
 A few direct edits work without a conductor turn: hide a section, move it up or down, change its width. Asking the conductor just to move a box is a waste of a turn. **(my call)**
 
+**Note and table text skips staging (my call).** The conductor writes it with its own tool, `dashboard_note { section, text }` (or `rows` for a table), and it shows at once. Text is labelled and can neither hide nor move anything. Staging it would leave every note waiting on a Keep click, and so always stale. Adding or removing a note *section* is a layout change and is staged as usual.
+
+**On a shared gateway (my call)**, the layout belongs to the gateway, like rules and schedules. Anyone signed in can keep, discard or edit it. Every change records its `Actor`, and the view shows "kept by Sam, 2 h ago". A proposal shows who asked for it.
+
 ### Storage
 
-The kept spec and its history live in gateway storage (the `docs` table), alongside workers and cards. **(my call)**
+The kept spec and its history live in gateway storage (the `docs` table), alongside workers and cards. Dismissals and archived tasks are stored there too. **(my call)**
 
-If `.tacet/dashboard.json` exists in the project, it is the starting layout, so a team can commit a shared default. `/dashboard export` writes the current layout there. Tacet never writes to the human's checkout uninvited. (`PUT /v1/models` does write to `.tacet/config.json`, but only on an explicit change.)
+**Which layout wins (my call):**
+
+- **Before anything is kept,** the dashboard uses `.tacet/dashboard.json` when the project has one, else the built-in default.
+- **Once a layout is kept,** it wins. A later change to the team file does not overwrite it. Instead it shows as a staged proposal, "The team default changed", with Keep, Discard and Compare. A file change counts as a proposal like any other, so nothing changes without the human.
+- **Reset** goes back to the team file when there is one, else to the built-in default.
+- **"Save as team default"** in the Dashboard view's menu writes the current layout to `.tacet/dashboard.json`, through `POST /v1/dashboard/export`. It is in phase 2, and no slash command is needed. This is the only time Tacet writes the file, just as `PUT /v1/models` writes `.tacet/config.json` only on an explicit change. It works the same on a hosted gateway, where the checkout is the gateway's.
 
 ### Gateway and API changes
 
 | Change | Why |
 |---|---|
 | `GET /v1/dashboard` → `{ spec, staged?, history }` | The layout |
-| `POST /v1/dashboard/keep`, `/discard`, `/revert`, `/reset`; `PUT /v1/dashboard` for direct edits | Staging and direct edits |
-| `GET /v1/tasks` → task summaries (ledger + workers + PRs), with `?since=` | Older work without replaying the log in the browser; makes the ledger visible to front ends at last |
+| `POST /v1/dashboard/keep`, `/discard`, `/revert`, `/reset`, `/export`; `PUT /v1/dashboard` for direct edits | Staging, direct edits, saving the team default |
+| `GET /v1/tasks` → task summaries (ledger + workers + PRs + outcome), with `?since=` and `?archived=` | Older work without replaying the log in the browser; makes the ledger visible to front ends at last |
+| `POST /v1/tasks/<task>/archive`, `/unarchive` | Archiving, by the human only |
+| `GET /v1/attention` → the Needs you items; `POST /v1/attention/<id>/dismiss` | One definition of the queue for every front end; dismissals |
 | `GET /v1/artifacts` → declared artifacts across workers, newest first, paged | Cross-worker artifact list |
 | `GET /v1/metrics?names=` → the measures | Computed once on the server |
-| Events `dashboard.staged`, `dashboard.changed`, `tasks.changed` (a signal, like `worker.files`) | Live updates without polling |
-| Conductor tools `dashboard_read`, `dashboard_propose` | Customising through chat |
+| Events `dashboard.staged`, `dashboard.changed`, `tasks.changed`, `attention.changed`, `metrics.changed` (signals, like `worker.files`) | Live updates without polling; `task_merge` setting `merged` also emits `tasks.changed` |
+| Conductor tools `dashboard_read`, `dashboard_propose`, `dashboard_note` | Customising through chat |
+| Conductor card kind `archive_suggestion` | The conductor suggests archiving; the human decides |
 | `Card.kind` / `ChatBlock` type `dashboard` | Keep or discard from the conversation |
 
 The new logic goes in a new `src/dashboard/` folder:
 
 - `schema.ts`: the zod spec and the catalogue;
 - `defaults.ts`: the default spec;
-- `data.ts`: pure functions for attention, task summaries, artifacts and metrics, testable without a gateway;
-- `store.ts`: the kept spec, the staged spec and history.
+- `data.ts`: pure functions for attention, task outcomes, artifacts and metrics, testable without a gateway;
+- `usage.ts`: the cost ledger and its rebuild from the event log;
+- `landed.ts`: the cached `git merge-base --is-ancestor` checks;
+- `store.ts`: the kept spec, the staged spec, history, dismissals and archived tasks.
 
 `src/gateway.ts` only wires these in. It is already 4,500 lines.
 
@@ -258,16 +304,17 @@ The new logic goes in a new `src/dashboard/` folder:
 
 | Phase | What ships | Main files | Size |
 |---|---|---|---|
-| 0. Data | `src/dashboard/data.ts`; `GET /v1/tasks`, `/v1/artifacts`, `/v1/metrics`; `tasks.changed` | `src/dashboard/*`, `src/server/api.ts`, `src/core/types.ts` | S–M |
-| 1. Default dashboard | The Dashboard view with the default spec, replacing Board. Attention with inline actions, workers now, artifacts, tasks and older work, pulse. Not customisable yet. | `gui/src/dashboard.tsx`, `App.tsx`, `styles.css` | M |
-| 2. Customising | Spec storage, staging and history; `dashboard_read` and `dashboard_propose`; keep or discard in the view and in chat; direct hide and move; `.tacet/dashboard.json` | `src/dashboard/store.ts`, `gateway.ts`, `mcp/server.ts`, `conductor/briefs.ts`, the mock agent in `test/fixtures` | M–L |
+| 0. Data | `src/dashboard/data.ts`, `usage.ts`, `landed.ts`; task outcomes, attention items, dismissals, archiving, the cost ledger with its rebuild; `GET /v1/tasks`, `/v1/attention`, `/v1/artifacts`, `/v1/metrics` and their change events | `src/dashboard/*`, `src/server/api.ts`, `src/core/types.ts`, `gateway.ts` (wiring) | M |
+| 1. Default dashboard | The Dashboard view with the default spec, replacing Board: Needs you with inline actions, Dismiss and Archive; workers now; artifacts; tasks and older work; pulse. Not customisable yet. | `gui/src/dashboard.tsx`, `App.tsx`, `styles.css` | M |
+| 2. Customising | Spec storage, staging and history; `dashboard_read`, `dashboard_propose` and `dashboard_note`; keep or discard in the view and in chat; direct hide and move; the team file and "Save as team default"; the conductor's archive suggestion card | `src/dashboard/store.ts`, `gateway.ts`, `mcp/server.ts`, `conductor/briefs.ts`, the mock agent in `test/fixtures` | M–L |
 | 3. Reach | Metrics widgets, activity timeline, TUI `/dashboard`, Download as HTML | `src/tui/*`, `src/dashboard/export.ts` | M |
 
 Phase 1 alone already answers most of "leaves much to be desired". Each phase is shippable on its own.
 
 **Tests**, in the style the repo already uses:
 
-- `src/dashboard/data.ts` is pure, so attention, quiet-task and metric rules get fixture tests.
+- `src/dashboard/data.ts` is pure, so attention, task outcome and metric rules get fixture tests: a failed worker that is dismissed and then fails again; a quiet task that lands; mixed currencies; a session restart in the cost ledger.
+- `landed.ts` is tested against a real temporary git repository, as the existing worktree tests are.
 - A gateway test drives `dashboard_propose` → staged → keep → `dashboard.changed`, with a new mock-agent directive.
 - API tests cover the new routes, including hosted-mode actors.
 - The GUI reducer handles the new events in its DOM-free tests.
@@ -281,7 +328,9 @@ Every new test file is added to the `test` script in `package.json` (`docs/archi
 - **Replaying the log at page load is already unbounded.** It is outside this work, but the dashboard must not lean on it: history widgets read `/v1/tasks` and `/v1/metrics`, not the replayed stream. A follow-up worth doing is a state snapshot with a tail replay.
 - **Token cost to the conductor.** The catalogue lives in the `dashboard_read` result, not in every brief. Specs stay small.
 - **Ledger gaps.** Tasks the conductor never recorded in the ledger still appear, built from their workers' task ids, but with no goal or next step.
-- **Quiet-work false alarms.** The quiet-work rule needs a sensible N (default 7 days) and a way to dismiss a row ("Archive task").
+- **Quiet-work false alarms.** N defaults to 7 days and can be set per widget, and Archive clears a task for good.
+- **Landed checks on a busy repository.** One `merge-base` call per unlanded task, cached by tip commit and the main checkout's `HEAD`, is cheap. It is re-run only when either moves.
+- **Cost before release.** The rebuild from the event log is only as good as what agents reported. Sessions that never reported usage show a dash, not 0.
 
 ## Decisions
 
@@ -291,8 +340,13 @@ Every new test file is added to the `test` script in `package.json` (`docs/archi
 
 **My calls, open to change:**
 
-- Conductor-initiated layout changes go through the same staging as requested ones.
-- Direct hide, move and width edits work in the GUI without a conductor turn.
-- The kept spec lives in gateway storage, `.tacet/dashboard.json` is an optional team default, and Tacet writes that file only on `/dashboard export`.
-- "Board" becomes "Dashboard" in the nav, and its count is the Needs you total. Conversation stays the home view.
-- The TUI `/dashboard` and Download as HTML come in phase 3.
+- **Needs you.** An item leaves when it is resolved, when its task is archived, or when the human dismisses it. A repeat of the same problem brings it back. Only the human archives or dismisses; the conductor can suggest archiving.
+- **Task outcomes.** A task is archived, landed (its PR merged, or its branch reached your current branch), active, waiting, quiet or ended. "Done" and "abandoned" are not tracked.
+- **Cost today.** It is cost incurred today, by workers, from a new usage ledger rebuilt from the event log. Currencies are never added together.
+- **Conductor's note.** It is optional and not in the default layout. Note text is written directly and labelled; it is not staged.
+- **Staging.** Layout changes are always staged, including ones the conductor makes on its own initiative and changes to the team file.
+- **Direct edits.** Hide, move and width work in the GUI without a conductor turn. Needs you can be moved but never hidden.
+- **Shared gateways.** One layout per gateway. Anyone signed in can change it, and the actor is recorded.
+- **Storage.** The layout, dismissals and archives live in gateway storage. `.tacet/dashboard.json` is an optional team default, written only by "Save as team default".
+- **Navigation.** "Board" becomes "Dashboard" in the nav, and its count is the Needs you total. Conversation stays the home view.
+- **Phase 3.** The TUI `/dashboard` and Download as HTML come in phase 3.
