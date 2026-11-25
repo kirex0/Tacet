@@ -6,6 +6,10 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { resolveTheme } from "../src/theme/resolve.js";
 import { parseTheme } from "../src/theme/schema.js";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { resolveMascot, type MascotState } from "../src/theme/mascot.js";
+import { conductorLine, MascotFigure, mascotIsText } from "../gui/src/mascot-figure.js";
 import { cssVariables, parsePaint, THEME_VARIABLES } from "../gui/src/theme.js";
 
 const resolve = (id: string, mode: "dark" | "light", accent: string | null = null) => {
@@ -158,4 +162,108 @@ test("a note about a theme file becomes an info line with its own key, after the
   assert.equal(state.lastSeq, 7, "a note does not move the event position");
   const after = reduce(state, { type: "event", event: { type: "rule.changed", seq: 8, at: "2026-01-01T00:00:03Z", rules: [] } as never });
   assert.equal(after.lines.length, state.lines.length + 1);
+});
+
+// The mascot bows when the last active worker ends done, with the same guards as the finish flourish.
+test("bowAt is set only when the last active worker ends done on a live event after ready", async () => {
+  const { initial, reduce } = await import("../gui/src/reducer.js");
+  const worker = (id: string, state: string, extra: object = {}) => ({ id, taskId: `T-${id}`, agent: "claude", state, turns: 1, ...extra }) as never;
+  const done = { lastReport: { status: "done", summary: "", structured: true, at: "x" } };
+  const at = () => new Date(Date.now() + 5000).toISOString();
+  let seq = 0;
+  const send = (state: typeof initial, type: string, w: never, when = at()) => reduce(state, { type: "event", event: { type, seq: ++seq, at: when, worker: w } as never });
+  const ready = reduce(initial, { type: "ready", ready: true });
+  const running = (...ids: string[]) => ids.reduce((state, id) => send(state, "worker.started", worker(id, "running")), ready);
+
+  assert.equal(initial.bowAt, null);
+  const bowed = send(running("a"), "worker.ended", worker("a", "idle", done));
+  assert.ok(bowed.bowAt !== null && bowed.bowAt > Date.now(), "the bow starts at the event's time");
+  assert.equal(send(running("a"), "worker.turn_ended", worker("a", "idle", done)).bowAt !== null, true, "a turn that ends the work counts too");
+  assert.equal(send(running("a"), "worker.ended", worker("a", "failed")).bowAt, null, "failed does not bow");
+  assert.equal(send(running("a"), "worker.ended", worker("a", "stopped")).bowAt, null, "stopped does not bow");
+  assert.equal(send(running("a", "b"), "worker.ended", worker("a", "idle", done)).bowAt, null, "another worker is still active");
+  const last = send(send(running("a", "b"), "worker.ended", worker("b", "failed")), "worker.ended", worker("a", "idle", done));
+  assert.notEqual(last.bowAt, null, "the last one standing bows once the other has ended");
+  assert.equal(send(ready, "worker.ended", worker("a", "idle", done)).bowAt, null, "a worker never seen active does not bow");
+  assert.equal(send(running("a"), "worker.ended", worker("a", "idle", done), "2000-01-01T00:00:00Z").bowAt, null, "an old event does not");
+  assert.equal(send(running("a"), "worker.ended", worker("a", "idle", done), "not a time").bowAt, null, "an unreadable time does not");
+  // Before ready the stream is replaying history: a live-looking event still does not bow.
+  const early = send(send(initial, "worker.started", worker("a", "running")), "worker.ended", worker("a", "idle", done));
+  assert.equal(early.bowAt, null);
+  // A later event that is not a worker ending leaves an earlier bow in place.
+  const later = reduce(bowed, { type: "event", event: { type: "rule.changed", seq: ++seq, at: at(), rules: [] } as never });
+  assert.equal(later.bowAt, bowed.bowAt);
+});
+
+test("the conductor line follows the connection, the conductor, then the mascot's state", () => {
+  const base = { live: true, conductor: "idle", tool: undefined, state: "waiting", running: 0 } as const;
+  const line = (over: Partial<Parameters<typeof conductorLine>[0]>) => conductorLine({ ...base, ...over } as Parameters<typeof conductorLine>[0]);
+  assert.equal(line({ live: false, conductor: "failed", state: "conducting", running: 2 }), "Reconnecting…");
+  assert.equal(line({ conductor: "failed", state: "conducting", running: 2 }), "Stopped");
+  assert.equal(line({ conductor: "starting", state: "thinking" }), "Starting");
+  assert.equal(line({ state: "conducting", running: 1 }), "1 worker running");
+  assert.equal(line({ state: "conducting", running: 3 }), "3 workers running");
+  assert.equal(line({ conductor: "thinking", state: "conducting", running: 2 }), "2 workers running");
+  assert.equal(line({ conductor: "thinking", state: "thinking", tool: "read_file" }), "read file");
+  assert.equal(line({ conductor: "thinking", state: "thinking" }), "Thinking");
+  assert.equal(line({ state: "bow" }), "Done");
+  assert.equal(line({ state: "asleep" }), "Asleep");
+  assert.equal(line({ state: "waiting" }), "Quiet");
+});
+
+// The vector mascot: static markup, and the CSS that decides every movement from data-state and data-motion.
+const POSES: MascotState[] = ["waiting", "conducting", "thinking", "bow", "asleep"];
+const MOTIONS = ["off", "calm", "full"] as const;
+const svg = (state: MascotState, motion: "off" | "calm" | "full", color?: string) => renderToStaticMarkup(createElement(MascotFigure, { state, motion, bowMs: 1000, ...(color ? { color } : {}) }));
+const count = (s: string, re: RegExp) => (s.match(re) ?? []).length;
+const stripData = (s: string) => s.replace(/ data-state="[^"]*"/, "").replace(/ data-motion="[^"]*"/, "");
+
+test("the mascot is text only when the theme drew its own frames", () => {
+  assert.equal(mascotIsText(resolveMascot(undefined, false).custom), false);
+  assert.equal(mascotIsText(resolveMascot({ color: "accent2" }, false).custom), false);
+  assert.equal(mascotIsText(resolveMascot({ waiting: { frames: ["x"] } }, false).custom), true);
+});
+
+test("the figure's markup is the same in every state, with the state and motion on the root", () => {
+  const reference = stripData(svg("waiting", "off"));
+  for (const s of POSES) for (const m of MOTIONS) {
+    const out = svg(s, m);
+    assert.ok(out.includes(`data-state="${s}"`) && out.includes(`data-motion="${m}"`) && out.includes('aria-hidden="true"'), `${s} ${m}`);
+    assert.ok(!out.includes("<animate") && !out.includes("<script"), `${s} ${m}`);
+    for (const cls of ["m-eyes-open", "m-eyes-bow", "m-eyes-shut", "m-baton", "m-body", "m-zs"]) assert.ok(out.includes(`class="${cls}"`), `${s} ${m} ${cls}`);
+    assert.equal(count(out, /class="m-z m-z\d"/g), 2, `${s} ${m} z's`);
+    assert.equal(stripData(out), reference, `${s} ${m} markup`);
+  }
+  assert.ok(svg("bow", "calm").includes("--bow-ms:1000ms"));
+  assert.ok(svg("waiting", "calm", "#ff0000").includes("color:#ff0000"));
+});
+
+const css = readFileSync("gui/src/styles.css", "utf8").replace(/\r\n/g, "\n");
+const mascotCss = css.slice(css.indexOf(".mascot-svg {"), css.indexOf("@media (prefers-reduced-motion: reduce)"));
+// Each rule as [selector, body], keyframes excluded.
+const mascotRules = (): Array<[string, string]> => {
+  const flat = mascotCss.replace(/@keyframes [\w-]+ \{(?:[^{}]*\{[^{}]*\})*[^{}]*\}/g, "");
+  return [...flat.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map((m) => [m[1]!.trim(), m[2]!] as [string, string]);
+};
+const animated = () => mascotRules().filter(([, body]) => /(^|[\s;])animation\s*:/.test(body));
+
+test("the mascot's CSS declares every animation under an explicit motion and state", () => {
+  const rules = animated();
+  assert.ok(rules.length > 0);
+  for (const [sel] of rules) for (const part of sel.split(",")) {
+    assert.ok(part.includes("data-motion=") && part.includes("data-state="), part.trim());
+    assert.ok(!part.includes('data-motion="off"'), part.trim());
+  }
+  assert.ok(css.includes("prefers-reduced-motion: reduce"));
+});
+
+test("the mascot's CSS runs every state at calm and full, and nothing at off", () => {
+  const sels = animated().flatMap(([sel]) => sel.split(",").map((s) => s.trim()));
+  const has = (motion: string, state: string) => sels.some((s) => s.includes(`data-motion="${motion}"`) && s.includes(`data-state="${state}"`));
+  for (const s of POSES) { assert.ok(has("calm", s), s); assert.ok(has("full", s), s); assert.ok(!has("off", s), `${s} at off`); }
+});
+
+test("the mascot's CSS has no keyframes from the old figure", () => {
+  for (const old of ["m-arm", "m-swing", "m-bob", "m-pace", "m-bow", "m-drift"]) assert.ok(!new RegExp(`@keyframes ${old}\b|animation:[^;]*\b${old}\b`).test(mascotCss), old);
+  for (const name of ["m-waiting-bob", "m-blink", "m-conduct-baton", "m-conduct-body", "m-conduct-eyes", "m-think-body", "m-think-eyes", "m-bow-body", "m-bow-eyes-open", "m-bow-eyes-bow", "m-breath", "m-float-z1", "m-float-z2"]) assert.ok(mascotCss.includes(`@keyframes ${name} `), name);
 });

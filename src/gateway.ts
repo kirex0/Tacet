@@ -4053,6 +4053,9 @@ export class Gateway {
     }
     // A worktree that stays may hold commits not yet listed. It is going nowhere, so nothing waits for this.
     if (bare && !worker.info.workspaceRemoved) void this.refreshFiles(worker);
+    // Work that is kept still counts against other workers, so it is read once more: a worker stopped
+    // soon after an edit was last compared before it, and nothing compares a stopped worker again.
+    if (this.holdsUnmergedWork(worker)) void this.noteChanges(worker);
     await this.saveWorker(worker);
     this.emit({ type: "worker.ended", worker: { ...worker.info } });
   }

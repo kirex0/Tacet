@@ -65,6 +65,19 @@ describe("tacet theme", () => {
     assert.ok(lines.some((l) => l.startsWith("warning extra:")));
   });
 
+  it("check prints the mascot frames a file defines, and names the path of a bad one", async () => {
+    const theme = builtin("tacet");
+    theme.mascot = { conducting: { frames: ["<o>", "<->"], asciiFrames: ["<o>", "<->"] } };
+    assert.equal(await run("check", put("mascot.json", theme)), 0);
+    assert.equal(lines[0], "ok");
+    assert.ok(lines.some((l) => l.startsWith("mascot.conducting") && l.includes("[<o>][<->]")));
+    assert.ok(!lines.some((l) => l.startsWith("mascot.waiting")), "only animations the file defines");
+    lines = [];
+    theme.mascot = { conducting: { frames: ["<o>", "<->>"] } };
+    assert.equal(await run("check", put("badmascot.json", theme)), 1);
+    assert.ok(lines.some((l) => l.startsWith("error mascot.conducting:")), lines.join("\n"));
+  });
+
   it("check without a file or with a missing one is a usage problem", async () => {
     assert.equal(await run("check"), 2);
     assert.equal(await run("check", join(root, "nope.json")), 2);

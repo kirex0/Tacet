@@ -2,6 +2,7 @@
  * The page's state, rebuilt from the gateway's event stream. Pure and DOM-free, so tests can drive it.
  */
 import type { AppearanceState } from "../../src/theme/appearance.js";
+import { bowsOn } from "../../src/theme/mascot.js";
 import { displayState } from "../../src/theme/states.js";
 import type { Card, ChatBlock, ConductorState, GatewayEvent, ModelSettings, Rule, ScheduleInfo, ScheduleRun, WorkerInfo, WorkerReport } from "../../src/core/types.js";
 
@@ -39,6 +40,8 @@ export interface State {
   ready: boolean;
   /** Workers that just finished, for the flourish. Only events after `ready` and after page load are recorded. */
   finishes: Record<string, { kind: "done" | "failed"; at: number }>;
+  /** When the mascot's bow began: the last active worker just ended done, live. Null until then. */
+  bowAt: number | null;
   /** Notes shown in the chat that did not come as events; each takes a sequence number just after the last event, so keys stay unique. */
   notes: number;
   lastSeq: number;
@@ -69,6 +72,7 @@ export const initial: State = {
   celebrations: 0,
   ready: false,
   finishes: {},
+  bowAt: null,
   notes: 0,
   lastSeq: 0,
 };
@@ -111,6 +115,15 @@ export function reduce(state: State, action: Action): State {
     return { ...state.finishes, [worker.id]: { kind: now, at } };
   };
 
+  // The mascot bows when the last active worker ends done; the same guards keep history from making him bow.
+  const bowed = (worker: WorkerInfo) => {
+    const before = state.workers[worker.id];
+    const at = Date.parse(event.at);
+    if (!state.ready || !isFresh(event.at) || Number.isNaN(at)) return state.bowAt;
+    const others = Object.values(state.workers).filter((w) => w.id !== worker.id).map(displayState);
+    return bowsOn(before ? displayState(before) : undefined, displayState(worker), others) ? at : state.bowAt;
+  };
+
   switch (event.type) {
     case "chat.message":
       return {
@@ -133,7 +146,7 @@ export function reduce(state: State, action: Action): State {
       return { ...next, workers: put(event.worker), lines: info(`Worker ${event.worker.id} started on ${event.worker.taskId} (${event.worker.agent}${event.worker.model ? `, ${event.worker.model}` : ""})`) };
     case "worker.turn_started":
     case "worker.turn_ended":
-      return { ...next, workers: put(event.worker), finishes: finished(event.worker) };
+      return { ...next, workers: put(event.worker), finishes: finished(event.worker), bowAt: bowed(event.worker) };
     case "notify.sent":
       return event.sent ? next : { ...next, lines: info(`A notification could not be sent: ${event.error}`) };
     case "schedule.ran":
@@ -198,6 +211,7 @@ export function reduce(state: State, action: Action): State {
         ...next,
         workers: put(event.worker),
         finishes: finished(event.worker),
+        bowAt: bowed(event.worker),
         lines: event.worker.state === "failed" ? info(`Worker ${event.worker.id} failed: ${event.worker.error}`) : state.lines,
       };
     case "worker.report": {

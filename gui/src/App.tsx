@@ -11,7 +11,8 @@ const REVIEW_LABEL = { running: "in progress", approved: "approved", changes_req
 import { finishedSince, readSeen, Schedules, writeSeen } from "./schedules.tsx";
 import { api, useGateway, type Line, type Settings, type State, type ThemeEntry } from "./store.ts";
 import { AppearanceSection, brokenNote, NO_PREVIEW, useAppearance, type Preview } from "./appearance.tsx";
-import { MotionContext, SceneBand, ThinkingGlyph, WorkerGlyph } from "./scene.tsx";
+import { ConductorStatus } from "./mascot.tsx";
+import { MotionContext, SceneBand, WorkerGlyph } from "./scene.tsx";
 import type { AppearanceState, Appearance } from "../../src/theme/appearance.ts";
 import { calmActive } from "../../src/theme/motion.ts";
 
@@ -101,18 +102,6 @@ export function App() {
     ["schedules", "Schedules", "clock", unseenRuns],
     ["settings", "Settings", "settings", 0],
   ];
-  const conductorLine =
-    connection !== "live"
-      ? "Reconnecting…"
-      : state.conductor === "thinking"
-        ? state.conductorTool
-          ? state.conductorTool.replace(/_/g, " ")
-          : "Thinking"
-        : state.conductor === "starting"
-          ? "Starting"
-          : state.conductor === "failed"
-            ? "Stopped"
-            : "Quiet";
 
   return (
     <MotionContext.Provider value={motionValue}>
@@ -145,16 +134,7 @@ export function App() {
         />
 
         <footer className="side-foot">
-          <div className="conductor-status">
-            <StatusDot phase={connection === "live" ? state.conductor : "failed"} />
-            <div>
-              <strong>Conductor</strong>
-              <span>
-                {(state.conductor === "thinking" || state.conductor === "starting") && connection === "live" && <ThinkingGlyph />}
-                {conductorLine}
-              </span>
-            </div>
-          </div>
+          <ConductorStatus workers={state.workers} conductor={state.conductor} tool={state.conductorTool} bowAt={state.bowAt} connected={connection === "live"} ready={state.ready} lines={state.lines} cards={state.cards} streaming={state.streaming} />
           <button className="icon-button" onClick={switchMode} aria-label={`Switch to ${mode === "dark" ? "light" : "dark"} mode`}>
             <Icon name={mode === "dark" ? "sun" : "moon"} />
           </button>

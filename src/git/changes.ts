@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { copyFile, mkdtemp, rm } from "node:fs/promises";
+import { copyFile, mkdtemp, rm, stat, utimes } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -71,7 +71,14 @@ async function withStaged<T>(worker: Worker, stage: string[], use: (env: NodeJS.
     const index = join(scratch, "index");
     const real = (await git(worker.cwd, ["rev-parse", "--path-format=absolute", "--git-path", "index"])).trim();
     // Starting from the real index keeps its file-stat cache, so only changed files are read again.
-    await copyFile(real, index).catch(() => {});
+    // The copy keeps the time of the original. Git trusts a file's size and time only when the file is older than the index,
+    // and tells by the index file's own time: a copy stamped "now" would make a same-size edit from that same second look unchanged.
+    await copyFile(real, index)
+      .then(async () => {
+        const { atime, mtime } = await stat(real);
+        await utimes(index, atime, mtime);
+      })
+      .catch(() => {});
     const env = { ...process.env, GIT_INDEX_FILE: index };
     await git(worker.cwd, ["add", "-A", ...stage], env);
     return await use(env);
