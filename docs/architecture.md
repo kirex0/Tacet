@@ -48,7 +48,7 @@ When Tacet stops, workers are suspended. On the next start the gateway resumes e
 
 ## Conductor rollover
 
-> **Not merged yet.** This section describes [kirex0/Tacet#6](https://github.com/kirex0/Tacet/pull/6). The front ends do not show a rollover yet, and the context-window trigger has not been verified with a real agent.
+> The front ends do not show a rollover yet, and the context-window trigger has not been verified with a real agent.
 
 A conductor's conversation only grows. When its session has taken 40 turns, or uses 70 percent of the agent's context window, and has been idle for 20 minutes, Tacet replaces it with a fresh session before the next message. Nothing is in flight then and the agent's prompt cache has expired anyway, so this costs nothing extra.
 

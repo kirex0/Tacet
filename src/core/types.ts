@@ -46,6 +46,23 @@ export interface CheckResult {
 }
 
 /**
+ * What the conductor says "done" means for one worker, checked by the gateway and never by running anything.
+ * - file: this path exists in the worker's working directory.
+ * - changed: at least one file the worker changed matches the glob.
+ * - only: every file the worker changed matches at least one of the globs.
+ */
+export type AcceptCondition = { file: string } | { changed: string } | { only: string[] };
+
+/** What the gateway found for one condition. */
+export interface AcceptResult {
+  /** The condition in words, such as "file docs/plan.md exists". */
+  condition: string;
+  passed: boolean;
+  /** Why it failed. */
+  detail?: string;
+}
+
+/**
  * The gateway's own finding on a worker's branch, as opposed to the worker's account of it.
  * - passed / failed: the project's checks were run.
  * - skipped: there was nothing to check, for the reason in `note`.
@@ -54,6 +71,8 @@ export interface CheckResult {
 export interface Verification {
   status: "running" | "passed" | "failed" | "skipped" | "none";
   checks: CheckResult[];
+  /** One result per acceptance condition the worker was started with. Absent when it had none. */
+  acceptance?: AcceptResult[];
   note?: string;
   at: string;
 }
@@ -108,6 +127,8 @@ export interface WorkerInfo {
   stopping?: boolean;
   /** The gateway's latest check of this worker's branch. */
   verification?: Verification;
+  /** What "done" means for this worker, as the conductor stated it when starting it. */
+  accept?: AcceptCondition[];
   /** How many times failing checks have been sent back to this worker to fix. */
   fixRounds?: number;
   /** What the conductor asked this worker to do, shortened. A reviewer is told this. */
@@ -392,6 +413,8 @@ export type GatewayEventBody =
   | { type: "chat.block"; block: ChatBlock }
   /** The human started a new conversation. The conductor remembers nothing before this point. */
   | { type: "chat.cleared" }
+  /** Tacet replaced a long, idle conductor session with a fresh one. The chat is not cleared; the human sees no break. */
+  | { type: "conductor.rollover"; turns: number; reason: "turns" | "context" }
   | { type: "conductor.tool"; title: string; status?: string }
   | { type: "conductor.state"; state: ConductorState; error?: string }
   | { type: "card.raised"; card: Card }

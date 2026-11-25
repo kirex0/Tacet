@@ -42,7 +42,7 @@ A file that is not valid JSON stops Tacet with the file's name and the parse err
 | `pullRequests` | `remote`, `base`, `pollSeconds` | `origin`, the repository's default branch, `60` | [Pull requests](workers.md#pull-requests) |
 | `notify` | `url`, `afterSeconds`, `includeBody` | off | [Notifications](automation.md#notifications) |
 | `mcp` | MCP servers this project uses, by name | none | [MCP servers](mcp-servers.md) |
-| `conductorRollover` | `turns`, `idleMinutes`, `contextPercent`. Not merged yet. | `40`, `20`, `70` | [Rollover](architecture.md#conductor-rollover) |
+| `conductorRollover` | `turns`, `idleMinutes`, `contextPercent` | `40`, `20`, `70` | [Rollover](architecture.md#conductor-rollover) |
 
 There is no default model for workers, on purpose: see [Models](agents-and-models.md#models).
 
@@ -97,4 +97,4 @@ Reads are a tool call the agent marks as a read, a search or a fetch. The mode i
 
 Calls to the tools of an MCP server are decided separately, by that server's rules: see [Who may call what](mcp-servers.md#who-may-call-what).
 
-> **Not merged yet** ([kirex0/Tacet#6](https://github.com/kirex0/Tacet/pull/6)). In every mode the gateway also refuses the conductor's own file edits, deletes, moves and shell commands; its Tacet tools and MCP tools are not affected. This relies on the agent asking permission over ACP, which Kiro does; an agent that acts without asking is not stopped. One consequence: the conductor can no longer run `gh` in its own shell to read a ticket, and needs an MCP server or a worker for that.
+In every mode the gateway also refuses the conductor's own file edits, deletes, moves and shell commands; its Tacet tools and MCP tools are not affected. This relies on the agent asking permission over ACP, which Kiro does; an agent that acts without asking is not stopped. One consequence: the conductor can no longer run `gh` in its own shell to read a ticket, and needs an MCP server or a worker for that.

@@ -6,12 +6,16 @@ import { dirname, join } from "node:path";
 import type { AgentAdapter, AgentAnswer, AgentCommand, AgentQuestion, AgentSession, McpServerSpec, StartSessionOptions } from "./adapters/adapter.js";
 import { detectAvailable } from "./agents/detect.js";
 import { MAX_BLOCKS_PER_TURN, parseBlock, type BlockBody, type BlockRequest } from "./conductor/blocks.js";
+import { evaluateAccept, parseAccept } from "./acceptance.js";
 import { runCheck, type Check } from "./checks.js";
-import { composeTurn, followUp, newConversationNote, repeatNudge, reviewBrief, STOP_PROMPT, WHERE_PROMPT, workerBrief, workflowBrief, type Inbound } from "./conductor/briefs.js";
+import { formatSnapshot, resolveRollover, shouldRollOver, type RolloverConfig } from "./conductor/snapshot.js";
+import { composeTurn, followUp, lostConversationNote, newConversationNote, repeatNudge, rolloverNote, reviewBrief, STOP_PROMPT, WHERE_PROMPT, workerBrief, workflowBrief, type Inbound } from "./conductor/briefs.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { guiDir, nodeScript } from "./config.js";
 import { McpHub, type McpTool, type McpTuning } from "./mcp/upstream.js";
 import type {
+  AcceptCondition,
+  AcceptResult,
   AgentProfile,
   Card,
   CardOption,
@@ -38,11 +42,11 @@ import type {
 } from "./core/types.js";
 import { classifyFailure, TROUBLE_MS, type FailureKind } from "./agents/health.js";
 import { FileTracker, openLocated, type Located, type TrackedWorker } from "./files/tracker.js";
-import { taskChanges, workerChanges } from "./git/changes.js";
+import { taskChanges, workerChanges, workerFileChanges } from "./git/changes.js";
 import { commitAll, mergeIntoIntegration } from "./git/merge.js";
 import { holdsOnlyCommitted, prepareWorkspace, removeIfUntouched, slug } from "./git/worktree.js";
 import { GhPullRequests, type PullRequestComment, type PullRequestProvider, type PullRequestStatus } from "./providers/pullrequests.js";
-import { defaultBlocklist, evaluatePermission, forwardedToolTitle, type TrustMode } from "./policy/trust.js";
+import { conductorMayNot, defaultBlocklist, evaluatePermission, forwardedToolTitle, type TrustMode } from "./policy/trust.js";
 import { decide as decideMcpRule, isReadOnly as isReadOnlyMcpTool } from "./mcp/rules.js";
 import type { AuthProvider, Principal } from "./providers/auth.js";
 import type { RunnerProvider } from "./providers/runner.js";
@@ -161,6 +165,8 @@ export interface GatewayOptions {
   /** How many times failing checks go back to the worker before the failure is reported. Default 1. */
   maxFixRounds?: number;
   watch?: Watch;
+  /** When a long, idle conductor session is replaced by a fresh one. See `RolloverConfig` for the defaults. */
+  conductorRollover?: Partial<RolloverConfig>;
   review?: ReviewPolicy;
   /** Where pull requests are opened. Default: GitHub through the gh command. */
   pullRequests?: PullRequestProvider;
@@ -202,6 +208,8 @@ export interface StartWorkerRequest {
    * `workspace`, when given, is the old worker's own place, which the new worker uses as it is instead of making one.
    */
   continueOf?: { workerId: string; handover: string; workspace?: { cwd: string; isolated: boolean; branch?: string; baseCommit?: string } };
+  /** What "done" means for this worker. Checked by the gateway when it reports done. */
+  accept?: AcceptCondition[];
 }
 
 /** The servers a worker gets, and what the brief says about them. */
@@ -351,12 +359,22 @@ function mcpNames(value: unknown): string[] {
 }
 const isOpen = (info: WorkerInfo) => info.state !== "failed" && info.state !== "stopped";
 
-/** What a worker is told when the gateway's checks contradict its "done". */
-function fixRequest(failed: Array<{ name: string; command: string; exitCode: number | null; output: string; timedOut?: boolean }>): string {
+/** The unmet conditions as a list, in plain words. */
+const unmetList = (unmet: AcceptResult[]) => unmet.map((u) => `- ${u.condition}${u.detail ? ` (${u.detail})` : ""}`).join("\n");
+
+/** What a worker is told when the gateway's checks, or the conditions it was given, contradict its "done". */
+function fixRequest(failed: Array<{ name: string; command: string; exitCode: number | null; output: string; timedOut?: boolean }>, unmet: AcceptResult[] = []): string {
   const detail = failed
     .map((c) => `${c.name}: \`${c.command}\` ${c.timedOut ? "timed out" : `failed with exit code ${c.exitCode}`}. The end of its output:\n${c.output.slice(-1800)}`)
     .join("\n\n");
-  return `Tacet ran the project's checks on your branch and they do not pass, so this is not done yet.\n\n${detail}\n\nFind the cause and fix it. Do not weaken, skip or delete a check to make it pass. Run the checks yourself, then call report again.`;
+  if (unmet.length === 0) {
+    return `Tacet ran the project's checks on your branch and they do not pass, so this is not done yet.\n\n${detail}\n\nFind the cause and fix it. Do not weaken, skip or delete a check to make it pass. Run the checks yourself, then call report again.`;
+  }
+  const conditions = `This task was given conditions that must hold when it is done, and these do not:\n${unmetList(unmet)}`;
+  if (failed.length === 0) {
+    return `Tacet checked the conditions this task was given, and they are not met, so this is not done yet.\n\n${conditions}\n\nMake them true. Do not look for a way around a condition. Then call report again.`;
+  }
+  return `Tacet ran the project's checks on your branch and checked the conditions this task was given. It is not done yet.\n\n${detail}\n\n${conditions}\n\nFix the checks and make the conditions true. Do not weaken, skip or delete a check, and do not look for a way around a condition. Then call report again.`;
 }
 
 /** A workflow command is one line that starts with a slash. Anything else is refused, not repaired. */
@@ -460,7 +478,13 @@ export class Gateway {
     mcp: [] as string[],
     /** Lines for its next turn, as for a worker. */
     notices: [] as string[],
+    /** How long the current session has grown: turns taken, when the last one ended, and the latest context use it reported. */
+    turns: 0,
+    lastTurnAt: undefined as number | undefined,
+    contextUsed: undefined as number | undefined,
+    contextSize: undefined as number | undefined,
   };
+  private readonly rollover: RolloverConfig;
 
   private readonly themes: ThemeStore;
   /** Appearance is a setting, not history: it is pushed to listeners but never stored or replayed. */
@@ -479,6 +503,7 @@ export class Gateway {
     this.trustMode = options.trustMode ?? "standard";
     this.models = { conductor: options.conductorModel };
     this.alwaysHuman = new Set(options.alwaysHuman ?? DEFAULT_ALWAYS_HUMAN);
+    this.rollover = resolveRollover(options.conductorRollover);
     this.rules = new RuleStore(options.rulesFile ?? join(options.projectRoot, ".tacet", "rules.json"));
     this.schedules = new ScheduleStore(options.schedulesFile ?? join(options.projectRoot, ".tacet", "schedules.json"));
     this.files = new FileTracker({
@@ -696,7 +721,7 @@ export class Gateway {
     const { storage } = this.options;
     const stored = await storage.list<StoredWorker>("workers");
     const cards = await storage.list<{ card: Card; action?: CardAction }>("cards");
-    const conductor = await storage.get<{ sessionId?: string; queue: Inbound[]; fresh?: boolean }>("conductor", "state");
+    const conductor = await storage.get<{ sessionId?: string; queue: Inbound[]; fresh?: boolean; turns?: number; lastTurnAt?: number; contextUsed?: number; contextSize?: number }>("conductor", "state");
     if (stored.length === 0 && cards.length === 0 && !conductor) return;
 
     for (const entry of await storage.list<LedgerEntry>("ledger")) this.ledger.set(entry.task, entry);
@@ -741,6 +766,10 @@ export class Gateway {
     if (conductor && this.options.conductorProfile) {
       this.conductor.resumeId = conductor.sessionId;
       this.conductor.fresh = conductor.fresh ?? false;
+      this.conductor.turns = conductor.turns ?? 0;
+      this.conductor.lastTurnAt = conductor.lastTurnAt;
+      this.conductor.contextUsed = conductor.contextUsed;
+      this.conductor.contextSize = conductor.contextSize;
       this.conductor.queue.push(...conductor.queue);
     }
 
@@ -898,6 +927,7 @@ export class Gateway {
       conductor.held = undefined;
       conductor.text = "";
       conductor.fresh = true;
+      this.resetGrowth();
       // Saved before returning, so a restart from here on cannot resume the old session.
       await this.saveConductor();
       if (conductor.state === "failed") this.setConductorState("idle");
@@ -1186,6 +1216,8 @@ export class Gateway {
 
   /** Starts a worker, or raises a card when the human must choose which agent runs it. */
   async requestWorker(request: StartWorkerRequest): Promise<{ worker: WorkerInfo } | { card: Card }> {
+    // Before a card is raised or anything is created: a bad condition starts nothing.
+    const accept = parseAccept(request.accept);
     const tags = request.tags ?? [];
     const routing = this.rules.matching({ tags, phase: request.phase }, "routing");
     // A "hard" choice was made by the request or a standing rule. Anything else is a soft one that a model or workflow may move.
@@ -1282,6 +1314,7 @@ export class Gateway {
       brief: request.reviewOf ? undefined : request.brief.slice(0, 3000),
       reviewOf: request.reviewOf,
       ...(request.continueOf ? { continues: request.continueOf.workerId } : {}),
+      ...(accept ? { accept } : {}),
     };
     // A handover goes after the brief the first agent was given, which stays as the task's own text in `info.brief`.
     const text = request.continueOf ? `${request.brief}\n\n${request.continueOf.handover}` : request.brief;
@@ -2129,13 +2162,14 @@ export class Gateway {
           command: optionalString(args.command),
           model: optionalString(args.model),
           mcp: mcpNames(args.mcp),
+          accept: parseAccept(args.accept),
           scheduleRun: this.currentRun(),
         });
         if ("card" in outcome) {
           return { pending_card: outcome.card.id, message: "The human is being asked which agent to use. The worker starts when they answer." };
         }
         const { worker } = outcome;
-        return { worker_id: worker.id, state: worker.state, agent: worker.agent, model: worker.model ?? null, branch: worker.branch ?? null, workflow: worker.command ?? null, mcp: worker.mcp ?? [] };
+        return { worker_id: worker.id, state: worker.state, agent: worker.agent, model: worker.model ?? null, branch: worker.branch ?? null, workflow: worker.command ?? null, mcp: worker.mcp ?? [], ...(worker.accept ? { accept: worker.accept } : {}) };
       }
       case "mcp_list":
         // Never the tool schemas: this is for choosing, and the worker carries the tools.
@@ -2235,6 +2269,7 @@ export class Gateway {
             latest_report: w.lastReport ? `${w.lastReport.status}: ${w.lastReport.summary}` : null,
             ...(w.handedTo ? { handed_to: w.handedTo } : {}),
             ...(w.continues ? { continues: w.continues } : {}),
+            ...(w.accept ? { accept: w.accept, acceptance: w.verification?.acceptance ?? null } : {}),
           })),
         };
 
@@ -2462,6 +2497,7 @@ export class Gateway {
           status: verification.status,
           note: verification.note ?? null,
           checks: verification.checks.map((c) => ({ name: c.name, command: c.command, passed: c.passed, exit_code: c.exitCode, seconds: c.seconds, output: c.passed ? "" : c.output.slice(-1500) })),
+          ...(verification.acceptance ? { acceptance: verification.acceptance } : {}),
         };
       }
       case "task_merge": {
@@ -2471,6 +2507,11 @@ export class Gateway {
         if (worker.info.verification?.status === "running") throw new Error(`the checks on worker ${worker.info.id}'s branch are still running; merge when they finish`);
         if (worker.info.verification?.status === "failed") {
           const names = worker.info.verification.checks.filter((c) => !c.passed).map((c) => c.name).join(", ");
+          const unmet = (worker.info.verification.acceptance ?? []).filter((a) => !a.passed);
+          if (unmet.length > 0) {
+            const what = [names && `the project's checks (${names})`, `its conditions (${unmet.map((u) => u.condition).join("; ")})`].filter(Boolean).join(" and ");
+            throw new Error(`worker ${worker.info.id}'s work fails ${what}, so it is not merged. Have it fixed, then run checks_run.`);
+          }
           throw new Error(`worker ${worker.info.id}'s branch fails the project's checks (${names}), so it is not merged. Have it fixed, then run checks_run.`);
         }
         const review = worker.info.review;
@@ -2594,6 +2635,10 @@ export class Gateway {
       sessionId: this.conductor.session?.sessionId ?? this.conductor.resumeId,
       queue: this.conductor.queue,
       fresh: this.conductor.fresh || undefined,
+      turns: this.conductor.turns || undefined,
+      lastTurnAt: this.conductor.lastTurnAt,
+      contextUsed: this.conductor.contextUsed,
+      contextSize: this.conductor.contextSize,
     });
   }
 
@@ -3088,7 +3133,9 @@ export class Gateway {
     worker.handedOff = true;
     if (worker.info.reviewOf) report = this.recordReview(worker, report);
     // "Done" is the worker's claim. It is checked before anyone is told.
-    if (report.status === "done" && (this.options.checks?.length ?? 0) > 0 && worker.info.isolated && existsSync(worker.info.cwd)) {
+    // A worker with conditions is verified even with no checks configured and no worktree of its own.
+    const checkable = (this.options.checks?.length ?? 0) > 0 && worker.info.isolated && existsSync(worker.info.cwd);
+    if (report.status === "done" && (checkable || worker.info.accept)) {
       // Marked before any waiting begins, so the gateway never looks idle while a report is held.
       worker.verifying = true;
       void this.verifyThenDeliver(worker, report).finally(() => (worker.verifying = false));
@@ -3892,8 +3939,33 @@ export class Gateway {
     this.emit({ type: "worker.checks", workerId: worker.info.id, verification });
   }
 
-  /** Runs the project's checks in a worker's worktree, one check run at a time across the project. */
+  /** The project's checks, then the worker's own conditions. The finding is "failed" if either fails. */
   private async runChecks(worker: LiveWorker): Promise<Verification> {
+    const base = await this.runProjectChecks(worker);
+    const { info } = worker;
+    // A check that was stopped part-way says nothing about the conditions either.
+    if (!info.accept || (base.status === "skipped" && base.checks.length > 0)) return base;
+
+    let changedFiles: string[] | undefined;
+    let whyBlind: string | undefined;
+    if (info.isolated && info.branch && existsSync(info.cwd)) {
+      try {
+        changedFiles = (await workerFileChanges(this.options.projectRoot, { ...info, branch: info.branch }, 100_000)).files.map((f) => f.path);
+      } catch {
+        whyBlind = "its changes could not be read from git";
+      }
+    }
+    const acceptance = evaluateAccept(info.accept, { cwd: info.cwd, changedFiles, whyBlind });
+    const unmet = acceptance.filter((a) => !a.passed);
+    if (base.status === "failed" || unmet.length > 0) {
+      return { ...base, status: "failed", acceptance, note: unmet.length > 0 ? `${unmet.length} of ${acceptance.length} conditions are not met` : base.note };
+    }
+    // Only the conditions could be judged here, and they hold.
+    return { ...base, status: "passed", acceptance, note: base.status === "passed" ? base.note : `no project checks were run (${base.note ?? base.status})` };
+  }
+
+  /** Runs the project's checks in a worker's worktree, one check run at a time across the project. */
+  private async runProjectChecks(worker: LiveWorker): Promise<Verification> {
     const { info } = worker;
     const checks = this.options.checks ?? [];
     if (checks.length === 0) return { status: "none", checks: [], note: "no checks are configured for this project", at: now() };
@@ -3939,22 +4011,36 @@ export class Gateway {
     if (this.closing) return;
 
     const failed = verification.checks.filter((c) => !c.passed);
+    const unmet = (verification.acceptance ?? []).filter((a) => !a.passed);
     const rounds = info.fixRounds ?? 0;
     if (verification.status === "failed" && rounds < (this.options.maxFixRounds ?? 1) && isOpen(info) && !info.stopping) {
       info.fixRounds = rounds + 1;
-      this.emit({ type: "worker.log", workerId: info.id, line: `tacet: checks failed (${failed.map((c) => c.name).join(", ")}); sent back to the worker to fix` });
-      this.enqueue(worker, fixRequest(failed));
+      const names = [...failed.map((c) => c.name), ...unmet.map((u) => u.condition)].join(", ");
+      this.emit({ type: "worker.log", workerId: info.id, line: `tacet: ${unmet.length > 0 ? "not done" : "checks failed"} (${names}); sent back to the worker to fix` });
+      this.enqueue(worker, fixRequest(failed, unmet));
       return;
     }
 
     const verified: WorkerReport = { ...report, verification };
-    if (verification.status === "failed") {
+    const met = (verification.acceptance ?? []).filter((a) => a.passed).map((a) => a.condition);
+    if (verification.status === "failed" && unmet.length > 0) {
+      verified.status = "blocked";
+      const once = rounds === 1 ? "once" : `${rounds} times`;
+      const subject = failed.length > 0 ? "the project's checks fail and the conditions it was given are not met" : "the conditions it was given are not met";
+      verified.summary = `[Tacet] The worker reported this as done, but ${subject} on its branch${rounds > 0 ? `, and still are after it was asked to fix this ${once}` : ""}.\nNot met:\n${unmetList(unmet)}${
+        met.length > 0 ? `\nMet: ${met.join("; ")}.` : ""
+      }${failed.length > 0 ? `\n${failed.map((c) => `--- ${c.name}: ${c.command} (${c.timedOut ? "timed out" : `exit ${c.exitCode}`})\n${c.output.slice(-900)}`).join("\n")}` : ""}\n\nThe worker's own report:\n${report.summary}`;
+    } else if (verification.status === "failed") {
       verified.status = "blocked";
       verified.summary = `[Tacet] The worker reported this as done, but the project's checks fail on its branch${rounds > 0 ? `, and still fail after it was asked to fix them ${rounds === 1 ? "once" : `${rounds} times`}` : ""}: ${failed
         .map((c) => `${c.name} (${c.timedOut ? "timed out" : `exit ${c.exitCode}`})`)
         .join(", ")}.\n${failed.map((c) => `--- ${c.name}: ${c.command}\n${c.output.slice(-900)}`).join("\n")}\n\nThe worker's own report:\n${report.summary}`;
     } else if (verification.status === "passed") {
-      verified.summary = `${report.summary}\n\n[Tacet] Checked on its branch: ${verification.checks.map((c) => `${c.name} passed (${c.seconds}s)`).join(", ")}.`;
+      const conditions = met.length > 0 ? `Conditions met: ${met.join("; ")}.` : "";
+      verified.summary =
+        verification.checks.length > 0
+          ? `${report.summary}\n\n[Tacet] Checked on its branch: ${verification.checks.map((c) => `${c.name} passed (${c.seconds}s)`).join(", ")}.${conditions && ` ${conditions}`}`
+          : `${report.summary}\n\n[Tacet] ${verification.note ? `${verification.note[0]!.toUpperCase()}${verification.note.slice(1)}. ` : ""}${conditions}`;
     } else {
       verified.summary = `${report.summary}\n\n[Tacet] Not checked: ${verification.note}.`;
     }
@@ -4115,6 +4201,8 @@ export class Gateway {
         command: info.command && (same || info.command !== workflowCommand(own?.entry)) ? info.command : undefined,
         model: same ? info.model : undefined,
         mcp: info.mcp,
+        // What "done" means belongs to the task, so the agent that takes over is held to it too.
+        accept: info.accept,
         scheduleRun: this.currentRun(),
         continueOf: {
           workerId: info.id,
@@ -4151,6 +4239,63 @@ export class Gateway {
     this.emit({ type: "conductor.state", state, error });
   }
 
+  private resetGrowth(): void {
+    const conductor = this.conductor;
+    conductor.turns = 0;
+    conductor.lastTurnAt = undefined;
+    conductor.contextUsed = undefined;
+    conductor.contextSize = undefined;
+  }
+
+  /**
+   * Where things stand, from the gateway's own state, for a conductor that starts without a memory of it.
+   * `queued` is what the coming prompt will carry anyway, so those human messages are not repeated as history.
+   */
+  private async conductorSnapshot(recent: number, queued: Inbound[]): Promise<string> {
+    const messages: Array<{ from: "human" | "conductor"; text: string }> = [];
+    if (recent > 0) {
+      await this.eventChain;
+      const events = await this.options.storage.listEvents();
+      const pending = queued.flatMap((item) => (item.from === "human" ? [item.text] : []));
+      for (let i = events.length - 1; i >= 0 && messages.length < recent; i -= 1) {
+        const event = events[i]!;
+        if (event.type === "chat.cleared") break;
+        if (event.type !== "chat.message") continue;
+        const at = event.from === "human" ? pending.indexOf(event.text) : -1;
+        if (at >= 0) pending.splice(at, 1);
+        else messages.unshift({ from: event.from, text: event.text });
+      }
+    }
+    return formatSnapshot({
+      tasks: [...this.ledger.values()],
+      workers: [...this.live.values()].map((w) => w.info).filter(isOpen),
+      cards: [...this.cards.values()].filter((c) => c.status === "open").map((c) => ({ id: c.id, title: c.title })),
+      pullRequests: [...this.prs.values()].filter((pr) => pr.state === "open"),
+      messages,
+    });
+  }
+
+  /**
+   * Replaces the conductor's session with a fresh one: the next turn opens it with the brief and a snapshot.
+   * The human's chat is untouched. Only called between turns.
+   */
+  private async rollOverConductor(reason: "turns" | "context"): Promise<void> {
+    const conductor = this.conductor;
+    const old = conductor.session;
+    const turns = conductor.turns;
+    conductor.session = undefined;
+    conductor.resumeId = undefined;
+    conductor.first = true;
+    this.resetGrowth();
+    // A failure to close is not a reason to keep the long session, as with a clear.
+    await old?.close().catch(() => {});
+    if (conductor.clearing) return;
+    conductor.queue.unshift({ from: "system", text: rolloverNote(await this.conductorSnapshot(8, conductor.queue)) });
+    // Saved before the new session opens, so a restart from here on cannot resume the old one.
+    await this.saveConductor();
+    this.emit({ type: "conductor.rollover", turns, reason });
+  }
+
   private async openConductor(): Promise<AgentSession> {
     this.setConductorState("starting");
     const conductorProfile = this.profile(this.options.conductorProfile!);
@@ -4177,6 +4322,9 @@ export class Gateway {
                 this.emit({ type: "chat.delta", text: "\n" });
               }
               this.emit({ type: "conductor.tool", title: update.title, status: update.status });
+            } else if (update.kind === "usage") {
+              this.conductor.contextUsed = update.usage.contextUsed ?? this.conductor.contextUsed;
+              this.conductor.contextSize = update.usage.contextSize ?? this.conductor.contextSize;
             }
           },
           onLog: () => {},
@@ -4185,6 +4333,8 @@ export class Gateway {
           onPermission: async (request) => {
             const forwarded = this.forwardedAllow(this.conductor.mcp, request);
             if (forwarded) return forwarded;
+            const refused = conductorMayNot(request);
+            if (refused) return refused;
             const mode = this.trustMode === "ask" ? "standard" : this.trustMode;
             const verdict = evaluatePermission(mode, request, this.options.blocklist ?? defaultBlocklist);
             return verdict === "card" ? { outcome: "cancelled", reason: "not available to the conductor" } : verdict;
@@ -4199,14 +4349,14 @@ export class Gateway {
       session = await start(resumeId).catch(() => undefined);
       this.conductor.first = !session;
       if (!session) {
-        // The earlier conversation is gone, so the new conductor is told where things stand.
-        const tasks = [...this.ledger.keys()];
-        this.conductor.queue.unshift({
-          from: "system",
-          text: `Tacet was restarted and your earlier conversation could not be restored. Call worker_list to see the workers that are still open${tasks.length ? `, and ledger_read for your notes on: ${tasks.join(", ")}` : ""}.`,
-        });
+        // The earlier conversation is gone, so the new conductor is given where things stand.
+        this.resetGrowth();
+        this.conductor.queue.unshift({ from: "system", text: lostConversationNote(await this.conductorSnapshot(8, this.conductor.queue)) });
       }
-    } else this.conductor.first = true;
+    } else {
+      this.conductor.first = true;
+      this.resetGrowth();
+    }
     session ??= await start();
     this.conductor.session = session;
     await this.saveConductor();
@@ -4226,6 +4376,12 @@ export class Gateway {
     const conductor = this.conductor;
     try {
       while (conductor.queue.length > 0 && !conductor.clearing) {
+        // A long session is replaced between turns, never during one; the new session below picks up the note this queues.
+        if ((conductor.session || conductor.resumeId) && !conductor.fresh) {
+          const reason = shouldRollOver(conductor, this.rollover, Date.now());
+          if (reason) await this.rollOverConductor(reason);
+          if (conductor.clearing) break;
+        }
         const session = conductor.session ?? (await this.openConductor());
         // A clear that began while the session was opening: what is queued waits for the new conversation.
         if (conductor.clearing) break;
@@ -4238,9 +4394,8 @@ export class Gateway {
         const items = conductor.queue.splice(0);
         conductor.activeRuns = new Set(items.map(runOf).filter((id): id is string => id !== undefined && this.runs.has(id)));
         if (conductor.fresh) {
-          const workers = [...this.live.values()].filter((w) => isOpen(w.info)).length;
-          const cards = [...this.cards.values()].filter((c) => c.status === "open").length;
-          items.unshift({ from: "system", text: newConversationNote(workers, cards) });
+          // The human asked for a new conversation, so the old messages are not replayed.
+          items.unshift({ from: "system", text: newConversationNote(await this.conductorSnapshot(0, items)) });
           conductor.fresh = false;
         }
         for (const text of conductor.notices.splice(0)) items.push({ from: "system", text });
@@ -4253,6 +4408,8 @@ export class Gateway {
         const { stopReason } = await Promise.race([session.prompt(prompt), died]);
         conductor.held = undefined;
         if (this.closing) return;
+        conductor.turns += 1;
+        conductor.lastTurnAt = Date.now();
         if (!conductor.clearing) await this.saveConductor();
         const reply = conductor.text.trim() || `(the conductor ended its turn with stop reason "${stopReason}" and no reply)`;
         this.emit({ type: "chat.message", from: "conductor", text: reply });

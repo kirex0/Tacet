@@ -250,7 +250,7 @@ test("the conductor resumes its session after a restart, or is told where things
   const prompt = world.starts[0]!.prompts[0]!;
   assert.match(prompt, /^You are the conductor in Tacet/);
   assert.match(prompt, /earlier conversation could not be restored/);
-  assert.match(prompt, /ledger_read for your notes on: SHOP-1/);
+  assert.match(prompt, /SHOP-1: Build the cart\n  phase: implementation\n  next step: merge the API worker\n  ruled out: client-side totals: rounding errors/);
   const entry = (await gateway.handleTool(conductor, "ledger_read", { task: "SHOP-1" })) as { nextStep: string; rejected: string[] };
   assert.equal(entry.nextStep, "merge the API worker");
   assert.deepEqual(entry.rejected, ["client-side totals: rounding errors"]);

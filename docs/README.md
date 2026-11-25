@@ -36,9 +36,6 @@ These describe open pull requests. They are written so the documentation is read
 | Feature | Pull request | Where it is documented |
 | --- | --- | --- |
 | Hosted mode: a public listener, sign-in through a site's own login, owners, company standards | [kirex0/Tacet#5](https://github.com/kirex0/Tacet/pull/5) | [Hosted mode](hosted-mode.md), and notes in [MCP servers](mcp-servers.md), [Rules and lessons](rules-and-lessons.md), [HTTP API](http-api.md#coming-with-hosted-mode) and [Commands](cli.md#flags) |
-| Conditions for one task | [kirex0/Tacet#6](https://github.com/kirex0/Tacet/pull/6) | [Workers](workers.md#conditions-for-one-task) |
-| Conductor rollover | [kirex0/Tacet#6](https://github.com/kirex0/Tacet/pull/6) | [How Tacet works](architecture.md#conductor-rollover) |
-| The conductor changes nothing itself | [kirex0/Tacet#6](https://github.com/kirex0/Tacet/pull/6) | [Trust modes](configuration.md#trust-modes) |
 
 When a pull request merges, remove its "Not merged yet" notes and its row here.
 
