@@ -105,6 +105,7 @@ The gateway is the only thing that holds state. The conductor and the workers ar
 | [Workflows, schedules and notifications](docs/automation.md) | Your agent's workflows, prompts on a timer, webhooks |
 | [MCP servers](docs/mcp-servers.md) | Giving workers tools, and deciding what they may call |
 | [Themes](docs/themes.md) | Choosing a look and writing your own |
+| [Hosted mode](docs/hosted-mode.md) | One gateway for people signed in through your own login |
 | [Configuration](docs/configuration.md) | Every setting, file and environment variable; trust modes |
 | [HTTP API](docs/http-api.md) | Every route, and the event stream |
 | [How Tacet works](docs/architecture.md) | Architecture, security, limitations |
@@ -113,7 +114,7 @@ The gateway is the only thing that holds state. The conductor and the workers ar
 ## Limitations
 
 - **Worktrees are not a sandbox.** They stop workers overwriting each other, not an agent running a command it is allowed to.
-- **Local and single-user.** The gateway listens on loopback only, and cards cannot be answered from another machine.
+- **Local unless you host it.** The gateway listens on loopback only, and cards cannot be answered from another machine. [Hosted mode](docs/hosted-mode.md) opens one gateway to people signed in through a login you already run; it is new and covers the server side only.
 - **macOS, Linux and agents other than Kiro and Claude Code are untested.**
 
 The full list is in [How Tacet works](docs/architecture.md#limitations), with the [security notes](docs/architecture.md#security).

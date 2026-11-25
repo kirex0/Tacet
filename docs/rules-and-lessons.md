@@ -34,7 +34,7 @@ The conductor tags each worker, and names its phase, when it starts one.
 
 Ask the conductor ("what rules are active?", "drop the Angular rule"), or use the Rules screen of the web GUI, which lists rules and lessons and can add and remove them. Rules are stored in `.tacet/rules.json`, which is meant to be committed so a team shares them.
 
-> **Not merged yet** ([kirex0/Tacet#5](https://github.com/kirex0/Tacet/pull/5)). A hosted gateway can add company rules from its server settings file. They are shown as the company's on the Rules screen, cannot be removed there, and are never written to `.tacet/rules.json`. See [Company standards](hosted-mode.md#company-standards).
+A hosted gateway can add company rules from its server settings file. They are shown as the company's on the Rules screen, cannot be removed there, and are never written to `.tacet/rules.json`. See [Company standards](hosted-mode.md#company-standards).
 
 ## Lessons
 

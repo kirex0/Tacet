@@ -141,7 +141,11 @@ test("after a clear the next chat starts a new session, briefed and told where t
   assert.notEqual(starts[1]!.sessionId, old.sessionId);
   const prompt = starts[1]!.prompts[0]!;
   assert.match(prompt, /^You are the conductor in Tacet/);
-  assert.match(prompt, /The human started a new conversation\. You have no memory of the earlier one\. There are 1 open workers and 1 open decision cards\./);
+  assert.match(prompt, /The human started a new conversation\. You have no memory of the earlier one/);
+  assert.match(prompt, /Open workers:\n- \S+: task KEEP-1/);
+  assert.match(prompt, /Open decision cards:\n- \S+: Pick a colour/);
+  assert.match(prompt, /ledger_read give the detail\./);
+  assert.doesNotMatch(prompt, /last messages of the conversation/, "the old messages are not replayed after a clear");
   assert.ok(prompt.indexOf("started a new conversation") < prompt.indexOf("[human] what now?"), "the note comes before the new messages");
   assert.doesNotMatch(prompt, /hello/);
   assert.equal(gateway.readWorker(worker.id).worker.state, "idle");

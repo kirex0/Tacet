@@ -4,11 +4,15 @@ import { AcpAdapter } from "./adapters/acp.js";
 import { detectChecks, type Check } from "./checks.js";
 import { defaultProfiles } from "./config.js";
 import type { AgentProfile } from "./core/types.js";
+import type { RolloverConfig } from "./conductor/snapshot.js";
 import type { NotifyOptions } from "./notify.js";
 import { defaultApprovalsFile, defaultUserMcpFile, type McpServerConfig } from "./mcp/registry.js";
 import { Gateway, type Budget, type PullRequestOptions, type ReviewPolicy, type Watch } from "./gateway.js";
 import type { TrustMode } from "./policy/trust.js";
 import { LocalTokenAuth } from "./providers/auth.js";
+import { HostedAuth } from "./providers/hosted-auth.js";
+import { EnvSecrets } from "./providers/secrets.js";
+import { forgetSecretEnv, loadServerSettings, type ServerSettings } from "./server/settings.js";
 import { LocalProcessRunner } from "./providers/runner.js";
 import { appearancePath, ThemeStore } from "./theme/store.js";
 import { SqliteStorage } from "./providers/sqlite.js";
@@ -17,7 +21,7 @@ import { MemoryStorage, type StorageProvider } from "./providers/storage.js";
 /** The project's `.tacet/config.json`. Every field is optional; flags on the command line win. */
 export interface ProjectConfig {
   conductor?: string;
-  /** Agent profile for workers, or "ask" to be asked on a card when several are set up. */
+  /** Agent profile for workers, "ask" to be asked on a card when several are set up, or "auto" to let the conductor and Tacet choose per task. */
   worker?: string;
   trust?: TrustMode;
   /** Model the conductor runs on: an id the agent offers, or a loose name such as "sonnet". Default: the agent's own. */
@@ -43,6 +47,12 @@ export interface ProjectConfig {
    * A limit of 0 turns that test off.
    */
   watch?: Watch;
+  /**
+   * When the conductor's session is replaced by a fresh one while it is idle: after `turns` turns (default 40) or when
+   * `contextPercent` of the agent's context window is in use (default 70), once `idleMinutes` (default 20) have passed
+   * since its last turn. A limit of 0 turns that test off; turns and contextPercent both 0 turn rollover off.
+   */
+  conductorRollover?: Partial<RolloverConfig>;
   /**
    * Independent review of finished work. mode "optional" (default): the conductor asks for one when it judges
    * the work needs it. "required": nothing is merged without an approving review. "off": no reviews.
@@ -102,6 +112,8 @@ export interface Flags {
   memory?: boolean;
   /** Set on the process `tacet start` leaves running. */
   detached?: boolean;
+  /** The server settings file that turns on hosted mode. */
+  serverConfig?: string;
 }
 
 const camel = (name: string) => name.replace(/-([a-z])/g, (_, c: string) => c.toUpperCase());
@@ -114,7 +126,7 @@ export function parseFlags(argv: string[]): { flags: Flags; rest: string[] } {
     const arg = argv[i]!;
     if (arg === "--memory") flags.memory = true;
     else if (arg === "--detached") flags.detached = true;
-    else if (/^--(conductor|worker|trust|cwd|port|conductor-model)$/.test(arg) && argv[i + 1] !== undefined) flags[camel(arg.slice(2))] = argv[++i]!;
+    else if (/^--(conductor|worker|trust|cwd|port|conductor-model|server-config)$/.test(arg) && argv[i + 1] !== undefined) flags[camel(arg.slice(2))] = argv[++i]!;
     else rest.push(arg);
   }
   return { flags: flags as Flags, rest };
@@ -123,8 +135,9 @@ export function parseFlags(argv: string[]): { flags: Flags; rest: string[] } {
 export interface Resolved {
   projectRoot: string;
   conductor: string;
-  /** Undefined means: ask the human when several agents are set up. */
+  /** Undefined means no fixed agent: ask the human, or let Tacet pick, as workerMode says. */
   worker: string | undefined;
+  workerMode: "auto" | "ask" | "fixed";
   workerLabel: string;
   trust: TrustMode;
   profiles: AgentProfile[];
@@ -139,7 +152,8 @@ export function resolveSettings(flags: Flags): Resolved {
   return {
     projectRoot,
     conductor,
-    worker: workerSetting === "ask" ? undefined : workerSetting,
+    worker: workerSetting === "ask" || workerSetting === "auto" ? undefined : workerSetting,
+    workerMode: workerSetting === "auto" ? "auto" : workerSetting === "ask" ? "ask" : "fixed",
     workerLabel: workerSetting,
     trust: (flags.trust ?? config.trust ?? "standard") as TrustMode,
     profiles: mergeProfiles(config.profiles),
@@ -147,9 +161,26 @@ export function resolveSettings(flags: Flags): Resolved {
   };
 }
 
-/** Builds the gateway the way every command line entry point does: local providers, project config, then flags. */
-export function createGateway(flags: Flags): { gateway: Gateway; settings: Resolved; token: string } {
+/**
+ * The server settings file named by the flag, else by TACET_SERVER_CONFIG. Undefined means local mode.
+ * An empty flag is a mistake, not a request for local mode or for the variable's file.
+ */
+export function serverConfigPath(flags: Flags, env: NodeJS.ProcessEnv = process.env): string | undefined {
+  if (flags.serverConfig === "") throw new Error("--server-config needs the path of a server settings file");
+  return flags.serverConfig || env.TACET_SERVER_CONFIG || undefined;
+}
+
+/**
+ * Builds the gateway the way every command line entry point does: local providers, project config, then flags.
+ * Hosted mode comes only from a server settings file, and only when the caller asks for it.
+ */
+export function createGateway(flags: Flags, options: { hosted?: boolean } = {}): { gateway: Gateway; settings: Resolved; token: string; server?: ServerSettings } {
   const settings = resolveSettings(flags);
+  const file = options.hosted ? serverConfigPath(flags) : undefined;
+  // Read first, so a settings error is raised before anything is opened or started.
+  const server = file ? loadServerSettings(file) : undefined;
+  // This is the serving process: no agent, check or MCP server it starts is handed the secrets' variables. That stops inheritance only; same-account processes can still read them.
+  if (server) forgetSecretEnv(server);
   const { config } = settings;
   const storage: StorageProvider = flags.memory ? new MemoryStorage() : new SqliteStorage(databasePath(settings.projectRoot));
   const auth = new LocalTokenAuth();
@@ -171,11 +202,13 @@ export function createGateway(flags: Flags): { gateway: Gateway; settings: Resol
     trustMode: settings.trust,
     conductorProfile: settings.conductor,
     defaultWorkerProfile: settings.worker,
+    workerMode: settings.workerMode === "auto" ? "auto" : "ask",
     conductorModel: flags.conductorModel ?? config.conductorModel,
     modelAliases: config.modelAliases,
     // Not set for --memory: a throwaway run must not write the project's config.
     configFile: flags.memory ? undefined : configPath(settings.projectRoot),
-    port: Number(flags.port ?? process.env.TACET_PORT ?? config.port ?? 4747),
+    // Hosted mode puts the loopback listener on any free port and takes the public port from the server settings only.
+    ...(server ? {} : { port: Number(flags.port ?? process.env.TACET_PORT ?? config.port ?? 4747) }),
     maxWorkers: config.maxWorkers,
     alwaysHuman: config.alwaysHuman,
     budget: config.budget,
@@ -183,6 +216,7 @@ export function createGateway(flags: Flags): { gateway: Gateway; settings: Resol
     checkTimeoutMs: config.checkTimeoutSeconds ? config.checkTimeoutSeconds * 1000 : undefined,
     maxFixRounds: config.maxFixRounds,
     watch: config.watch,
+    conductorRollover: config.conductorRollover,
     review: config.review,
     pr: config.pullRequests,
     mcp: config.mcp,
@@ -190,6 +224,16 @@ export function createGateway(flags: Flags): { gateway: Gateway; settings: Resol
     mcpApprovalsFile: defaultApprovalsFile(),
     // An address in the environment is enough to turn notifications on.
     notify: config.notify ?? (process.env.TACET_NOTIFY_URL ? {} : undefined),
+    ...(server
+      ? {
+          server,
+          publicAuth: new HostedAuth({ issuers: server.issuers, owners: server.owners, sessionSecret: server.sessionSecret, publicUrl: server.publicUrl }),
+          secrets: new EnvSecrets(),
+          standardMcp: server.standardMcp,
+          mcpSources: server.mcpSources,
+          standardRules: server.standardRules,
+        }
+      : {}),
   });
-  return { gateway, settings, token: auth.token };
+  return { gateway, settings, token: auth.token, ...(server ? { server } : {}) };
 }

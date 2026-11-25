@@ -39,7 +39,7 @@ Flags override the config file:
 | `--cwd <dir>` | Project to work on (default: current folder) |
 | `--port <n>` | Port for the API and GUI (default 4747) |
 | `--memory` | Keep nothing on disk |
-| `--server-config <file>` | Hosted mode for `serve` and `start`, from this server settings file. Not merged yet; see [Hosted mode](hosted-mode.md). |
+| `--server-config <file>` | Hosted mode for `serve` and `start`, from this server settings file (or `TACET_SERVER_CONFIG`). See [Hosted mode](hosted-mode.md). |
 
 The port can also be set with the `TACET_PORT` environment variable or `port` in the config file; the flag wins, then the variable. Every environment variable Tacet reads is listed under [Configuration](configuration.md#environment-variables).
 

@@ -22,6 +22,7 @@ Start with `tacet doctor`. It checks that each agent profile is installed, start
 | A card asks which agent to use every time | `worker` is `ask` and several agents are ready | Set `worker` to a profile name, or to `auto` |
 | "several agents are available; name a profile" | The same, when no one can be asked | The same |
 | A worker fails because its agent is full | The profile's `maxWorkers` is reached and the work was sent there by name or by a rule | Raise the limit, or let `auto` choose |
+| A worker failed with "is not logged in" or an authentication error halfway through | The agent's login expired while Tacet was running | Log in to the agent again (`claude`, or the agent's own sign-in). The work is kept in the worker's worktree. Ask the conductor to hand it to another agent, or back to the same one once you are logged in (`worker_handoff`). Tacet passes over that agent for new work until one of its workers finishes a turn. |
 | A model name is refused | Nothing the agent offers matches it | The message lists what the agent offers. Add a name of your own under `modelAliases`. |
 
 ## Workers

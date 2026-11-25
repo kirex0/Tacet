@@ -321,3 +321,21 @@ test("after the quiet spell he falls asleep with one repaint, and a key wakes hi
     ui.stop();
   }
 });
+
+test("a sleep timer that fires a moment early is set again, so he still falls asleep", async () => {
+  // Node can fire a timer a millisecond before the clock says it is due. Here every timer near the quiet spell does, by 3 ms.
+  const real = globalThis.setTimeout;
+  globalThis.setTimeout = ((run: () => void, ms?: number) => real(run, ms !== undefined && ms > 450 && ms <= 600 ? ms - 3 : ms)) as typeof setTimeout;
+  try {
+    const ui = await mount([], { sleepAfterMs: 600, whole: true });
+    try {
+      const mark = ui.out.text.length;
+      await sleep(500);
+      assert.ok(drawnSince(ui, mark).includes("┣━-━-━┫ zZ"), "asleep with his z's");
+    } finally {
+      ui.stop();
+    }
+  } finally {
+    globalThis.setTimeout = real;
+  }
+});

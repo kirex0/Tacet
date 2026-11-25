@@ -73,7 +73,7 @@ Check runs are done one at a time across workers, since test suites often share 
 
 ### Conditions for one task
 
-> **Not merged yet.** This section describes [kirex0/Tacet#6](https://github.com/kirex0/Tacet/pull/6). The GUI and the terminal UI do not show the results yet.
+> The GUI and the terminal UI do not show the results yet.
 
 Your checks are the same for every task. The conductor can also state what "done" means for one worker, when starting it. Tacet checks these itself when the worker reports done. It never runs a command for them; it only looks at files.
 

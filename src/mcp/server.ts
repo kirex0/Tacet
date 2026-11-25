@@ -50,7 +50,7 @@ if (role === "conductor") {
       inputSchema: {
         task: z.string().describe("Short task id or title, e.g. a ticket key"),
         brief: z.string().describe("Complete instructions for the worker"),
-        profile: z.string().optional().describe("Agent profile to use; omit to let rules or the human decide"),
+        profile: z.string().optional().describe("Agent profile to use; omit to let rules, the human's default or Tacet decide"),
         tags: z.array(z.string()).optional().describe('What kind of work this is, e.g. ["frontend", "angular"]'),
         phase: z.string().optional().describe('"analysis", "implementation" or "review"'),
         command: z
@@ -59,6 +59,18 @@ if (role === "conductor") {
           .describe('A workflow command of the agent to run, such as "/review". The brief becomes its arguments. See workflow_list.'),
         model: z.string().optional().describe('The model to run, as the human said it, such as "fable" or "sonnet". Tacet works out the exact id. Omit unless the human named one.'),
         mcp: z.array(z.string()).optional().describe(mcpField("worker")),
+        accept: z
+          .array(
+            z.object({
+              file: z.string().optional().describe('A path, relative to the worker\'s directory, that must exist as a file, such as "docs/plan.md"'),
+              changed: z.string().optional().describe('A glob; at least one file the worker changed must match it, such as "src/auth/**"'),
+              only: z.array(z.string()).optional().describe('1 to 20 globs; every file the worker changed must match one of them'),
+            }),
+          )
+          .min(1)
+          .max(10)
+          .optional()
+          .describe("What must be true for this task to count as done, checked by Tacet itself when the worker reports done. Each item has exactly one of file, changed or only. Omit unless the project's checks cannot judge the result."),
       },
     },
     (args) => call("worker_start", args),
@@ -100,6 +112,19 @@ if (role === "conductor") {
       inputSchema: { worker_id: z.string() },
     },
     (args) => call("worker_read", args),
+  );
+  server.registerTool(
+    "worker_handoff",
+    {
+      description:
+        "Continue a failed or stopped worker's task on another agent. The new worker gets the same task, brief and tools, works in the old worker's worktree and branch when it still exists, and is told to finish and not start over. Stop an open worker first. Returns the new worker_id.",
+      inputSchema: {
+        worker_id: z.string().describe("The worker that failed or was stopped"),
+        profile: z.string().optional().describe("The agent to continue on. It may be the same agent, to retry after the human logged in again. Omit to let Tacet pick another one."),
+        note: z.string().optional().describe("Anything the next agent should know, added to the handover"),
+      },
+    },
+    (args) => call("worker_handoff", args),
   );
   server.registerTool(
     "worker_send",

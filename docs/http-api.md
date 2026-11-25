@@ -109,10 +109,8 @@ See [Themes](themes.md).
 | `POST /v1/shutdown` | Asks the gateway to stop cleanly. `tacet stop` uses it. |
 | `GET /auth/<code>` | Trades a sign-in link's code for the session cookie and redirects to the GUI. Works once. |
 
-## Coming with hosted mode
-
-> **Not merged yet** ([kirex0/Tacet#5](https://github.com/kirex0/Tacet/pull/5)).
+## Who did what, and hosted mode
 
 - `GET /v1/meta` needs no sign-in and returns the API version and the mode (`local` or `hosted`).
-- Events caused by an API request carry an `actor` (`{ "userId": "local" }` locally), and three event types are added: `worker.message`, `worker.stop_requested` and `conductor.interrupt_requested`.
+- Events caused by an API request carry an `actor` (`{ "userId": "local" }` locally), and these event types record a request: `worker.message`, `worker.stop_requested` and `conductor.interrupt_requested`. A hosted gateway also records each sign-in as `session.started`.
 - A hosted gateway adds `POST /v1/passes`, `POST /v1/session/end`, `GET <base>/healthz` and the `/auth/login` and `/auth/callback` routes. See [Hosted mode](hosted-mode.md).

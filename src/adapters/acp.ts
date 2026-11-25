@@ -111,6 +111,42 @@ export function readModels(shape: unknown): { optionId?: string; models: ModelCh
   return undefined;
 }
 
+/**
+ * Reads an agent's session modes out of a new-session response, the way readModels reads models: a config option in the
+ * "mode" category (the value ids are the modes), or the older `modes` list with its own set_mode method.
+ * Returns undefined when the message says nothing about modes.
+ */
+export function readModes(shape: unknown): { optionId?: string; current?: string; modes: string[] } | undefined {
+  const text = (value: unknown): string | undefined => (typeof value === "string" && value.trim() ? value.trim() : undefined);
+  const source = (shape ?? {}) as {
+    modes?: { currentModeId?: unknown; availableModes?: Array<{ id?: unknown }> } | null;
+    configOptions?: Array<{ id?: unknown; category?: unknown; currentValue?: unknown; options?: unknown }> | null;
+  };
+  const option = source.configOptions?.find((o) => o.category === "mode" || o.id === "mode");
+  if (option) {
+    const modes: string[] = [];
+    const add = (entry: { value?: unknown }) => {
+      const id = text(entry.value);
+      if (id && !modes.includes(id)) modes.push(id);
+    };
+    for (const entry of Array.isArray(option.options) ? (option.options as Array<Record<string, unknown>>) : []) {
+      if (Array.isArray(entry.options)) for (const inner of entry.options as Array<Record<string, unknown>>) add(inner);
+      else add(entry);
+    }
+    return { optionId: text(option.id) ?? "mode", current: text(option.currentValue), modes };
+  }
+  const listed = source.modes?.availableModes;
+  if (Array.isArray(listed)) {
+    const modes: string[] = [];
+    for (const entry of listed) {
+      const id = text(entry?.id);
+      if (id && !modes.includes(id)) modes.push(id);
+    }
+    return { current: text(source.modes?.currentModeId), modes };
+  }
+  return undefined;
+}
+
 type SchemaOption = { const?: unknown; title?: unknown; description?: unknown };
 type SchemaProperty = { type?: unknown; title?: unknown; description?: unknown; oneOf?: SchemaOption[]; enum?: unknown[]; items?: { anyOf?: SchemaOption[]; enum?: unknown[] } };
 
@@ -143,9 +179,17 @@ export function readFormQuestion(message: string, schema: unknown): AgentQuestio
   return { message, fields };
 }
 
+/**
+ * Whether a failed start means the command itself is missing. Only a failed spawn or the shell saying so counts:
+ * a bare "not found" in stderr can be the agent's own error (a missing native binary, a missing file).
+ */
+export function commandMissing(spawnFailed: boolean, stderr: string): boolean {
+  return spawnFailed || /is not recognized as an internal or external command|: command not found/i.test(stderr) || (/ENOENT/.test(stderr) && /spawn/i.test(stderr));
+}
+
 /** Drives any agent that speaks the Agent Client Protocol over stdio. */
 export class AcpAdapter implements AgentAdapter {
-  async start({ profile, cwd, runner, hooks, mcpServers = [], model, resumeSessionId, awaitModels }: StartSessionOptions): Promise<AgentSession> {
+  async start({ profile, cwd, runner, hooks, mcpServers = [], model, mode, resumeSessionId, awaitModels }: StartSessionOptions): Promise<AgentSession> {
     const proc = await runner.start({
       command: profile.command,
       args: profile.args ?? [],
@@ -219,9 +263,13 @@ export class AcpAdapter implements AgentAdapter {
       );
     });
     diedEarly.catch(() => {});
+    let gone = false;
+    void proc.exited.then(() => (gone = true));
 
     let sessionId: string;
     let resume = false;
+    // What the agent is in once start is done; stays unset for an agent that announces no modes.
+    let currentMode: string | undefined;
     const selectModel = (id: string): Promise<unknown> =>
       modelOption
         ? connection.agent.request("session/set_config_option", { sessionId, configId: modelOption, value: id })
@@ -262,6 +310,27 @@ export class AcpAdapter implements AgentAdapter {
         sessionId = created.sessionId;
       }
 
+      // Before the model: the mode is what makes the agent's permission requests reach Tacet, so it comes first.
+      const modes = readModes(session);
+      currentMode = modes?.current;
+      if (mode && mode !== modes?.current) {
+        try {
+          if (modes?.optionId && modes.modes.includes(mode)) {
+            await Promise.race([connection.agent.request("session/set_config_option", { sessionId, configId: modes.optionId, value: mode }), diedEarly]);
+            currentMode = mode;
+          } else if (!modes?.optionId && modes?.modes.includes(mode)) {
+            await Promise.race([connection.agent.request("session/set_mode", { sessionId, modeId: mode }), diedEarly]);
+            currentMode = mode;
+          } else {
+            hooks.onLog(`tacet: ${profile.agent} does not offer session mode "${mode}"; its own mode stays`);
+          }
+        } catch (error) {
+          // An agent that died is the start's failure; a refused mode is only worth a line.
+          if (gone) throw error;
+          hooks.onLog(`tacet: ${profile.agent} does not offer session mode "${mode}"; its own mode stays`);
+        }
+      }
+
       takeModels(session);
       // The list may still be on its way. Wait for it only when it is needed: to select a model, or to read the list.
       if (availableModels.length === 0 && (model || awaitModels)) {
@@ -283,16 +352,19 @@ export class AcpAdapter implements AgentAdapter {
       const exit = await proc.exited;
       const stderr = stderrTail.join(" ");
       let message = error instanceof Error ? error.message : String(error);
-      if (exit.error || /not recognized|not found|ENOENT/i.test(stderr)) {
+      if (commandMissing(Boolean(exit.error), stderr)) {
         message = `"${profile.command}" is not installed or not on PATH`;
       } else if (exit.code !== null && exit.code !== 0) {
         message = `agent exited with code ${exit.code} during startup${stderr ? `: ${stderr}` : ""}`;
+      } else if (stderr) {
+        message = `agent failed during startup: ${message}: ${stderr.slice(-500)}`;
       }
       throw new Error(needsLogin ? `${message} (the agent reports that it needs a login)` : message);
     }
 
     return {
       sessionId,
+      mode: currentMode,
       capabilities: { resume, needsLogin },
       availableModels,
       models,

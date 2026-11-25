@@ -309,8 +309,10 @@ test("a workflow worker is told about its servers too", async () => {
   const w = world();
   const g = await open(w, { mock: server({}, { description: "Mock things" }) });
   await start(g, { mcp: ["mock"], command: "/review" });
-  await until(() => w.agent.sessions[0]?.prompts[0] !== undefined, "the first message");
-  const brief = w.agent.sessions[0]!.prompts[0]!;
+  // A workflow start may first open a throwaway session to see who offers the command; the worker's is the one that gets a prompt.
+  const prompted = () => w.agent.sessions.find((s) => s.prompts[0] !== undefined);
+  await until(() => prompted() !== undefined, "the first message");
+  const brief = prompted()!.prompts[0]!;
   assert.ok(brief.startsWith("/review "));
   assert.match(brief, /Tools from these MCP servers are also available to you: mock \(Mock things\)/);
 });
@@ -500,7 +502,7 @@ test("mcp_list describes each server and never carries tool schemas", async () =
   await ready(g, "mock");
   const listed = (await g.handleTool(conductor, "mcp_list", {})) as { servers: Array<Record<string, unknown>> };
   const mockRow = listed.servers.find((s) => s.name === "mock")!;
-  assert.deepEqual(mockRow, { name: "mock", description: "Mock things", runs: "gateway", status: "ready", reason: null, attach: { tags: ["data"] }, roles: ["worker"], tool_count: 2 });
+  assert.deepEqual(mockRow, { name: "mock", description: "Mock things", source: "user", runs: "gateway", status: "ready", reason: null, attach: { tags: ["data"] }, roles: ["worker"], tool_count: 2 });
   const broken = listed.servers.find((s) => s.name === "broken")!;
   assert.deepEqual([broken.status, broken.reason, broken.tool_count], ["unavailable", "TACET_TEST_SURELY_UNSET_VARIABLE is not set", 0]);
   const raw = JSON.stringify(listed);

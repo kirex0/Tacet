@@ -6,12 +6,24 @@ export interface AgentProfile {
   command: string;
   args?: string[];
   env?: Record<string, string>;
+  /** Names of secrets passed to the agent as environment variables. */
+  secrets?: string[];
   /** Shown by `tacet doctor` when the command is not installed. */
   installHint?: string;
   /** A workflow command, such as "/sdlc", that every worker on this profile is started with. */
   entry?: string;
   /** Capability tags used for routing, e.g. "frontend", "backend". */
   tags?: string[];
+  /** One line on what this agent is, shown to the conductor when it chooses an agent. */
+  description?: string;
+  /** At most this many workers open on this profile at once. Unset: only the global limit applies. */
+  maxWorkers?: number;
+  /**
+   * The agent's own session mode Tacet selects when a session opens, so that its permission requests reach Tacet
+   * (an agent in an auto-approving mode of its own never sends one). A string applies to every trust mode; an object is
+   * looked up by Tacet's trust mode, and a missing key leaves the agent's mode alone. Unset: leave it alone.
+   */
+  sessionMode?: string | Partial<Record<"ask" | "standard" | "trust", string>>;
 }
 
 /**
@@ -36,6 +48,23 @@ export interface CheckResult {
 }
 
 /**
+ * What the conductor says "done" means for one worker, checked by the gateway and never by running anything.
+ * - file: this path exists in the worker's working directory.
+ * - changed: at least one file the worker changed matches the glob.
+ * - only: every file the worker changed matches at least one of the globs.
+ */
+export type AcceptCondition = { file: string } | { changed: string } | { only: string[] };
+
+/** What the gateway found for one condition. */
+export interface AcceptResult {
+  /** The condition in words, such as "file docs/plan.md exists". */
+  condition: string;
+  passed: boolean;
+  /** Why it failed. */
+  detail?: string;
+}
+
+/**
  * The gateway's own finding on a worker's branch, as opposed to the worker's account of it.
  * - passed / failed: the project's checks were run.
  * - skipped: there was nothing to check, for the reason in `note`.
@@ -44,6 +73,8 @@ export interface CheckResult {
 export interface Verification {
   status: "running" | "passed" | "failed" | "skipped" | "none";
   checks: CheckResult[];
+  /** One result per acceptance condition the worker was started with. Absent when it had none. */
+  acceptance?: AcceptResult[];
   note?: string;
   at: string;
 }
@@ -98,6 +129,8 @@ export interface WorkerInfo {
   stopping?: boolean;
   /** The gateway's latest check of this worker's branch. */
   verification?: Verification;
+  /** What "done" means for this worker, as the conductor stated it when starting it. */
+  accept?: AcceptCondition[];
   /** How many times failing checks have been sent back to this worker to fix. */
   fixRounds?: number;
   /** What the conductor asked this worker to do, shortened. A reviewer is told this. */
@@ -114,6 +147,10 @@ export interface WorkerInfo {
   stuck?: Stuck;
   /** What the agent last reported about its own consumption, when it reports any. */
   usage?: WorkerUsage;
+  /** The worker this one's work was handed to, when it stopped and another agent took it over. */
+  handedTo?: string;
+  /** The worker whose work this one took over. It may share that worker's worktree and branch. */
+  continues?: string;
 }
 
 export interface WorkerUsage {
@@ -205,6 +242,8 @@ export interface Rule {
   agent?: string;
   model?: string;
   createdAt: string;
+  /** Set on rules the deployer fixed. */
+  source?: "company";
 }
 
 export interface CardOption {
@@ -336,13 +375,15 @@ export interface McpServerInfo {
   name: string;
   description: string;
   runs: "gateway" | "agent";
-  /** Which file declared it. The project wins over the user file. */
-  source: "project" | "user";
+  /** Where it was declared: the deployer's settings, the project or the user file. The company's wins over both, and the project over the user file. */
+  source: "company" | "project" | "user";
   status: McpStatus;
   reason?: string;
   attach?: "always" | { tags: string[] };
   roles: Array<"conductor" | "worker">;
   toolCount: number;
+  /** Variables the person must supply themselves, never a shared value. */
+  personalSecrets?: string[];
 }
 
 export type ConductorState = "off" | "starting" | "idle" | "thinking" | "failed";
@@ -359,10 +400,10 @@ export type GatewayEventBody =
   | { type: "worker.stuck"; workerId: string; stuck?: Stuck }
   | { type: "worker.review"; workerId: string; review?: Review }
   | { type: "pr.changed"; pr: PullRequest; note: string }
-  | { type: "schedule.changed"; schedules: ScheduleInfo[] }
+  | { type: "schedule.changed"; schedules: ScheduleInfo[]; actor?: Actor }
   | { type: "schedule.ran"; name: string; run: string }
-  | { type: "schedule.run"; run: ScheduleRun }
-  | { type: "models.changed"; models: ModelSettings }
+  | { type: "schedule.run"; run: ScheduleRun; actor?: Actor }
+  | { type: "models.changed"; models: ModelSettings; actor?: Actor }
   | { type: "mcp.status"; server: string; status: McpStatus; reason?: string }
   /** One MCP tool call that reached a decision. Never carries arguments or results. */
   | { type: "mcp.call"; caller: string; server: string; tool: string; decision: "allowed" | "carded" | "denied"; ms: number; isError: boolean }
@@ -373,18 +414,33 @@ export type GatewayEventBody =
   | { type: "worker.ended"; worker: WorkerInfo }
   | { type: "worker.recovered"; worker: WorkerInfo; how: "resumed" | "restarted" }
   | { type: "gateway.restarted"; workers: number; openCards: number }
-  | { type: "chat.message"; from: "human" | "conductor"; text: string }
+  | { type: "chat.message"; from: "human" | "conductor"; text: string; actor?: Actor }
   | { type: "chat.delta"; text: string }
   | { type: "chat.block"; block: ChatBlock }
   /** The human started a new conversation. The conductor remembers nothing before this point. */
-  | { type: "chat.cleared" }
+  | { type: "chat.cleared"; actor?: Actor }
+  /** Tacet replaced a long, idle conductor session with a fresh one. The chat is not cleared; the human sees no break. */
+  | { type: "conductor.rollover"; turns: number; reason: "turns" | "context" }
   | { type: "conductor.tool"; title: string; status?: string }
   | { type: "conductor.state"; state: ConductorState; error?: string }
   | { type: "card.raised"; card: Card }
-  | { type: "card.resolved"; card: Card }
-  | { type: "rule.changed"; rules: Rule[] }
+  | { type: "card.resolved"; card: Card; actor?: Actor }
+  | { type: "rule.changed"; rules: Rule[]; actor?: Actor }
   | { type: "question.asked"; workerId: string; questionId: string; text: string; category: string; route: "card" | "conductor" }
-  | { type: "question.answered"; workerId: string; questionId: string; by: "human" | "conductor"; answer: string };
+  | { type: "question.answered"; workerId: string; questionId: string; by: "human" | "conductor"; answer: string; actor?: Actor }
+  /** A person sent a worker a message directly, through the API. */
+  | { type: "worker.message"; workerId: string; text: string; actor?: Actor }
+  /** A person asked for a worker to be stopped, through the API. */
+  | { type: "worker.stop_requested"; workerId: string; now: boolean; actor?: Actor }
+  | { type: "conductor.interrupt_requested"; actor?: Actor }
+  /** Someone signed in: a pass was issued for them, or the redirect sign-in completed. */
+  | { type: "session.started"; method: "pass" | "login"; actor: Actor };
+
+/** The person behind a change that came through the API. Never set for the conductor, a worker, a timer or recovery. */
+export interface Actor {
+  userId: string;
+  name?: string;
+}
 
 /** Every event carries a sequence number so a client can resume from the last one it saw. */
 export type GatewayEvent = GatewayEventBody & { seq: number; at: string };

@@ -594,8 +594,15 @@ export function App({ gateway, title, initialMessages = [], openUrl, caps, backg
   const resting = mascotNow === "waiting";
   useEffect(() => {
     if (!resting) return;
-    const timer = setTimeout(() => setNudge((n) => n + 1), Math.max(0, quietSince + sleepAfterMs - Date.now()));
-    timer.unref();
+    const due = quietSince + sleepAfterMs;
+    let timer: ReturnType<typeof setTimeout>;
+    // A timer can fire a millisecond before the clock says it is due. A repaint then would find him still awake and
+    // nothing would try again, so an early timer waits out the rest.
+    const arm = () => {
+      timer = setTimeout(() => (Date.now() < due ? arm() : setNudge((n) => n + 1)), Math.max(0, due - Date.now()));
+      timer.unref();
+    };
+    arm();
     return () => clearTimeout(timer);
   }, [resting, quietSince, sleepAfterMs]);
   // The longest line that fits beside what is typed. The README lists everything either way; the shorter ones drop the status and with it the mascot.

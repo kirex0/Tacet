@@ -40,9 +40,15 @@ export interface McpServerConfig {
   /** How long one call may run. Default 120. */
   timeoutSeconds?: number;
   enabled?: boolean;
+  /** Names from this entry's ${env:...} references that must come from the person, never a shared value. */
+  personalSecrets?: string[];
 }
 
-export type McpSource = "project" | "user";
+/** Where an entry was declared: the deployer's server settings, the project's config or the person's own file. */
+export type McpSource = "company" | "project" | "user";
+
+/** Which declarations a hosted server lets through: everything, the company's and the project's, or the company's alone. */
+export type McpSources = "all" | "company-and-project" | "company-only";
 
 export interface McpDeclaration {
   name: string;
@@ -53,12 +59,20 @@ export interface McpDeclaration {
   problem?: string;
   /** Shown even for an invalid entry when the file gave a usable one. */
   description: string;
+  /** Set when the entry may not run, whatever its own validity. */
+  blocked?: "overridden" | "not_allowed";
 }
+
+/** What a blocked declaration's listing says instead of a status of its own. */
+export const BLOCKED_REASONS: Record<NonNullable<McpDeclaration["blocked"]>, string> = {
+  overridden: "the company's server of the same name is used instead",
+  not_allowed: "this deployment only runs MCP servers the company set up",
+};
 
 export const RESERVED_MCP_NAMES = ["tacet-worker", "tacet-conductor"];
 export const MCP_NAME = /^[a-z0-9][a-z0-9-]{0,30}$/;
 
-const FIELDS = ["description", "command", "args", "env", "url", "headers", "runs", "roles", "attach", "tools", "concurrency", "timeoutSeconds", "enabled"];
+const FIELDS = ["description", "command", "args", "env", "url", "headers", "runs", "roles", "attach", "tools", "concurrency", "timeoutSeconds", "enabled", "personalSecrets"];
 const RULE_LISTS = ["allow", "card", "deny", "readOnly"];
 
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
@@ -116,6 +130,11 @@ export function validateMcpEntry(name: string, raw: unknown): { config: McpServe
     return bad("timeoutSeconds", "must be a number of seconds greater than 0");
   }
   if (raw.enabled !== undefined && typeof raw.enabled !== "boolean") return bad("enabled", "must be true or false");
+  if (raw.personalSecrets !== undefined) {
+    if (!isStringList(raw.personalSecrets)) return bad("personalSecrets", "must be a list of names");
+    const reads = envReferences(raw as unknown as McpServerConfig);
+    if (raw.personalSecrets.some((name) => !reads.includes(name))) return bad("personalSecrets", "may only name variables the entry reads through ${env:NAME}");
+  }
   return { config: raw as unknown as McpServerConfig };
 }
 
@@ -129,17 +148,26 @@ export interface McpDeclarations {
   fileProblems: string[];
 }
 
-/** Reads both files and merges them: a project entry replaces a user entry of the same name, valid or not. */
-export function loadMcpDeclarations(project: unknown, userFile: string): McpDeclarations {
+const SOURCE_ORDER: McpSource[] = ["company", "project", "user"];
+
+/**
+ * Reads the user file, the project's entries and, when given, the company's, and returns every
+ * declaration. Without the company's, a project entry replaces a user entry of the same name, valid
+ * or not. A company entry is kept beside any project or user entry of its name, which is marked
+ * `blocked: "overridden"`; `sources` marks the declarations a deployment does not let run.
+ */
+export function loadMcpDeclarations(project: unknown, userFile: string, company?: { entries: Record<string, unknown>; sources: McpSources }): McpDeclarations {
   const fileProblems: string[] = [];
   const byName = new Map<string, McpDeclaration>();
+  const companyByName = new Map<string, McpDeclaration>();
 
+  const read = (name: string, raw: unknown, source: McpSource): McpDeclaration => {
+    const checked = validateMcpEntry(name, raw);
+    const description = isObject(raw) && typeof raw.description === "string" ? raw.description.trim() : "";
+    return "config" in checked ? { name, source, config: checked.config, description } : { name, source, problem: checked.problem, description };
+  };
   const take = (entries: Record<string, unknown>, source: McpSource) => {
-    for (const [name, raw] of Object.entries(entries)) {
-      const checked = validateMcpEntry(name, raw);
-      const description = isObject(raw) && typeof raw.description === "string" ? raw.description.trim() : "";
-      byName.set(name, "config" in checked ? { name, source, config: checked.config, description } : { name, source, problem: checked.problem, description });
-    }
+    for (const [name, raw] of Object.entries(entries)) byName.set(name, read(name, raw, source));
   };
 
   if (existsSync(userFile)) {
@@ -151,11 +179,27 @@ export function loadMcpDeclarations(project: unknown, userFile: string): McpDecl
       fileProblems.push(`could not read ${userFile}: ${(error as Error).message}`);
     }
   }
+  // A user entry the project replaces is kept only when the company's replaces both, so it can be listed as overridden.
+  const replaced: McpDeclaration[] = [];
   if (project !== undefined) {
-    if (isObject(project)) take(project, "project");
-    else fileProblems.push('"mcp" in .tacet/config.json must be an object of servers by name');
+    if (isObject(project)) {
+      for (const [name, raw] of Object.entries(project)) {
+        const before = byName.get(name);
+        if (before && company && Object.hasOwn(company.entries, name)) replaced.push(before);
+        byName.set(name, read(name, raw, "project"));
+      }
+    } else fileProblems.push('"mcp" in .tacet/config.json must be an object of servers by name');
   }
-  return { declarations: [...byName.values()].sort((a, b) => a.name.localeCompare(b.name)), fileProblems };
+  if (company) for (const [name, raw] of Object.entries(company.entries)) companyByName.set(name, read(name, raw, "company"));
+
+  const declarations = [...companyByName.values()];
+  for (const declaration of [...byName.values(), ...replaced]) {
+    if (companyByName.has(declaration.name)) declaration.blocked = "overridden";
+    else if (company?.sources === "company-only" || (company?.sources === "company-and-project" && declaration.source === "user")) declaration.blocked = "not_allowed";
+    declarations.push(declaration);
+  }
+  declarations.sort((a, b) => a.name.localeCompare(b.name) || SOURCE_ORDER.indexOf(a.source) - SOURCE_ORDER.indexOf(b.source));
+  return { declarations, fileProblems };
 }
 
 // ---- environment variables ------------------------------------------------

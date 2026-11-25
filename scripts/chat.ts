@@ -5,6 +5,7 @@
  *   npm run chat -- "Start two workers: ..." "status?"
  *   npm run chat -- --conductor kiro --worker mock "..."
  *   npm run chat -- --worker ask "..."         no default agent: ask on a card when several are set up
+ *   npm run chat -- --worker auto "..."        no default agent: Tacet picks one per task
  *   npm run chat -- --auto-answer "..."        answer every card with its first option
  */
 import { AcpAdapter } from "../src/adapters/acp.js";
@@ -46,7 +47,8 @@ const gateway = new Gateway({
   projectRoot,
   trustMode,
   conductorProfile,
-  defaultWorkerProfile: defaultWorkerProfile === "ask" ? undefined : defaultWorkerProfile,
+  defaultWorkerProfile: defaultWorkerProfile === "ask" || defaultWorkerProfile === "auto" ? undefined : defaultWorkerProfile,
+  workerMode: defaultWorkerProfile === "auto" ? "auto" : "ask",
 });
 await gateway.listen();
 

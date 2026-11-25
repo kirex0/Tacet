@@ -2,7 +2,7 @@
 
 You may already rely on MCP servers: Figma, a database, a design tool. Tacet runs them for you, once, and offers them to its agents the same way whichever agent a worker runs on. The conductor sees one line per server and chooses which workers get which, so a worker carries only the tools it needs.
 
-> **Not merged yet** ([kirex0/Tacet#5](https://github.com/kirex0/Tacet/pull/5)). A hosted gateway adds a third, company layer of servers set by whoever deploys it, and can limit which other servers may run. See [Company standards](hosted-mode.md#company-standards).
+A hosted gateway adds a third, company layer of servers set by whoever deploys it, and can limit which other servers may run. See [Company standards](hosted-mode.md#company-standards).
 
 ## Declaring servers
 
