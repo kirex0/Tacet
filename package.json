@@ -1,7 +1,7 @@
 {
   "name": "tacet",
   "version": "0.0.1",
-  "description": "Every coding agent and every workflow you already use, running in parallel from one chat: parallel workers, standing rules, and questions only when you are needed",
+  "description": "One conductor. Every agent. Every workflow. Your coding agents and the workflows you already use, running in parallel from one chat",
   "private": true,
   "license": "MIT",
   "author": "Kade Shockey",

@@ -1,7 +1,7 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/tacet-banner-dark.svg">
-    <img alt="Tacet: every agent and every workflow you already use, all running in parallel from one chat" src="docs/assets/tacet-banner-light.svg" width="760">
+    <img alt="Tacet: one conductor, every agent, every workflow" src="docs/assets/tacet-banner-light.svg" width="760">
   </picture>
 </p>
 
