@@ -1653,6 +1653,110 @@ a.block-link:hover {
 .steps li[data-status="completed"] .step-status {
   color: var(--green);
 }
+/* A shell command among the steps: the command line as code behind a prompt, then what the agent said it does, then its output. */
+.steps li.command-step {
+  display: block;
+}
+.command-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+.command-line {
+  display: flex;
+  gap: 8px;
+  flex: 1;
+  min-width: 0;
+  padding: 6px 10px;
+  border-radius: 10px;
+  background: var(--neutral-tint);
+  font: 400 12.5px/1.55 var(--mono);
+  color: var(--text);
+  text-align: left;
+}
+button.command-line {
+  border: 0;
+  cursor: pointer;
+}
+button.command-line:hover {
+  background: var(--hover);
+}
+.command-line code {
+  background: none;
+  padding: 0;
+  border-radius: 0;
+  font-size: inherit;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+/* A long command shows its first two lines until clicked. */
+button.command-line[data-expanded="false"] code {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+}
+.command-truncated {
+  display: block;
+  color: var(--text-3);
+  font-family: var(--sans);
+  font-style: italic;
+}
+.command-prompt {
+  flex: none;
+  color: var(--text-3);
+  user-select: none;
+}
+.command-step[data-outcome="failed"] .command-prompt {
+  color: var(--red);
+}
+.command-step[data-outcome="passed"] .command-prompt {
+  color: var(--green);
+}
+.command-step[data-outcome="running"] .command-prompt {
+  color: var(--accent-fg);
+}
+.command-step .step-status {
+  padding-top: 6px;
+}
+/* The outcome, not the call's status, colours a command: a call can complete with a failing exit code. */
+.steps li.command-step[data-outcome="failed"] .step-status {
+  color: var(--red);
+}
+.steps li.command-step[data-outcome="passed"] .step-status {
+  color: var(--green);
+}
+.steps li.command-step[data-outcome="done"] .step-status {
+  color: var(--text-2);
+}
+.command-description {
+  margin: 6px 0 0 2px;
+  color: var(--text-2);
+  font-size: 13px;
+}
+.command-output {
+  margin-top: 6px;
+}
+.command-output summary {
+  cursor: pointer;
+  color: var(--text-3);
+  font-size: 12.5px;
+  padding-left: 2px;
+  width: fit-content;
+}
+.command-output summary:hover {
+  color: var(--text-2);
+}
+.inspector .command-output .output {
+  margin-top: 6px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--field);
+  border: 1px solid var(--border);
+}
 .inspector section .output {
   margin-top: 8px;
 }
