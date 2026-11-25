@@ -376,6 +376,36 @@ async function route(gateway: Gateway, req: IncomingMessage, res: ServerResponse
       return ok();
     }
 
+    case "GET /tasks": {
+      const since = queryDate(url, "since");
+      const quietDays = queryNumber(url, "quietDays");
+      return ok(await gateway.dashboard.tasks({
+        ...(since !== undefined ? { since } : {}),
+        archived: url.searchParams.get("archived") === "1",
+        ...(quietDays !== undefined ? { quietDays } : {}),
+      }));
+    }
+    case "POST /tasks/:id/archive":
+    case "POST /tasks/:id/unarchive": {
+      const task = decodeSegment(parts[1]);
+      const archived = parts[2] === "archive";
+      if (!(await gateway.dashboard.setArchived(task, archived, actor))) throw new HttpError(404, `no task "${task}"`);
+      return ok({ archived });
+    }
+    case "GET /attention":
+      return ok(await gateway.dashboard.attention());
+    case "POST /attention/:id/dismiss": {
+      const item = decodeSegment(parts[1]);
+      const result = await gateway.dashboard.dismiss(item, actor);
+      if (result === "unknown") throw new HttpError(404, `nothing that needs you has id "${item}"`);
+      if (result === "card") throw new HttpError(400, "a card is answered, not dismissed");
+      return ok({ dismissed: true });
+    }
+    case "GET /artifacts":
+      return ok(gateway.dashboard.artifacts({ limit: queryNumber(url, "limit"), before: queryDate(url, "before") }));
+    case "GET /metrics":
+      return ok(await gateway.dashboard.metrics());
+
     case "GET /workers/:id":
       return ok(gateway.readWorker(id));
     case "GET /workers/:id/files":
@@ -468,6 +498,22 @@ async function route(gateway: Gateway, req: IncomingMessage, res: ServerResponse
   }
   throw new HttpError(404, "not found");
 }
+
+/** A query value that must be a positive whole number; absent is undefined, anything else is a 400 that names it. */
+const queryNumber = (url: URL, name: string): number | undefined => {
+  const raw = url.searchParams.get(name);
+  if (raw === null) return undefined;
+  if (!/^[0-9]+$/.test(raw) || Number(raw) < 1) throw new HttpError(400, `"${name}" must be a positive whole number`);
+  return Number(raw);
+};
+
+/** A query value that must be a date; absent is undefined. */
+const queryDate = (url: URL, name: string): string | undefined => {
+  const raw = url.searchParams.get(name);
+  if (raw === null) return undefined;
+  if (Number.isNaN(Date.parse(raw))) throw new HttpError(400, `"${name}" must be a date`);
+  return raw;
+};
 
 const decodeSegment = (segment: string | undefined): string => {
   try {

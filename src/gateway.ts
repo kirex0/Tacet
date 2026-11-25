@@ -42,6 +42,7 @@ import type {
   WorkerUpdate,
 } from "./core/types.js";
 import { classifyFailure, TROUBLE_MS, type FailureKind } from "./agents/health.js";
+import { DashboardService } from "./dashboard/service.js";
 import { FileTracker, openLocated, type Located, type TrackedWorker } from "./files/tracker.js";
 import { taskChanges, workerChanges, workerFileChanges } from "./git/changes.js";
 import { commitAll, mergeIntoIntegration } from "./git/merge.js";
@@ -462,6 +463,7 @@ export class Gateway {
   private readonly rules: RuleStore;
   /** Which files each worker made, merged from its tool calls, git, a sweep and the artifact tool. */
   private readonly files: FileTracker;
+  readonly dashboard: DashboardService;
   private readonly mcp: McpHub;
   private readonly secrets: SecretsProvider;
   private readonly trustMode: TrustMode;
@@ -533,6 +535,19 @@ export class Gateway {
       storeDir: join(options.projectRoot, ".tacet", "local", "files"),
       log: (workerId, line) => this.emit({ type: "worker.log", workerId, line }),
     });
+    this.dashboard = new DashboardService({
+      projectRoot: options.projectRoot,
+      storage: options.storage,
+      workers: () => [...this.live.values()].map((w) => w.info),
+      openCards: () => [...this.cards.values()].filter((c) => c.status === "open"),
+      pullRequests: () => [...this.prs.values()],
+      ledger: () => [...this.ledger.values()],
+      scheduleRuns: () => [...this.runs.values()],
+      mcpServers: () => this.listMcpServers(),
+      turns: () => ({ today: this.turnsToday(), maxPerDay: this.options.budget?.maxTurnsPerDay }),
+      files: (id) => this.files.list(id),
+      emit: (body) => this.emit(body),
+    });
     this.secrets = options.secrets ?? new EnvSecrets();
     this.mcp = new McpHub({
       projectRoot: options.projectRoot,
@@ -593,6 +608,7 @@ export class Gateway {
     // Read before workers are reopened: a resumed worker's servers are judged by what is declared now.
     this.mcp.load();
     await this.recover();
+    await this.dashboard.load();
     this.startMcp();
     for (const pr of await this.options.storage.list<WatchedPr>("prs")) this.prs.set(pr.task, pr);
     this.watchPrs();
@@ -2790,6 +2806,7 @@ export class Gateway {
       }
     } else if (update.kind === "usage") {
       worker.info.usage = { ...worker.info.usage, ...update.usage };
+      this.dashboard.noteUsage(worker.info, update.usage, new Date().toISOString());
     }
     worker.lastActivity = Date.now();
     worker.filesStale = true;

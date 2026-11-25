@@ -59,6 +59,21 @@ A file is found by its id in the worker's own list, never by a path. Inline text
 
 There is no route that starts a worker. Workers are started by the conductor: send it a message.
 
+## Dashboard
+
+| Route | What it does |
+| --- | --- |
+| `GET /v1/tasks` | Every task with its workers, outcome (active, landed, quiet and so on), cost and last activity. `?since=<date>` keeps tasks active since then; `?archived=1` includes archived tasks; `?quietDays=<n>` sets how many days of silence make a task quiet (default 7). |
+| `POST /v1/tasks/<task>/archive`, `.../unarchive` | Hides a task from the list, or brings it back. Answers `{ "archived" }`; 404 if there is no such task. |
+| `GET /v1/attention` | What needs you: failed or stuck workers, open cards, pull requests with failing checks or ready to merge, schedule runs that failed or are waiting, MCP servers that need you, a spent budget, quiet tasks |
+| `POST /v1/attention/<id>/dismiss` | Dismisses one item. Answers `{ "dismissed": true }`; 404 if nothing that needs you has that id. |
+| `GET /v1/artifacts` | The files workers declared as artifacts, newest first. `?limit=<n>` (default 50, at most 200); `?before=<date>` pages back. |
+| `GET /v1/metrics` | Workers open, waiting and stuck; open cards; turns today against the daily limit; cost today per currency; open pull requests; quiet tasks |
+
+Task ids and item ids are URL-encoded. Cards are not dismissable: dismissing a `card:` id is a 400, because a card is answered (`POST /v1/cards/<id>/answer`). `limit` and `quietDays` must be positive whole numbers and `since` and `before` must be dates, or the answer is a 400 naming the parameter. Days are UTC. Cost counts workers only, and currencies are never added together.
+
+Two events are new: `task.archived` (`task`, `archived`, `actor`) and `attention.dismissed` (`id`, `actor`).
+
 ## Rules
 
 | Route | Body | What it does |
