@@ -59,7 +59,7 @@ The conductor starts a worker for each piece of work, each in its own git worktr
 - **Workers appear in the Workers pane** with a state word: `starting`, `running`, `waiting`, `idle`, `done`, `failed` or `stopped`.
 - **A question arrives as a card** above the prompt. Press the number of an option on an empty line, or type `/a <answer>` to answer in your own words.
 - **A report arrives in the chat** when a worker finishes, after Tacet has run your project's [checks](workers.md#checks-verifying-done) on its branch.
-- **`/ui` opens the web GUI** in your browser, signed in. It shows the same state, with a board, a files viewer, and screens for rules, schedules and settings.
+- **`/ui` opens the web GUI** in your browser, signed in. It shows the same state, with a [dashboard](dashboard.md), a files viewer, and screens for rules, schedules and settings.
 - **Ctrl+C quits.** Workers are suspended, not lost: the next `tacet` picks them up.
 
 Type `/` to list every command. To leave Tacet running after you close the terminal, use `tacet start` and `tacet open` instead; see [Commands](cli.md).

@@ -32,7 +32,7 @@ export const COMMANDS: CommandSpec[] = [
   { name: "a", description: "Answer the open card in your own words", usage: "/a <text>", surfaces: both, aliases: ["answer"] },
   { name: "ui", description: "Open the web GUI", usage: "/ui", surfaces: ["tui"] },
   { name: "files", description: "List the files workers have produced", usage: "/files [worker]", surfaces: ["tui"] },
-  { name: "board", description: "Open the board", usage: "/board", surfaces: ["gui"] },
+  { name: "dashboard", description: "Open the dashboard", usage: "/dashboard", surfaces: ["gui"], aliases: ["board"] },
   { name: "rules", description: "Open your rules", usage: "/rules", surfaces: ["gui"] },
   { name: "settings", description: "Open the settings", usage: "/settings", surfaces: ["gui"] },
 ];

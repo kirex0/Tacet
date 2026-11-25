@@ -2,10 +2,12 @@ import { useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEven
 import { complete, parseCommand, type CompletionItem } from "../../src/core/commands.ts";
 import type { ModelSettings, Rule, ScheduleInfo, WorkerInfo } from "../../src/core/types.ts";
 import { Block } from "./blocks.tsx";
+import { Dashboard } from "./dashboard.tsx";
+import { useDashboardData } from "./dashboard-data.ts";
 import { FilesScreen, InspectorTabs, useFileLists, WorkerPanels, type InspectorTab, type Reading } from "./files.tsx";
 import { accepted, enterAccepts, helpRows, LIST_ID, OPTION_ID, Suggestions, usageLine, useWorkflows } from "./complete.tsx";
 import { modelNames, ModelPicker, useCatalogue } from "./modelpick.tsx";
-import { clock, DecisionCard, Icon, PHASE_LABEL, PHASE_TONE, phaseOf, Prose, RestMark, StatusDot, Tile, useAction, type IconName, type Phase } from "./parts.tsx";
+import { clock, DecisionCard, Icon, PHASE_LABEL, PHASE_TONE, phaseOf, Prose, RestMark, StatusDot, Tile, useAction, type IconName } from "./parts.tsx";
 
 const REVIEW_LABEL = { running: "in progress", approved: "approved", changes_requested: "changes requested", unclear: "no clear verdict" } as const;
 import { finishedSince, readSeen, Schedules, writeSeen } from "./schedules.tsx";
@@ -17,7 +19,7 @@ import { MotionContext, SceneBand, WorkerGlyph } from "./scene.tsx";
 import type { AppearanceState, Appearance } from "../../src/theme/appearance.ts";
 import { calmActive } from "../../src/theme/motion.ts";
 
-type View = "conversation" | "board" | "files" | "rules" | "schedules" | "settings";
+type View = "conversation" | "dashboard" | "files" | "rules" | "schedules" | "settings";
 
 const STARTERS = ["Start on a ticket: paste its link", "Run two tasks in parallel", "From now on, always…", "What is everyone working on?"];
 
@@ -33,6 +35,10 @@ export function App() {
   const [explicitMotion, setExplicitMotion] = useState(false);
   const [preview, setPreview] = useState<Preview>(NO_PREVIEW);
   const { theme, mode, motion } = useAppearance(state.appearance, explicitMotion, themes, preview);
+  /** Whether the Dashboard's task list asks for archived tasks too. */
+  const [showArchived, setShowArchived] = useState(false);
+  // Read here, not on the Dashboard, so its count in the side nav is current on every screen.
+  const dashboard = useDashboardData(state.refresh, state.ready, showArchived);
   const motionValue = useMemo(
     () => ({ theme, motion, calm: motion !== "off" && calmActive(Object.values(state.workers), state.conductor, false), finishes: state.finishes }),
     [theme, motion, state.workers, state.conductor, state.finishes],
@@ -88,7 +94,6 @@ export function App() {
   }
 
   const workers = Object.values(state.workers);
-  const open = workers.filter((w) => w.state !== "stopped" && w.state !== "failed");
   const inspecting = selected ? state.workers[selected] : undefined;
   const go = (next: View, schedule?: string) => {
     setView(next);
@@ -97,7 +102,7 @@ export function App() {
   };
   const nav: Array<[View, string, IconName, number]> = [
     ["conversation", "Conversation", "chat", waiting],
-    ["board", "Board", "board", open.length],
+    ["dashboard", "Dashboard", "board", dashboard.attention?.length ?? 0],
     ["files", "Files", "folder", 0],
     ["rules", "Rules", "rules", state.rules.length],
     ["schedules", "Schedules", "clock", unseenRuns],
@@ -120,7 +125,7 @@ export function App() {
             <button key={id} className="nav" aria-current={view === id ? "page" : undefined} onClick={() => go(id)}>
               <Icon name={icon} />
               <span>{label}</span>
-              {count > 0 && <span className={id === "conversation" ? "count needs" : "count"}>{count}</span>}
+              {count > 0 && <span className={id === "conversation" || id === "dashboard" ? "count needs" : "count"}>{count}</span>}
             </button>
           ))}
         </nav>
@@ -160,14 +165,21 @@ export function App() {
               setReading({ workerId, ...file });
             }}
           />}
-        {view === "board" && (
-          <Board
-            workers={workers}
-            waiting={waiting}
-            onOpen={(id) => {
+        {view === "dashboard" && (
+          <Dashboard
+            state={state}
+            data={dashboard}
+            showArchived={showArchived}
+            onShowArchived={setShowArchived}
+            onOpenWorker={(id) => {
               setSelected(id);
               setView("conversation");
             }}
+            onOpenFile={(workerId, fileId) => {
+              setSelected(workerId);
+              setReading({ workerId, id: fileId });
+            }}
+            onView={go}
           />
         )}
         {view === "files" && (
@@ -389,7 +401,7 @@ function Conversation({
         clear();
         return true;
       case "help":
-      case "board":
+      case "dashboard":
       case "rules":
       case "settings": {
         if (args) return false;
@@ -1045,58 +1057,6 @@ function Inspector({
         </footer>
       )}
     </aside>
-  );
-}
-
-function Board({ workers, waiting, onOpen }: { workers: WorkerInfo[]; waiting: number; onOpen: (workerId: string) => void }) {
-  const lanes: Array<[string, Phase[]]> = [
-    ["Working", ["working"]],
-    ["Waiting on you", ["waiting"]],
-    ["Reported", ["ready"]],
-    ["Closed", ["stopped", "failed"]],
-  ];
-  return (
-    <div className="page">
-      <header className="page-head">
-        <h1>Board</h1>
-        <p>
-          {workers.length === 0
-            ? "No work has been started."
-            : waiting
-              ? `${waiting} decision${waiting === 1 ? " is" : "s are"} waiting for you in the conversation.`
-              : "Nothing is waiting for you."}
-        </p>
-      </header>
-      <div className="lanes">
-        {lanes.map(([title, phases]) => {
-          const list = workers.filter((w) => phases.includes(phaseOf(w))).reverse();
-          return (
-            <section key={title} className="lane">
-              <h2 className="label">
-                {title} <span>{list.length}</span>
-              </h2>
-              {list.length === 0 && <div className="lane-empty" />}
-              {list.map((worker) => {
-                const phase = phaseOf(worker);
-                return (
-                  <button key={worker.id} className="card work" data-phase={phase} onClick={() => onOpen(worker.id)}>
-                    <span className="work-head">
-                      <StatusDot phase={phase} />
-                      <strong>{worker.taskId}</strong>
-                    </span>
-                    <span className="work-meta">
-                      {worker.agent}
-                      {worker.model ? ` · ${worker.model}` : ""} · {worker.turns} turn{worker.turns === 1 ? "" : "s"}
-                    </span>
-                    {(worker.error ?? worker.lastReport?.summary) && <span className="work-report">{worker.error ?? worker.lastReport!.summary}</span>}
-                  </button>
-                );
-              })}
-            </section>
-          );
-        })}
-      </div>
-    </div>
   );
 }
 

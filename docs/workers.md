@@ -169,4 +169,4 @@ The routes behind this are in the [HTTP API](http-api.md#workers-and-files).
 
 `maxWorkers` is how many workers may be open at once (default 8); a profile's own `maxWorkers` limits one agent. `budget` counts worker turns, across all tasks in a day and on one task. When a limit is reached, work it covers is paused and you get a card offering to allow more turns or keep it paused. Without `budget` there is no limit.
 
-Budgets count turns, not money. Cost is shown per worker only when the agent reports it.
+Budgets count turns, not money. Cost is shown only when the agent reports it: per worker, and as today's total for workers on the [Dashboard](dashboard.md#how-cost-is-counted).
