@@ -1769,20 +1769,10 @@ a.block-link:hover {
   gap: 12px 20px;
 }
 
-.lanes {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 16px;
-}
 .lane .label {
   display: flex;
   justify-content: space-between;
   margin: 0 4px 10px;
-}
-.lane-empty {
-  height: 72px;
-  border: 1px dashed var(--border);
-  border-radius: 16px;
 }
 .work {
   display: flex;
@@ -1817,15 +1807,279 @@ a.block-link:hover {
   font-size: 12.5px;
   color: var(--text-3);
 }
-.work-report {
-  font-size: 13px;
+.work-head .work-meta {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* What a worker is doing now. */
+.work-doing {
+  font-size: 13.5px;
   color: var(--text-2);
-  margin-top: 4px;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+
+/* ---- dashboard ---------------------------------------------------------- */
+
+.dash .page-head {
+  margin-bottom: 28px;
+}
+.dash .page-head .error {
+  margin-top: 10px;
+}
+.pulse {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px 36px;
+  margin-top: 14px;
+  padding: 16px 20px;
+}
+.pulse dd {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 2px;
+  font-weight: 550;
+  font-variant-numeric: tabular-nums;
+}
+/* Side by side when there is room for both, stacked when there is not, whatever takes the rest of the window. */
+.dash-split {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 400px), 1fr));
+  gap: 32px 24px;
+  align-items: start;
+}
+.dash > .dash-section {
+  margin-top: 32px;
+}
+.dash-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+  min-height: 34px;
+  margin: 0 0 10px 4px;
+}
+.dash-head .label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.dash-head .segmented button {
+  padding: 4px 12px;
+  font-size: 13px;
+}
+.dash-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 14px;
+}
+.dash-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 13.5px;
+  color: var(--text-2);
+  cursor: pointer;
+}
+.dash .lane + .lane {
+  margin-top: 18px;
+}
+.dash-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 550;
+  white-space: nowrap;
+  background: var(--neutral-tint);
+  color: var(--text-2);
+}
+.dash-tag[data-tone="accent"] {
+  background: var(--accent-tint);
+  color: var(--accent-fg);
+}
+.dash-tag[data-tone="green"] {
+  background: var(--green-tint);
+  color: var(--green);
+}
+.dash-tag[data-tone="amber"] {
+  background: var(--amber-tint);
+  color: var(--amber);
+}
+.dash-tag[data-tone="red"] {
+  background: var(--red-tint);
+  color: var(--red);
+}
+.dash-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 10px;
+}
+.dash-actions button,
+.dash-actions a.button,
+.dash-task > button {
+  padding: 5px 12px;
+  font-size: 13px;
+}
+
+.needs {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.needs .decision {
+  margin: 0;
+  box-shadow: none;
+}
+.needs-item {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
+  gap: 12px;
+  padding: 14px 16px;
+  border-radius: 16px;
+}
+.needs-title {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+.needs-main strong {
+  overflow-wrap: anywhere;
+}
+.needs-title .quiet {
+  flex: none;
+  font-size: 12.5px;
+}
+.needs-main p {
+  margin-top: 2px;
+  font-size: 13.5px;
+  color: var(--text-2);
   display: -webkit-box;
   -webkit-line-clamp: 3;
   -webkit-box-orient: vertical;
   overflow: hidden;
   overflow-wrap: anywhere;
+}
+.needs-main .error {
+  margin-top: 8px;
+}
+
+.dash-elapsed {
+  flex: none;
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+}
+.dash-facts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  margin-top: 4px;
+}
+.dash-context {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.dash-bar {
+  width: 48px;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--neutral-tint);
+  overflow: hidden;
+}
+.dash-bar > span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--accent-fg);
+}
+.dash-bar[data-high="true"] > span {
+  background: var(--amber);
+}
+
+.dash-artifacts {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 250px), 1fr));
+  gap: 2px 6px;
+  padding: 6px;
+}
+.dash-artifact {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.dash-artifact strong,
+.dash-artifact .quiet {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dash-artifact .quiet {
+  font-size: 12.5px;
+}
+
+.dash-tasks {
+  display: flex;
+  flex-direction: column;
+  padding: 4px 0;
+}
+/* Wraps rather than squeezes: on a narrow page the facts, the time and the button move under the task. */
+.dash-task {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 20px;
+  padding: 12px 18px;
+}
+.dash-task + .dash-task {
+  border-top: 1px solid var(--border);
+}
+.dash-task-main {
+  flex: 1 1 260px;
+  min-width: 0;
+}
+.dash-task-name {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+}
+.dash-task-name strong {
+  overflow-wrap: anywhere;
+}
+.dash-task-main p {
+  margin-top: 2px;
+  font-size: 13.5px;
+  color: var(--text-2);
+  overflow-wrap: anywhere;
+}
+.dash-task-main .error {
+  margin-top: 6px;
+}
+.dash-task-facts {
+  display: flex;
+  flex-direction: column;
+  font-size: 13px;
+  color: var(--text-2);
+}
+.dash-task-facts a {
+  color: var(--accent-fg);
+}
+.dash-task-when {
+  white-space: nowrap;
 }
 
 .rule-form {
@@ -1888,9 +2142,6 @@ a.block-link:hover {
     width: min(420px, 100vw);
     box-shadow: var(--shadow);
     z-index: 2;
-  }
-  .lanes {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 
@@ -1997,12 +2248,6 @@ a.block-link:hover {
   }
   .page-head h1 {
     font-size: 24px;
-  }
-  .lanes {
-    grid-template-columns: minmax(0, 1fr);
-  }
-  .lane-empty {
-    height: 40px;
   }
   .row {
     grid-template-columns: auto minmax(0, 1fr);

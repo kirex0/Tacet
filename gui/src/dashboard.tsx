@@ -1,0 +1,406 @@
+/**
+ * The Dashboard: the project's pulse, what needs you, what each worker is doing now, the latest artifacts, and every task
+ * with its outcome. The four lists come from `useDashboardData`; workers, cards, plans and tools from the event stream.
+ */
+import { useEffect, useState, type ReactNode } from "react";
+import type { ArtifactEntry, AttentionItem, AttentionKind, ConductorState, DashboardMetrics, FileKind, PullRequest, Review, TaskOutcome, TaskSummary, WorkerInfo } from "../../src/core/types.ts";
+import { askText, contextShare, doingNow, formatMoney, groupWorkers, OPEN_OUTCOMES, OUTCOME_LABEL, turnLabel } from "./dashboard.ts";
+import type { DashboardData } from "./dashboard-data.ts";
+import { externalLink, fileName, whenLabel } from "./files.ts";
+import { DecisionCard, Icon, phaseOf, StatusDot, Tile, useAction, type IconName, type Tone } from "./parts.tsx";
+import { api, type State } from "./store.ts";
+
+type Place = "conversation" | "schedules" | "settings";
+type OnView = (view: Place, schedule?: string) => void;
+
+export function Dashboard({
+  state,
+  data,
+  showArchived,
+  onShowArchived,
+  onOpenWorker,
+  onOpenFile,
+  onView,
+}: {
+  state: State;
+  data: DashboardData;
+  showArchived: boolean;
+  onShowArchived: (on: boolean) => void;
+  onOpenWorker: (workerId: string) => void;
+  onOpenFile: (workerId: string, fileId: string) => void;
+  onView: OnView;
+}) {
+  return (
+    <div className="page dash">
+      <header className="page-head">
+        <h1>Dashboard</h1>
+        <Pulse conductor={state.conductor} metrics={data.metrics} />
+        {data.error && <p className="error">Part of the dashboard could not be read: {data.error}</p>}
+      </header>
+      <div className="dash-split">
+        <NeedsYou items={data.attention} state={state} onOpenWorker={onOpenWorker} onView={onView} />
+        <WorkersNow state={state} onOpenWorker={onOpenWorker} />
+      </div>
+      <Artifacts artifacts={data.artifacts} onOpenFile={onOpenFile} />
+      <Tasks tasks={data.tasks} showArchived={showArchived} onShowArchived={onShowArchived} />
+    </div>
+  );
+}
+
+function Tag({ tone, children }: { tone: Tone; children: ReactNode }) {
+  return (
+    <span className="dash-tag" data-tone={tone}>
+      {children}
+    </span>
+  );
+}
+
+/** A section's heading, with whatever controls sit beside it. */
+function Head({ id, title, children }: { id: string; title: ReactNode; children?: ReactNode }) {
+  return (
+    <div className="dash-head">
+      <h2 className="label" id={id}>
+        {title}
+      </h2>
+      {children}
+    </div>
+  );
+}
+
+const CONDUCTOR: Record<ConductorState, string> = { off: "Off", starting: "Starting", idle: "Ready", thinking: "Thinking", failed: "Stopped" };
+
+function Pulse({ conductor, metrics: m }: { conductor: ConductorState; metrics?: DashboardMetrics }) {
+  const stats: Array<[string, ReactNode]> = [
+    ["Conductor", <><StatusDot phase={conductor} /> {CONDUCTOR[conductor]}</>],
+    ["Workers", m ? `${m.workersOpen} open · ${m.workersWaiting} waiting on you · ${m.workersStuck} stuck` : "–"],
+    ["Turns today", m ? turnLabel(m.turnsToday, m.maxTurnsPerDay) : "–"],
+    ["Cost today · workers", m ? formatMoney(m.costToday) : "–"],
+    ["Open pull requests", m ? m.prsOpen : "–"],
+  ];
+  return (
+    <dl className="card pulse" aria-label="Pulse">
+      {stats.map(([name, value]) => (
+        <div key={name}>
+          <dt className="label">{name}</dt>
+          <dd>{value}</dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+
+type Derived = Exclude<AttentionKind, "card">;
+
+/** Cards are answered in place; this is how every other kind of item is shown. */
+const ITEM: Record<Derived, { icon: IconName; tone: Tone }> = {
+  stuck: { icon: "bell", tone: "amber" },
+  failed: { icon: "close", tone: "red" },
+  checks: { icon: "check", tone: "red" },
+  review: { icon: "question", tone: "amber" },
+  overlap: { icon: "copy", tone: "amber" },
+  pr_checks: { icon: "link", tone: "red" },
+  pr_ready: { icon: "link", tone: "green" },
+  schedule_run: { icon: "clock", tone: "amber" },
+  mcp: { icon: "shield", tone: "amber" },
+  budget: { icon: "gauge", tone: "amber" },
+  quiet: { icon: "clock", tone: "amber" },
+};
+
+/** Always shown: nothing here can be hidden, so nothing can be missed. */
+function NeedsYou({ items, state, onOpenWorker, onView }: { items?: AttentionItem[]; state: State; onOpenWorker: (workerId: string) => void; onView: OnView }) {
+  return (
+    <section className="dash-section" aria-labelledby="dash-needs">
+      <Head id="dash-needs" title={<>Needs you {items && <span className="count">{items.length}</span>}</>} />
+      {!items ? (
+        <p className="quiet">Reading what needs you…</p>
+      ) : items.length === 0 ? (
+        <div className="card empty">Nothing needs you.</div>
+      ) : (
+        <div className="needs">
+          {items.map((item) => {
+            if (item.kind !== "card") return <NeedsItem key={item.id} item={item} workers={state.workers} onOpenWorker={onOpenWorker} onView={onView} />;
+            const card = state.cards.find((c) => c.id === item.cardId);
+            // The card's event can arrive a moment after the list: its title, until it does.
+            return card ? <DecisionCard key={item.id} card={card} /> : (
+              <div key={item.id} className="card needs-item">
+                <Tile tone="amber" size="sm">
+                  <Icon name="question" size={16} />
+                </Tile>
+                <strong className="needs-main">{item.title}</strong>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </section>
+  );
+}
+
+function NeedsItem({ item, workers, onOpenWorker, onView }: { item: AttentionItem; workers: Record<string, WorkerInfo>; onOpenWorker: (workerId: string) => void; onView: OnView }) {
+  const { error, busy, run } = useAction();
+  const kind = item.kind as Derived;
+  const { workerId, otherWorkerId, taskId } = item;
+  /** A button that goes somewhere, and one that asks the gateway for something and shows its error here. */
+  const go = (label: string, onClick: () => void) => <button className="ghost" onClick={onClick}>{label}</button>;
+  const act = (label: string, work: () => Promise<unknown>) => <button className="ghost" disabled={busy} onClick={() => run(work())}>{label}</button>;
+  const open = (id: string | undefined, label = "Open") => id && go(label, () => onOpenWorker(id));
+  const ask = act("Ask the conductor", () => api("POST", "/chat/messages", { text: askText(item) }).then(() => onView("conversation")));
+  const link = item.url ? externalLink(item.url) : undefined;
+  const pr = link?.type === "external" && <a className="button ghost" href={link.url} target="_blank" rel="noreferrer">Open PR</a>;
+  const latest = Object.values(workers)
+    .filter((w) => w.taskId === taskId)
+    .sort((a, b) => Date.parse(b.startedAt) - Date.parse(a.startedAt))[0];
+  const actions: Record<Derived, ReactNode> = {
+    stuck: <>{open(workerId)}{workerId && act("Stop", () => api("POST", `/workers/${encodeURIComponent(workerId)}/stop`, {}))}</>,
+    failed: <>{open(workerId)}{ask}</>,
+    checks: open(workerId),
+    review: open(workerId),
+    overlap: <>{open(workerId)}{open(otherWorkerId, "Open other")}</>,
+    pr_checks: pr,
+    pr_ready: pr,
+    schedule_run: go("Open run", () => onView("schedules", item.schedule)),
+    mcp: go("Open settings", () => onView("settings")),
+    budget: go("Open settings", () => onView("settings")),
+    quiet: <>{open(latest?.id, "Open latest worker")}{ask}{taskId && act("Archive", () => api("POST", `/tasks/${encodeURIComponent(taskId)}/archive`))}</>,
+  };
+  return (
+    <div className="card needs-item">
+      <Tile tone={ITEM[kind].tone} size="sm">
+        <Icon name={ITEM[kind].icon} size={16} />
+      </Tile>
+      <div className="needs-main">
+        <div className="needs-title">
+          <strong>{item.title}</strong>
+          <span className="quiet">{whenLabel(item.at)}</span>
+        </div>
+        {item.detail && <p>{item.detail}</p>}
+        <div className="dash-actions">
+          {actions[kind]}
+          {act("Dismiss", () => api("POST", `/attention/${encodeURIComponent(item.id)}/dismiss`))}
+        </div>
+        {error && <p className="error">{error}</p>}
+      </div>
+    </div>
+  );
+}
+
+const isOpen = (w: WorkerInfo) => w.state !== "stopped" && w.state !== "failed";
+
+function WorkersNow({ state, onOpenWorker }: { state: State; onOpenWorker: (workerId: string) => void }) {
+  const [by, setBy] = useState<"task" | "phase">("task");
+  const all = Object.values(state.workers);
+  // By task: the open workers. By phase: every worker, newest first in each lane, as the Board had them.
+  const groups = groupWorkers(by === "task" ? all.filter(isOpen) : [...all].reverse(), by).filter((group) => group.workers.length);
+  return (
+    <section className="dash-section" aria-labelledby="dash-workers">
+      <Head id="dash-workers" title="Workers now">
+        <div className="segmented" role="group" aria-label="Group workers by">
+          <button aria-pressed={by === "task"} onClick={() => setBy("task")}>
+            Task
+          </button>
+          <button aria-pressed={by === "phase"} onClick={() => setBy("phase")}>
+            Phase
+          </button>
+        </div>
+      </Head>
+      {groups.length === 0 && <div className="card empty">{all.length ? "No worker is open." : "No work has been started."}</div>}
+      {groups.map((group) => (
+        <section key={group.key} className="lane">
+          <h3 className="label">
+            {group.label} <span>{group.workers.length}</span>
+          </h3>
+          {group.workers.map((worker) => (
+            <WorkerRow key={worker.id} worker={worker} state={state} showTask={by === "phase"} onOpen={() => onOpenWorker(worker.id)} />
+          ))}
+        </section>
+      ))}
+    </section>
+  );
+}
+
+const CHECKS: Partial<Record<string, [string, Tone]>> = { running: ["checking", "accent"], passed: ["checks pass", "green"], failed: ["checks failing", "red"] };
+const REVIEW: Record<Review["status"], [string, Tone]> = {
+  running: ["in review", "accent"],
+  approved: ["review approved", "green"],
+  changes_requested: ["changes asked for", "amber"],
+  unclear: ["review unclear", "amber"],
+};
+const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? "" : "s"}`;
+
+function WorkerRow({ worker, state, showTask, onOpen }: { worker: WorkerInfo; state: State; showTask: boolean; onOpen: () => void }) {
+  const phase = phaseOf(worker);
+  const since = worker.state === "running" ? state.turnStarts[worker.id] : undefined;
+  const checks = worker.verification && CHECKS[worker.verification.status];
+  const review = worker.review && REVIEW[worker.review.status];
+  const files = state.fileCounts[worker.id];
+  const share = contextShare(worker.usage);
+  const model = worker.model ? ` · ${worker.model}` : "";
+  const facts = [
+    worker.stuck && <Tag key="stuck" tone="amber">stuck?</Tag>,
+    checks && <Tag key="checks" tone={checks[1]}>{checks[0]}</Tag>,
+    review && <Tag key="review" tone={review[1]}>{review[0]}</Tag>,
+    files && files.total > 0 && <span key="files">{plural(files.total, "file") + (files.artifacts ? ` · ${plural(files.artifacts, "artifact")}` : "")}</span>,
+    share !== undefined && (
+      <span key="context" className="dash-context" title={`Context ${share}% used`}>
+        <span className="dash-bar" data-high={share >= 80 ? "true" : undefined}>
+          <span style={{ width: `${Math.min(100, share)}%` }} />
+        </span>
+        context {share}%
+      </span>
+    ),
+  ].filter(Boolean);
+  return (
+    <button className="card work" data-phase={phase} onClick={onOpen}>
+      <span className="work-head">
+        <StatusDot phase={phase} />
+        <strong>{showTask ? worker.taskId : worker.agent}</strong>
+        <span className="work-meta">{showTask ? worker.agent + model : worker.model}</span>
+        {since && <Elapsed since={since} />}
+      </span>
+      <span className="work-doing">{doingNow(worker, state.plans[worker.id], state.tools[worker.id])}</span>
+      {facts.length > 0 && <span className="work-meta dash-facts">{facts}</span>}
+    </button>
+  );
+}
+
+/** Time in the current turn, read again every 15 seconds while it is shown. */
+function Elapsed({ since }: { since: string }) {
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 15_000);
+    return () => clearInterval(timer);
+  }, []);
+  const minutes = Math.floor((now - Date.parse(since)) / 60_000);
+  if (Number.isNaN(minutes)) return null;
+  return (
+    <span className="work-meta dash-elapsed" title="Time in this turn">
+      {minutes < 1 ? "under 1m" : minutes < 60 ? `${minutes}m` : `${Math.floor(minutes / 60)}h ${minutes % 60}m`}
+    </span>
+  );
+}
+
+const KIND_ICON: Record<FileKind, IconName> = { document: "file", diagram: "board", image: "spark", code: "rules", data: "rules", media: "file", other: "file" };
+
+function Artifacts({ artifacts, onOpenFile }: { artifacts?: ArtifactEntry[]; onOpenFile: (workerId: string, fileId: string) => void }) {
+  return (
+    <section className="dash-section" aria-labelledby="dash-artifacts">
+      <Head id="dash-artifacts" title="Artifacts" />
+      {!artifacts ? (
+        <p className="quiet">Reading the artifacts…</p>
+      ) : artifacts.length === 0 ? (
+        <div className="card empty">No worker has handed over an artifact yet.</div>
+      ) : (
+        <div className="card dash-artifacts">
+          {artifacts.slice(0, 12).map(({ workerId, taskId, file }) => (
+            <button key={`${workerId}:${file.id}`} className="file-row" onClick={() => onOpenFile(workerId, file.id)}>
+              <span className="file-icon">
+                <Icon name={KIND_ICON[file.kind]} size={16} />
+              </span>
+              <span className="dash-artifact">
+                <strong>{file.artifact?.title ?? fileName(file.path)}</strong>
+                <span className="quiet">
+                  {taskId} · {whenLabel(file.updatedAt)}
+                </span>
+              </span>
+            </button>
+          ))}
+        </div>
+      )}
+    </section>
+  );
+}
+
+const OUTCOME_TONE: Record<TaskOutcome, Tone> = { archived: "neutral", active: "accent", waiting: "amber", landed: "green", unlanded: "neutral", quiet: "amber", ended: "neutral" };
+const PR_CHECKS: Record<PullRequest["checks"], string> = { none: "", pending: " · checks running", passed: " · checks pass", failed: " · checks failing" };
+const RANGES: Array<[number, string]> = [
+  [7, "7 days"],
+  [30, "30 days"],
+  [Infinity, "All time"],
+];
+const DAY_MS = 86_400_000;
+
+function Tasks({ tasks, showArchived, onShowArchived }: { tasks?: TaskSummary[]; showArchived: boolean; onShowArchived: (on: boolean) => void }) {
+  const [filter, setFilter] = useState<"open" | "all">("open");
+  const [days, setDays] = useState(30);
+  const from = Date.now() - days * DAY_MS;
+  const shown = (tasks ?? []).filter((t) => (filter === "all" || OPEN_OUTCOMES.includes(t.outcome)) && (days === Infinity || Date.parse(t.lastActivity) >= from));
+  return (
+    <section className="dash-section" aria-labelledby="dash-tasks">
+      <Head id="dash-tasks" title="Tasks and older work">
+        <div className="dash-tools">
+          <div className="segmented" role="group" aria-label="Which tasks">
+            <button aria-pressed={filter === "open"} onClick={() => setFilter("open")}>
+              Open
+            </button>
+            <button aria-pressed={filter === "all"} onClick={() => setFilter("all")}>
+              All
+            </button>
+          </div>
+          <div className="segmented" role="group" aria-label="Last active within">
+            {RANGES.map(([value, label]) => (
+              <button key={label} aria-pressed={days === value} onClick={() => setDays(value)}>
+                {label}
+              </button>
+            ))}
+          </div>
+          <label className="dash-switch">
+            {/* Archived tasks are never open, so showing them shows all. */}
+            <button
+              className="switch"
+              role="switch"
+              aria-checked={showArchived}
+              onClick={() => {
+                onShowArchived(!showArchived);
+                if (!showArchived) setFilter("all");
+              }}
+            />
+            Show archived
+          </label>
+        </div>
+      </Head>
+      {!tasks ? (
+        <p className="quiet">Reading the tasks…</p>
+      ) : shown.length === 0 ? (
+        <div className="card empty">{tasks.length ? "No task matches." : "No work has been started."}</div>
+      ) : (
+        <ul className="card dash-tasks">
+          {shown.map((task) => (
+            <TaskRow key={task.task} task={task} />
+          ))}
+        </ul>
+      )}
+    </section>
+  );
+}
+
+function TaskRow({ task: t }: { task: TaskSummary }) {
+  const { error, busy, run } = useAction();
+  const counts = (["open", "done", "failed", "stopped"] as const).filter((k) => t.workers[k]).map((k) => `${t.workers[k]} ${k}`);
+  const about = [t.goal, t.phase, t.nextStep && `next: ${t.nextStep}`].filter(Boolean).join(" · ");
+  const link = t.pr && externalLink(t.pr.url);
+  return (
+    <li className="dash-task">
+      <div className="dash-task-main">
+        <span className="dash-task-name">
+          <strong>{t.task}</strong>
+          <Tag tone={OUTCOME_TONE[t.outcome]}>{OUTCOME_LABEL[t.outcome]}</Tag>
+        </span>
+        {about && <p>{about}</p>}
+        {error && <p className="error">{error}</p>}
+      </div>
+      <span className="dash-task-facts">
+        <span>{counts.length ? counts.join(" · ") : "no workers"}</span>
+        {t.pr && (
+          <span>
+            {link?.type === "external" ? <a href={link.url} target="_blank" rel="noreferrer">PR #{t.pr.number}</a> : `PR #${t.pr.number}`}
+            {` · ${t.pr.state}${PR_CHECKS[t.pr.checks]}`}
+          </span>
+        )}
+      </span>
+      <span className="quiet dash-task-when">{whenLabel(t.lastActivity)}</span>
+      <button className="ghost" disabled={busy} onClick={() => run(api("POST", `/tasks/${encodeURIComponent(t.task)}/${t.archived ? "unarchive" : "archive"}`))}>
+        {t.archived ? "Unarchive" : "Archive"}
+      </button>
+    </li>
+  );
+}

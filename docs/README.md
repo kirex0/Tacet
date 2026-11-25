@@ -15,6 +15,7 @@ New here? Read [Getting started](getting-started.md), then come back for whateve
 | Page | What is in it |
 | --- | --- |
 | [Workers](workers.md) | Worktrees and branches, questions and cards, checks, review, overlap, stuck workers, pull requests, files and artifacts, budgets |
+| [Dashboard](dashboard.md) | The web GUI's overview: what needs you, what workers are doing now, artifacts, and every task's outcome; how cost is counted |
 | [Agents and models](agents-and-models.md) | Supported agents, your own agent profiles, several agents at once, how a model is chosen |
 | [Rules and lessons](rules-and-lessons.md) | Standing rules, routing rules, scopes, and facts workers learn about your project |
 | [Workflows, schedules and notifications](automation.md) | Running your agent's own workflows, prompts on a timer, a message when a card is waiting |

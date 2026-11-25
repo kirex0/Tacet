@@ -35,8 +35,8 @@ test("a bare slash lists the commands for the surface, then the workflows", () =
   );
   assert.deepEqual(tui.items.filter((i) => i.group === "Workflows").map((i) => i.detail), ["Review a change", undefined]);
   assert.ok(!labels("/", { surface: "gui" })!.includes("/ui"), "/ui is terminal only");
-  assert.ok(!labels("/", { surface: "tui" })!.includes("/board"), "/board is web only");
-  assert.deepEqual(labels("/", { surface: "gui" }), ["/help", "/clear", "/model", "/schedules", "/theme", "/motion", "/scene", "/stop", "/a", "/board", "/rules", "/settings"]);
+  assert.ok(!labels("/", { surface: "tui" })!.includes("/dashboard"), "/dashboard is web only");
+  assert.deepEqual(labels("/", { surface: "gui" }), ["/help", "/clear", "/model", "/schedules", "/theme", "/motion", "/scene", "/stop", "/a", "/dashboard", "/rules", "/settings"]);
 });
 
 test("insert has a trailing space only for commands that take an argument", () => {
@@ -51,8 +51,8 @@ test("insert has a trailing space only for commands that take an argument", () =
 });
 
 test("names that start with the text come before names that contain it, case-insensitively", () => {
-  // "s" starts schedules, stop and settings (gui); "help" has no s; "rules" contains one.
-  assert.deepEqual(labels("/S", { surface: "gui" }), ["/schedules", "/scene", "/stop", "/settings", "/rules"]);
+  // "s" starts schedules, stop and settings (gui); "help" has no s; "dashboard" and "rules" contain one.
+  assert.deepEqual(labels("/S", { surface: "gui" }), ["/schedules", "/scene", "/stop", "/settings", "/dashboard", "/rules"]);
   assert.deepEqual(labels("/cl"), ["/clear"]);
   assert.deepEqual(labels("/zzz"), []);
   const mixed = labels("/re", { workflows: [{ name: "resume-work" }, { name: "prereview" }] });
@@ -150,8 +150,8 @@ test("commands with free text, screens and workflows give an empty list; unknown
     assert.deepEqual(found?.items, [], input);
   }
   assert.deepEqual(complete("/a hello", context())!.from, 3);
-  assert.deepEqual(complete("/board ", context({ surface: "gui" }))?.items, []);
-  assert.equal(complete("/board ", context({ surface: "tui" })), undefined, "not a command in the terminal");
+  assert.deepEqual(complete("/dashboard ", context({ surface: "gui" }))?.items, []);
+  assert.equal(complete("/dashboard ", context({ surface: "tui" })), undefined, "not a command in the terminal");
   assert.equal(complete("/nonesuch ", context()), undefined);
 });
 
@@ -183,7 +183,7 @@ test("parseCommand resolves aliases and plurals for the surface", () => {
   assert.equal(parseCommand("  /a  spaced  ", "tui")?.args, "spaced");
   assert.equal(parseCommand("/a", "tui")?.args, "");
   assert.equal(parseCommand("/ui", "gui"), undefined);
-  assert.equal(parseCommand("/board", "tui"), undefined);
+  assert.equal(parseCommand("/dashboard", "tui"), undefined);
   assert.equal(parseCommand("/review", "tui"), undefined);
   assert.equal(parseCommand("hello", "tui"), undefined);
   assert.equal(parseCommand("/", "tui"), undefined);

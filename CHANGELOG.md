@@ -6,6 +6,7 @@ Notable changes to Tacet. The format follows [Keep a Changelog](https://keepacha
 
 ### Added
 
+- A Dashboard in the web GUI, in place of the Board: what needs you in one list, with cards answered in place and other items dismissed or their task archived; what each worker is doing now; the latest artifacts; and every task with its outcome, including work that went quiet without landing. `/board` is now `/dashboard`. See [Dashboard](docs/dashboard.md); the routes behind it are under [Dashboard](docs/http-api.md#dashboard) in the HTTP API.
 - A files and artifacts viewer. Each worker has a list of the files it produced, with a Files screen in the web GUI, Files, Plan and Reports tabs on a worker, a reader that renders Markdown, Mermaid diagrams, images, tables, JSON and code, and `/files` in the terminal.
 - An `artifact` tool that lets a worker name a file, or a piece of text, as something it wants you to see.
 - Themes for the terminal UI and the web GUI, with `tacet theme` commands.

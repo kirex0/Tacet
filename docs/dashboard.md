@@ -1,0 +1,99 @@
+# Dashboard
+
+The Dashboard is a screen of the web GUI. It answers three questions at a glance: what needs you, what your workers are doing now, and what happened to work that has gone quiet. Open it from the side nav or type `/dashboard` in the message box. The count beside it in the nav is how many things need you.
+
+| Section | What it shows |
+| --- | --- |
+| [Pulse](#pulse) | The conductor's state, workers, turns and cost today, open pull requests |
+| [Needs you](#needs-you) | Every decision and problem that is waiting for you, oldest first |
+| [Workers now](#workers-now) | What each open worker is doing, by task or by phase |
+| [Artifacts](#artifacts) | The latest files workers handed over on purpose |
+| [Tasks and older work](#tasks-and-older-work) | One row per task, with how it ended up |
+
+The page keeps itself current. Each event from the gateway reads again only the lists it can change, a moment after the last one, and the tasks, Needs you and the pulse are read again every minute for what changes with the clock alone, such as a task going quiet.
+
+## Pulse
+
+- **Conductor:** ready, thinking, starting, stopped or off.
+- **Workers:** how many are open, how many are waiting for an answer, and how many may be stuck.
+- **Turns today:** worker turns since midnight UTC, against `budget.maxTurnsPerDay` when it is set (see [Budgets](workers.md#budgets)).
+- **Cost today · workers:** see [How cost is counted](#how-cost-is-counted).
+- **Open pull requests.**
+
+## Needs you
+
+One list, oldest first. It cannot be hidden. Each row has its own actions.
+
+| Item | Actions |
+| --- | --- |
+| A card: a question, permission, rule, budget, pull request and so on | Answer it right there, as in the conversation |
+| A worker that may be stuck | Open it, or stop it |
+| A worker that failed and was not handed on to another agent | Open it, or ask the conductor what it suggests |
+| Checks still failing on a worker's branch | Open the worker |
+| A review that asked for changes or gave no clear verdict | Open the worker |
+| Two workers that changed the same files | Open either |
+| A pull request whose checks fail, or that is ready to merge | Open the pull request |
+| A schedule run that failed or is waiting for you | Open it on the Schedules screen |
+| An MCP server that is unavailable | Open Settings |
+| 80 % or more of the day's turn budget used | Open Settings |
+| A task that has gone quiet | Open its latest worker, ask the conductor, or archive the task |
+
+"Ask the conductor" sends it a message about the item and takes you to the conversation.
+
+### How an item leaves Needs you
+
+A card leaves when it is answered. Cards are never dismissed.
+
+Every other item is worked out from the state of your workers, pull requests, schedules and tasks, and that state does not reset on its own: a failed worker stays failed. So an item leaves in one of three ways:
+
+1. **It is resolved.** What raised it changes: the worker is handed on, the checks pass, the review is redone, the pull request merges. Overlapping files count only while neither worker's changes are merged and neither task is archived or landed.
+2. **Its task is archived.** Archiving says you are done with a task, whatever state it is in. Its items leave Needs you.
+3. **You dismiss it.** Every item that is not a card has **Dismiss**. A dismissal is kept against the item and the state that raised it, such as the time of the failure or the check run. If the same thing goes wrong again later, the item comes back.
+
+Only you archive a task or dismiss an item, from the dashboard or through the [HTTP API](http-api.md#dashboard). The conductor cannot, so it can never hide a failure from you.
+
+## Workers now
+
+Grouped by task, open workers only. Switch to **Phase** for every worker in the four groups the old Board had: working, waiting on you, reported, closed.
+
+Each row gives the agent and model and what the worker is doing now: the step of its plan in progress, else its latest tool call, else the first line of its last report. While a turn runs, it shows how long the turn has taken. Below that, when there is something to say: stuck, checks, review, files changed and artifacts, and how much of its context window is in use. Click a row to open the worker.
+
+## Artifacts
+
+The latest 12 files that workers declared with their `artifact` tool, newest first, with the task and when. Click one to read it. Every file a worker touched is on the Files screen; see [Files and artifacts](workers.md#files-and-artifacts).
+
+## Tasks and older work
+
+One row per task: its outcome, the phase and next step the conductor recorded, its workers by how they ended, its pull request and checks, and when anything last happened. A task appears even if the conductor never recorded it, built from its workers.
+
+- **Open** shows tasks that are active, waiting on you, not landed, or quiet. **All** shows every task.
+- **7 days**, **30 days** (the default) or **All time** limits the list by last activity.
+- **Archive** hides a task from Open and from Needs you. **Show archived** lists archived tasks, under All, where **Unarchive** brings one back.
+
+### Task outcomes
+
+Each task has exactly one outcome, the first that applies:
+
+| Outcome | Meaning |
+| --- | --- |
+| Archived | You archived it. |
+| Active | At least one of its workers is open. |
+| Waiting on you | It has an open card. |
+| Landed | Its pull request merged, or its work is in your current branch. |
+| Not landed | Its work is still on a branch, and something happened in the last 7 days. |
+| Quiet | Its work is still on a branch, and nothing has happened for 7 days. It also appears in Needs you. |
+| Ended | Nothing is left to land: every worker stopped or failed without changes still on a branch. |
+
+"In your current branch" means the tip of the task's integration branch, `tacet/<task>`, or of each worker branch with changes when there is none, is an ancestor of `HEAD` in your main checkout. A pull request closed without merging does not count as landed.
+
+**Known gap:** a squash merge, or a rebase, made outside a pull request leaves new commits in your branch rather than the branch's own, so Tacet cannot see that the work arrived. Such a task shows as Not landed, then Quiet, until you archive it. Work merged through a pull request that Tacet follows counts as landed however it was merged.
+
+## How cost is counted
+
+- **Cost today is cost incurred today**, by day in UTC. Agents report a running total per session; Tacet keeps the increase since that session's previous report. A total lower than the one before means the session restarted, and the new total is the increase.
+- **Workers only.** The figure is labelled "workers" and leaves the conductor out.
+- **Currencies are never added together.** Figures in different currencies are shown side by side, for example "$4.12 · 310 credits".
+- **Nothing measured is a dash, never 0.** An agent that reports no cost adds nothing; when none has, the pulse shows "–".
+- **History is kept.** The first time a gateway with the dashboard starts, it rebuilds the record from the usage already in its event log.
+
+Budgets count turns, not money; see [Budgets](workers.md#budgets).
