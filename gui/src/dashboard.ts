@@ -94,9 +94,13 @@ export function contextShare(usage?: WorkerUsage): number | undefined {
   return Math.round((usage.contextUsed / usage.contextSize) * 100);
 }
 
-/** What the "Ask Tacet" button sends to the conductor for an item. */
+/** What the "Ask the conductor" button sends for an item. It goes as the human's message, so the worker's words are quoted as its own. */
 export function askText(item: AttentionItem): string {
-  if (item.kind === "failed") return `Worker ${item.workerId} on ${item.taskId} failed: ${item.detail}. What do you suggest?`;
+  if (item.kind === "failed") {
+    const detail = item.detail?.trim();
+    const reported = detail ? ` It reported: "${detail}".` : "";
+    return `Worker ${item.workerId} on ${item.taskId} failed.${reported} What do you suggest?`;
+  }
   if (item.kind === "quiet") return `Task ${item.taskId} has work that has not landed, and nothing has happened on it for a while. What should we do with it?`;
   return `About "${item.title}" on the dashboard: what do you suggest?`;
 }

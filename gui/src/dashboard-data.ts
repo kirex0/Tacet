@@ -12,7 +12,10 @@ export interface DashboardData {
   attention?: AttentionItem[];
   metrics?: DashboardMetrics;
   artifacts?: ArtifactEntry[];
+  /** The first list whose latest read failed, with why. */
   error?: string;
+  /** Per list, why its latest read failed; a list that has never been read shows this in its place. */
+  failed: Partial<Record<Refresh, string>>;
 }
 
 const KINDS: Refresh[] = ["tasks", "attention", "metrics", "artifacts"];
@@ -28,7 +31,7 @@ const path = (kind: Refresh, archived: boolean): string =>
 
 /** Runs in `App`, so the Dashboard's count in the side nav is current on every screen. */
 export function useDashboardData(refresh: Record<Refresh, number>, ready: boolean, archived: boolean): DashboardData {
-  const [data, setData] = useState<DashboardData>({});
+  const [data, setData] = useState<DashboardData>({ failed: {} });
   /** Per list: the number of the latest request sent, and of the latest answer applied. An older answer is dropped. */
   const sent = useRef<Record<Refresh, number>>({ tasks: 0, attention: 0, metrics: 0, artifacts: 0 });
   const applied = useRef<Record<Refresh, number>>({ tasks: 0, attention: 0, metrics: 0, artifacts: 0 });
@@ -44,7 +47,7 @@ export function useDashboardData(refresh: Record<Refresh, number>, ready: boolea
       if (number <= applied.current[kind]) return;
       applied.current[kind] = number;
       failed.current[kind] = problem;
-      setData((now) => ({ ...now, ...patch, error: Object.values(failed.current).find(Boolean) }));
+      setData((now) => ({ ...now, ...patch, failed: { ...failed.current }, error: Object.values(failed.current).find(Boolean) }));
     };
     api("GET", path(kind, showArchived.current)).then(
       (result) => settle({ [kind]: result } as Partial<DashboardData>),

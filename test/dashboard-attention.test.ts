@@ -54,16 +54,31 @@ test("a failed worker that was handed on is not an item", () => {
   assert.deepEqual(ids(input({ workers: [worker("w1", { state: "failed", handedTo: "w2" })] })), []);
 });
 
-test("items for archived or landed tasks are left out, but their cards are not", () => {
-  for (const outcome of ["archived", "landed"] as const) {
-    const i = input({
-      workers: [worker("w1", { state: "failed", endedAt: "2026-11-20T10:00:00Z" })],
-      pullRequests: [pr("T", { checks: "failed" })],
-      openCards: [card("c1", { taskId: "T" })],
-      tasks: [task("T", outcome)],
-    });
-    assert.deepEqual(ids(i), ["card:c1"]);
-  }
+test("items for archived tasks are left out, but their cards are not", () => {
+  const i = input({
+    workers: [worker("w1", { state: "failed", endedAt: "2026-11-20T10:00:00Z" })],
+    pullRequests: [pr("T", { checks: "failed" })],
+    openCards: [card("c1", { taskId: "T" })],
+    tasks: [task("T", "archived")],
+  });
+  assert.deepEqual(ids(i), ["card:c1"]);
+});
+
+test("a failed worker on a landed task still shows; landing only settles overlaps", () => {
+  const files = ["a.ts"];
+  const i = input({
+    workers: [
+      worker("w1", { state: "failed", endedAt: "2026-11-20T10:00:00Z", overlaps: [{ with: "w2", files }] }),
+      worker("w2", { taskId: "U", overlaps: [{ with: "w1", files }] }),
+    ],
+    tasks: [task("T", "landed"), task("U", "unlanded")],
+  });
+  assert.deepEqual(ids(i), ["failed:w1:2026-11-20T10:00:00Z"]);
+  const neither = input({
+    workers: [worker("w1", { taskId: "U", overlaps: [{ with: "w2", files }] }), worker("w2", { taskId: "T", overlaps: [{ with: "w1", files }] })],
+    tasks: [task("T", "landed"), task("U", "unlanded")],
+  });
+  assert.deepEqual(ids(neither), [], "the other side landed");
 });
 
 test("failing checks count only when the worker is not working on them", () => {
@@ -96,6 +111,13 @@ test("the budget item appears at 80 % of the daily limit", () => {
   assert.deepEqual(at(159, 200), []);
   assert.deepEqual(at(160, 200), ["budget:2026-11-25"]);
   assert.deepEqual(at(500), []);
+});
+
+test("the budget item is not shown a second time while the day's budget card is open", () => {
+  const turns = { today: 200, maxPerDay: 200, date: "2026-11-25" };
+  assert.deepEqual(ids(input({ turns, openCards: [card("c1", { kind: "budget" })] })), ["card:c1"]);
+  // A task's own budget card is about that task, not the day.
+  assert.deepEqual(ids(input({ turns, openCards: [card("c2", { kind: "budget", taskId: "T" })] })).sort(), ["budget:2026-11-25", "card:c2"]);
 });
 
 test("a quiet task is an item, and an unlanded one is not", () => {

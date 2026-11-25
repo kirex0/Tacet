@@ -38,7 +38,7 @@ export function Dashboard({
         {data.error && <p className="error">Part of the dashboard could not be read: {data.error}</p>}
       </header>
       <div className="dash-split">
-        <NeedsYou items={data.attention} state={state} onOpenWorker={onOpenWorker} onView={onView} />
+        <NeedsYou items={data.attention} problem={data.failed.attention} state={state} onOpenWorker={onOpenWorker} onView={onView} />
         <WorkersNow state={state} onOpenWorker={onOpenWorker} />
       </div>
       <Artifacts artifacts={data.artifacts} onOpenFile={onOpenFile} />
@@ -107,12 +107,13 @@ const ITEM: Record<Derived, { icon: IconName; tone: Tone }> = {
 };
 
 /** Always shown: nothing here can be hidden, so nothing can be missed. */
-function NeedsYou({ items, state, onOpenWorker, onView }: { items?: AttentionItem[]; state: State; onOpenWorker: (workerId: string) => void; onView: OnView }) {
+function NeedsYou({ items, problem, state, onOpenWorker, onView }: { items?: AttentionItem[]; problem?: string; state: State; onOpenWorker: (workerId: string) => void; onView: OnView }) {
   return (
     <section className="dash-section" aria-labelledby="dash-needs">
       <Head id="dash-needs" title={<>Needs you {items && <span className="count">{items.length}</span>}</>} />
       {!items ? (
-        <p className="quiet">Reading what needs you…</p>
+        // Never read: say so, rather than look as if it were still reading. It is read again on the next event or minute.
+        problem ? <p className="error">What needs you could not be read: {problem}</p> : <p className="quiet">Reading what needs you…</p>
       ) : items.length === 0 ? (
         <div className="card empty">Nothing needs you.</div>
       ) : (

@@ -86,7 +86,9 @@ test("labels and ask text follow the brief", () => {
   assert.equal(OUTCOME_LABEL.unlanded, "Not landed");
   assert.deepEqual([...OPEN_OUTCOMES], ["active", "waiting", "unlanded", "quiet"]);
   const item = (extra: Partial<AttentionItem>): AttentionItem => ({ id: "i", kind: "card", title: "T", at: "x", dismissable: false, ...extra });
-  assert.equal(askText(item({ kind: "failed", workerId: "w1", taskId: "t1", detail: "boom" })), "Worker w1 on t1 failed: boom. What do you suggest?");
+  assert.equal(askText(item({ kind: "failed", workerId: "w1", taskId: "t1", detail: "boom" })), 'Worker w1 on t1 failed. It reported: "boom". What do you suggest?');
+  assert.equal(askText(item({ kind: "failed", workerId: "w1", taskId: "t1" })), "Worker w1 on t1 failed. What do you suggest?");
+  assert.equal(askText(item({ kind: "failed", workerId: "w1", taskId: "t1", detail: "  " })), "Worker w1 on t1 failed. What do you suggest?");
   assert.equal(askText(item({ kind: "quiet", taskId: "t1" })), "Task t1 has work that has not landed, and nothing has happened on it for a while. What should we do with it?");
   assert.equal(askText(item({ title: "Checks" })), 'About "Checks" on the dashboard: what do you suggest?');
 });

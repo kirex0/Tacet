@@ -20,7 +20,9 @@ const h8 = (x: string) => createHash("sha1").update(x).digest("hex").slice(0, 8)
 
 export function attentionItems(input: AttentionInput): AttentionItem[] {
   const outcomes = new Map(input.tasks.map((t) => [t.task, t.outcome]));
-  const over = (task: string) => { const o = outcomes.get(task); return o === "archived" || o === "landed"; };
+  // An archived task's items all leave. Landing settles only overlaps: a failure stays until it is resolved, archived or dismissed.
+  const archived = (task: string) => outcomes.get(task) === "archived";
+  const settled = (task: string) => { const o = outcomes.get(task); return o === "archived" || o === "landed"; };
   const items: AttentionItem[] = [];
   const add = (item: Omit<AttentionItem, "dismissable">) => items.push({ ...item, dismissable: true });
 
@@ -30,7 +32,7 @@ export function attentionItems(input: AttentionInput): AttentionItem[] {
 
   const byId = new Map(input.workers.map((w) => [w.id, w]));
   for (const w of input.workers) {
-    if (over(w.taskId)) continue;
+    if (archived(w.taskId)) continue;
     const base = { workerId: w.id, taskId: w.taskId };
     if (w.stuck && !input.openCards.some((c) => c.kind === "stuck" && c.workerId === w.id)) {
       add({ id: `stuck:${w.id}:${w.stuck.since}`, kind: "stuck", title: `Worker ${w.id} looks stuck`, detail: w.stuck.detail, at: w.stuck.since, ...base });
@@ -50,7 +52,7 @@ export function attentionItems(input: AttentionInput): AttentionItem[] {
     }
     for (const o of w.overlaps ?? []) {
       const other = byId.get(o.with);
-      if (w.id > o.with || w.merged || other?.merged || (other && over(other.taskId))) continue;
+      if (w.id > o.with || w.merged || other?.merged || settled(w.taskId) || (other && settled(other.taskId))) continue;
       const sorted = [...o.files].sort();
       add({
         id: `overlap:${w.id}:${o.with}:${h8(sorted.join("\n"))}`, kind: "overlap", title: `${w.id} and ${o.with} changed the same files`,
@@ -60,7 +62,7 @@ export function attentionItems(input: AttentionInput): AttentionItem[] {
   }
 
   for (const p of input.pullRequests) {
-    if (p.state !== "open" || over(p.task)) continue;
+    if (p.state !== "open" || archived(p.task)) continue;
     const key = p.headSha ?? String(p.number);
     if (p.checks === "failed") add({ id: `pr-checks:${p.task}:${key}`, kind: "pr_checks", title: `Checks failing on pull request #${p.number}`, at: p.openedAt, taskId: p.task, url: p.url });
     if (p.checks === "passed") add({ id: `pr-ready:${p.task}:${key}`, kind: "pr_ready", title: `Pull request #${p.number} is ready to merge`, at: p.openedAt, taskId: p.task, url: p.url });
@@ -81,7 +83,9 @@ export function attentionItems(input: AttentionInput): AttentionItem[] {
   }
 
   const { today, maxPerDay, date } = input.turns;
-  if (maxPerDay !== undefined && today >= Math.ceil(BUDGET_SHARE * maxPerDay)) {
+  // The day's budget card has no task; while it is open, it is the item.
+  const dayCard = input.openCards.some((c) => c.kind === "budget" && !c.taskId);
+  if (maxPerDay !== undefined && today >= Math.ceil(BUDGET_SHARE * maxPerDay) && !dayCard) {
     add({ id: `budget:${date}`, kind: "budget", title: `${today} of ${maxPerDay} turns used today`, at: `${date}T00:00:00.000Z` });
   }
 
