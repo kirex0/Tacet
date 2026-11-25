@@ -1,13 +1,56 @@
-# Setting up a mock AWS to try a hosted Tacet
+<a id="top"></a>
 
-Draft, 2026-11-24.
+<p align="center">
+  <img src="../docs/assets/mascot-conducting.svg" width="128" alt="">
+</p>
+
+<h1 align="center">Setting up a mock AWS to try a hosted Tacet</h1>
+
+<p align="center">
+  <img alt="type: guide" src="https://img.shields.io/badge/type-guide-2f7df6.svg">
+  <img alt="written: 24 Nov 2026" src="https://img.shields.io/badge/written-24%20Nov%202026-5a5a66.svg">
+  <img alt="reading time: 11 min" src="https://img.shields.io/badge/reading%20time-11%20min-5a5a66.svg">
+  <img alt="status: draft" src="https://img.shields.io/badge/status-draft-f0b454.svg">
+</p>
+
+<p align="center">
+  <a href="README.md">All reports</a>
+  &nbsp;·&nbsp;
+  <a href="../README.md">Tacet</a>
+  &nbsp;·&nbsp;
+  <a href="../docs/README.md">Documentation</a>
+</p>
+
+> [!TIP]
+> **At a glance**
+>
+> | Part | What you do | Needed? |
+> |---|---|---|
+> | [1. Set up the mock](#part-1-set-up-the-mock) | Install AWS Emulator on a Linux machine and point a shell at it | Yes |
+> | [2. What a hosted Tacet would look like](#part-2-what-a-hosted-tacet-would-look-like) | Create the proposed storage layout in the mock and check Node can reach it | Yes |
+> | [3. Seeing a worker container run](#part-3-seeing-a-worker-container-run-optional) | Add Floci, which really starts containers | Optional |
+> | [4. What you can test today](#part-4-what-you-can-test-today-and-what-comes-first) | What works now and what Tacet must build first | Read |
 
 This guide gets a mock AWS running on a spare machine and lays out, inside it, where every piece of a hosted Tacet would be stored. It ends with what you can test on it today and what has to be built first.
 
-Two things to know before you start:
+<details>
+<summary><b>Contents</b></summary>
 
-- **Tacet has no cloud code yet.** There is no AWS SDK in the project and gateway start-up is hard-wired to the local providers (`src/settings.ts:151-168`). So this guide gives you the mock, the storage layout and a way to look at it. It cannot make Tacet run in hosted mode today.
-- **How far these steps were checked.** The install and connection commands are copied from AWS's own user guide, read on 2026-11-24. I downloaded the package and ran the signature check here, and it passed. I could not start the emulator in my session (it was blocked), so everything from "Start it" onwards is unrun. The storage layout in part 2 is my proposal, not something in the code.
+- [What you end up with](#what-you-end-up-with)
+- [Part 1: Set up the mock](#part-1-set-up-the-mock)
+- [Part 2: What a hosted Tacet would look like](#part-2-what-a-hosted-tacet-would-look-like)
+- [Part 3: Seeing a worker container run (optional)](#part-3-seeing-a-worker-container-run-optional)
+- [Part 4: What you can test today, and what comes first](#part-4-what-you-can-test-today-and-what-comes-first)
+- [Limits to keep in mind](#limits-to-keep-in-mind)
+- [Sources](#sources)
+
+</details>
+
+> [!IMPORTANT]
+> **Two things to know before you start**
+>
+> - **Tacet has no cloud code yet.** There is no AWS SDK in the project and gateway start-up is hard-wired to the local providers (`src/settings.ts:151-168`). So this guide gives you the mock, the storage layout and a way to look at it. It cannot make Tacet run in hosted mode today.
+> - **How far these steps were checked.** The install and connection commands are copied from AWS's own user guide, read on 2026-11-24. I downloaded the package and ran the signature check here, and it passed. I could not start the emulator in my session (it was blocked), so everything from "Start it" onwards is unrun. The storage layout in part 2 is my proposal, not something in the code.
 
 ## What you end up with
 
@@ -277,7 +320,20 @@ The third item in the left column is worth doing on a Linux machine for its own 
 
 ## Sources
 
+<details>
+<summary>The pages this guide was written from</summary>
+
 - AWS Emulator User Guide, read 2026-11-24: [Setting up](https://docs.aws.amazon.com/emulator/latest/userguide/setting-up.html), [Linux](https://docs.aws.amazon.com/emulator/latest/userguide/getting-started-linux.html), [Docker, if you ever need it on Windows or macOS](https://docs.aws.amazon.com/emulator/latest/userguide/getting-started-docker.html), [Pointing your SDK](https://docs.aws.amazon.com/emulator/latest/userguide/point-sdk-to-emulator.html), [Command reference](https://docs.aws.amazon.com/emulator/latest/userguide/cli-reference.html), [Versions](https://docs.aws.amazon.com/emulator/latest/userguide/versioning.html), [Security](https://docs.aws.amazon.com/emulator/latest/userguide/security.html), [Telemetry](https://docs.aws.amazon.com/emulator/latest/userguide/telemetry.html)
 - [Floci README](https://github.com/floci-io/floci), read 2026-11-24
 - [Kiro steering docs](https://kiro.dev/docs/steering/), read 2026-11-24
 - Tacet's current storage locations: `research_notes/Tacet cloud testing with AWS emulation/tacet_codebase_cloud_seams.md`, section 3
+
+</details>
+
+---
+
+<p align="center">
+  <img src="../docs/assets/mascot-bow.svg" width="88" alt="">
+  <br>
+  <sub><a href="#top">Back to top</a> &nbsp;·&nbsp; <a href="README.md">All reports</a> &nbsp;·&nbsp; <a href="../README.md">Tacet</a></sub>
+</p>

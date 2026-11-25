@@ -1,12 +1,67 @@
-# Emulate Tacet's AWS seams, not its workers
+<a id="top"></a>
+
+<p align="center">
+  <img src="../docs/assets/mascot-thinking.svg" width="128" alt="">
+</p>
+
+<h1 align="center">Emulate Tacet's AWS seams, not its workers</h1>
+
+<p align="center">
+  <img alt="type: research report" src="https://img.shields.io/badge/type-research%20report-2f7df6.svg">
+  <img alt="written: 23 Nov 2026" src="https://img.shields.io/badge/written-23%20Nov%202026-5a5a66.svg">
+  <img alt="reading time: 26 min" src="https://img.shields.io/badge/reading%20time-26%20min-5a5a66.svg">
+</p>
+
+<p align="center">
+  <a href="README.md">All reports</a>
+  &nbsp;·&nbsp;
+  <a href="../README.md">Tacet</a>
+  &nbsp;·&nbsp;
+  <a href="../docs/README.md">Documentation</a>
+</p>
+
+> [!IMPORTANT]
+> **At a glance**
+>
+> - **The answer:** adopt AWS Emulator as the primary engine behind a plain `AWS_ENDPOINT_URL` contract, for contract and integration tests of the storage, artifact, secrets, schedule, notification and token-verification providers.
+> - **What it is:** AWS's free, CC0-licensed, single Rust program serving in-memory stand-ins for about 437 service APIs. The services those providers need pass 86–95% of AWS's own fidelity checks at v1.0.589.
+> - **What it cannot test:** workers (it runs no containers), security, or a full CDK deployment (its CloudFormation passes 29.3% of its checks).
+> - **What comes first:** Tacet has no cloud code yet, has one hard-wired local composition root, and has never passed its suite on Linux.
+> - **How to use it:** build fixtures with SDK calls, not CDK; start with one container holding the gateway and its agents; keep a small real-AWS smoke tier for IAM, EFS, the load balancer and Fargate.
+
+## Summary
 
 AWS's new "mock AWS" is **AWS Emulator**: a free, CC0-licensed, single Rust program that serves in-memory stand-ins for about 437 AWS service APIs on one local HTTPS endpoint, reported generally available on 2026-11-11 and so twelve days old as of this report (2026-11-23). It fits exactly one layer of a cloud Tacet well: contract and integration tests of AWS-backed storage, artifact, secrets, schedule, notification and token-verification providers, run without an account or token on a Linux GitHub Actions job, because the services those providers need pass 86–95% of AWS's own published fidelity checks at release v1.0.589. It does not fit the parts that define Tacet: it runs no containers, so nothing about a worker's life is exercised; AWS says not to use it to test security; and its CloudFormation implementation passes only 29.3% of its checks, so deploying a full CDK stack into it proves little. Tacet has no cloud code today (no AWS SDK, no Dockerfile, no infrastructure-as-code, one hard-wired local composition root, and a README that calls Linux untested), so prerequisites come before emulator wiring. The recommendation is to adopt AWS Emulator as the primary engine behind a plain `AWS_ENDPOINT_URL` contract, build fixtures with SDK calls rather than CDK, shape the first cloud slice as one container holding the gateway and its agents so the emulator-covered services are the only AWS dependency, and keep a small real-AWS smoke tier for IAM, EFS, the load balancer and Fargate. One caveat governs everything below: the AWS, LocalStack and news sites could not be opened during research, so the GA date, install commands and documentation wording rest on search-result excerpts, while the emulator's repository, its fidelity file, package registries and Tacet's source were read first-hand.
+
+<details>
+<summary><b>Contents</b></summary>
+
+- [Only GitHub, the registries and Tacet's source were read first-hand](#only-github-the-registries-and-tacets-source-were-read-first-hand)
+- [AWS Emulator is a 12-day-old in-memory stand-in for 437 service APIs](#aws-emulator-is-a-12-day-old-in-memory-stand-in-for-437-service-apis)
+  - [What it is](#what-it-is)
+  - [What it can do](#what-it-can-do)
+  - [What it cannot do](#what-it-cannot-do)
+- [LocalStack now needs a token; the free rivals run containers but publish no scores](#localstack-now-needs-a-token-the-free-rivals-run-containers-but-publish-no-scores)
+- [Tacet has three real seams and no cloud code, so prerequisites come first](#tacet-has-three-real-seams-and-no-cloud-code-so-prerequisites-come-first)
+  - [Where Tacet stands](#where-tacet-stands)
+  - [Which component maps to which service](#which-component-maps-to-which-service)
+  - [The cloud shape that keeps the emulator honest](#the-cloud-shape-that-keeps-the-emulator-honest)
+  - [Code changes that are prerequisites](#code-changes-that-are-prerequisites)
+- [A Linux-only `test:cloud` job with SDK-built fixtures leaves Windows CI untouched](#a-linux-only-testcloud-job-with-sdk-built-fixtures-leaves-windows-ci-untouched)
+  - [Test layers](#test-layers)
+  - [Wiring into `node:test`](#wiring-into-nodetest)
+  - [Wiring into GitHub Actions](#wiring-into-github-actions)
+- [A green emulator run proves API conversations, not a working cloud Tacet](#a-green-emulator-run-proves-api-conversations-not-a-working-cloud-tacet)
+- [Conclusion: recommendation and phased plan](#conclusion-recommendation-and-phased-plan)
+
+</details>
 
 ## Only GitHub, the registries and Tacet's source were read first-hand
 
 Every claim in this report carries one of four labels. **[verified]** means a researcher read the primary artefact directly on 2026-11-23: the `aws/aws-emulator` repository at commit `84da19bd` (tag `v1.0.589`) and the `scores.json.gz` fidelity file attached to that release, which was downloaded and aggregated; READMEs, licences and docs of other projects on GitHub; PyPI, npm and Docker Hub; and the Tacet checkout. **[excerpt]** means the claim comes from a search-result summary of a page that could not be opened, which covers everything on `aws.amazon.com`, `docs.aws.amazon.com`, `localstack.cloud`, `nodejs.org`, `docs.github.com`, dev.to, Hacker News and the trade press. **[inference]** marks a researcher's or this report's reasoning, and **[general knowledge]** marks AWS background facts nobody checked. Tacet citations are `path:line` in the checkout; the cited source files are unchanged between the commit the codebase notes were taken at (`7d165d7`) and the current `HEAD`, and a handful (`src/settings.ts:151-168`, `src/server/http.ts:93-107`, `src/server/api.ts:56-68`, `.github/workflows/ci.yml`, `test/m4.test.ts:96-113`) were re-read while writing.
 
-The practical consequence is a split that recurs throughout. What AWS Emulator *is* and how well it scores is verified. How to *install and connect to it* (package URLs, the official Dockerfile, the names of the credential files it writes, the exact Node.js trust setting) is excerpt-only, and no researcher ran the emulator. All code and YAML in this report are **untested sketches**.
+> [!WARNING]
+> The practical consequence is a split that recurs throughout. What AWS Emulator *is* and how well it scores is verified. How to *install and connect to it* (package URLs, the official Dockerfile, the names of the credential files it writes, the exact Node.js trust setting) is excerpt-only, and no researcher ran the emulator. All code and YAML in this report are **untested sketches**.
 
 ## AWS Emulator is a 12-day-old in-memory stand-in for 437 service APIs
 
@@ -252,3 +307,11 @@ The insight that changes the plan is that emulator choice was never the hard par
 | 4. Deployable shape | Make a real deployment possible | Configurable bind address, hosts, origins, `Secure` cookie, health route, no port fallback; environment allow-list for agents; Dockerfile; CDK app split into data, compute and edge stacks with synth assertions | `cdk synth` assertions pass in CI; the image runs `tacet serve` with the mock agent |
 | 5. Real-AWS smoke | Prove what the emulator cannot | OIDC role and sandbox account; nightly or manual deploy, sign-in through ALB and Cognito, one worker on Fargate with EFS, SSE stream, destroy; budget alarm | The smoke run's acceptance list equals the "will not validate" table |
 | 6. Optional: per-worker containers | Only if isolation or scale demands it | Docker-backed runner with stdio bridge; ECS control-plane contract against the emulator; Fargate added to the smoke run | A worker survives a full turn, cancel and resume on real Fargate |
+
+---
+
+<p align="center">
+  <img src="../docs/assets/mascot-bow.svg" width="88" alt="">
+  <br>
+  <sub><a href="#top">Back to top</a> &nbsp;·&nbsp; <a href="README.md">All reports</a> &nbsp;·&nbsp; <a href="../README.md">Tacet</a></sub>
+</p>

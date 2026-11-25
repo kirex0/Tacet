@@ -1,41 +1,82 @@
-# Tacet
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/tacet-banner-dark.svg">
+    <img alt="Tacet: one conductor, every agent, every workflow" src="docs/assets/tacet-banner-light.svg" width="760">
+  </picture>
+</p>
 
-[![CI](https://github.com/kirex0/Tacet/actions/workflows/ci.yml/badge.svg)](https://github.com/kirex0/Tacet/actions/workflows/ci.yml) [![Licence: MIT](https://img.shields.io/badge/licence-MIT-blue.svg)](LICENSE)
+<p align="center">
+  <a href="https://github.com/kirex0/Tacet/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/kirex0/Tacet/actions/workflows/ci.yml/badge.svg"></a>
+  <a href="LICENSE"><img alt="Licence: MIT" src="https://img.shields.io/badge/licence-MIT-2f7df6.svg"></a>
+  <a href="docs/getting-started.md#requirements"><img alt="Node.js 22.13 or later" src="https://img.shields.io/badge/node-%E2%89%A5%2022.13-4fcf8b.svg"></a>
+  <a href="docs/agents-and-models.md#agents"><img alt="Agents: any ACP agent" src="https://img.shields.io/badge/agents-any%20ACP%20agent-c58af9.svg"></a>
+</p>
 
-**One chat that runs your coding agents in parallel.**
+<p align="center">
+  <a href="docs/getting-started.md"><b>Getting started</b></a>
+  &nbsp;·&nbsp;
+  <a href="docs/README.md">Documentation</a>
+  &nbsp;·&nbsp;
+  <a href="docs/cli.md">Commands</a>
+  &nbsp;·&nbsp;
+  <a href="CHANGELOG.md">Changelog</a>
+  &nbsp;·&nbsp;
+  <a href="CONTRIBUTING.md">Contributing</a>
+</p>
 
-Tacet is a conductor layer over coding agents such as Kiro, Claude Code and Codex. You talk to one conductor. It hands work to worker agents, each in its own git worktree, and reports back. Your chat stays free while they work, and you are interrupted only when a decision is yours to make.
+<br>
 
-The name is the musical marking for "stays silent".
+Tacet runs your coding agents, and every workflow you have already built for them, in parallel from one chat. The slash commands, skills and subagents you use in Claude Code, Kiro, Codex or any other ACP agent work as they are: there is nothing to port, and Tacet lists every agent's workflows in one place.
 
-```
-┌─ Tacet · conductor kiro · workers kiro ─────────────────┐┌─ Workers ───────────────┐
-│ you: Start on PROJ-142 and look into BUG-77             ││ running  PROJ-142 kiro  │
-│ worker 4044be57 started on PROJ-142 (kiro)              ││ waiting  BUG-77   kiro  │
-│ worker 9c1d22aa started on BUG-77 (kiro)                ││                         │
-│ conductor: Started both. I'll report as they finish.    ││                         │
-└─────────────────────────────────────────────────────────┘└─────────────────────────┘
-╭─────────────────────────────────────────────────────────────────────────────────────╮
-│ Worker 9c1d22aa on BUG-77 asks (acceptance criteria)                                │
-│ Should an expired session redirect to login or show a banner?                       │
-│ 1. Redirect   2. Banner                       press a number or type /a <answer>    │
-╰─────────────────────────────────────────────────────────────────────────────────────╯
- > _                                              conductor idle · 1 running · 1 card
-```
+You talk to one conductor. It hands work to worker agents, each in its own git worktree, and reports back. Your chat stays free while they work, and you are interrupted only when a decision is yours to make.
 
-> **Status: early and moving fast.** Tacet works end to end with Kiro CLI and Claude Code on Windows, the only agents and platform it has been run on. It is not on npm yet; it installs from a clone.
+The name is the musical marking for "stays silent": the mascot is the multi-bar rest that tells a player to wait while the rest of the orchestra plays.
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/tui-dark.svg">
+    <img alt="The terminal UI: you ask for two tasks, the conductor starts a worker for each, one worker is running and the other waits on a card asking whether an expired session should redirect to login or show a banner." src="docs/assets/tui-light.svg" width="100%">
+  </picture>
+</p>
+
+> [!NOTE]
+> **Early and moving fast.** Tacet works end to end with Kiro CLI and Claude Code on Windows, the only agents and platform it has been run on. It is not on npm yet; it installs from a clone.
 
 ## Features
 
-- **Parallel work from one chat.** Ask for several things; each becomes a worker in its own git worktree and branch.
+- **Every workflow you already have, in one place.** The `/` menu lists the workflows of every agent you have installed, side by side. Type `/review the payments change`, or ask the conductor to run it, and it starts as a worker with that workflow's own subagents, skills and models, exactly as it would in that agent. Name a workflow only one agent has and the worker starts on that agent. [More on workflows](docs/automation.md#running-your-own-workflows).
+- **All of them in parallel.** Ask for several things, or start several workflows at once, on different agents if you like; each becomes a worker in its own git worktree and branch. Give an agent profile an `entry` and every worker on it starts on that workflow.
 - **Questions reach you as cards.** A worker that needs a decision asks instead of guessing. Acceptance criteria, scope, destructive actions and spending always come to you.
 - **"Done" is verified.** Your project's checks run on a worker's branch before its report is believed, and a second agent can review the changes cold.
 - **Standing rules.** Say "from now on, only use Angular Material for UI" once, confirm it, and every matching worker is told. Rules can also route work to an agent or a model.
 - **A trust policy answers permission prompts.** Routine tool approvals never reach you. A blocklist (force-push, `npm publish` and similar) is refused in every mode.
 - **Pull requests followed to the end.** Failing checks and review comments come back to the conductor, and fixes are pushed to the same pull request.
-- **Your workflows and tools, unchanged.** A worker is a normal agent session in your repo, so it loads that agent's own subagents, skills and slash commands. MCP servers are run once and offered to every agent.
+- **Tools set up once.** MCP servers are run once and offered to every agent, with your rules on what each may call.
 - **Survives restarts.** State is kept in a local SQLite file. Stop Tacet mid-task and it picks the work up on the next start.
 - **Two front ends, one gateway.** A terminal UI and a web GUI show the same state and can be open together.
+
+## Meet the conductor
+
+The mascot sits beside the chat in both front ends and shows what Tacet is doing at a glance. In the terminal he is one line of text, `┣━•━•━┫`; in the web GUI he is drawn.
+
+<table>
+  <tr>
+    <td align="center" width="20%"><img src="docs/assets/mascot-conducting.svg" width="112" alt="The mascot conducting with a baton"></td>
+    <td align="center" width="20%"><img src="docs/assets/mascot-thinking.svg" width="112" alt="The mascot looking aside, thinking"></td>
+    <td align="center" width="20%"><img src="docs/assets/mascot-bow.svg" width="112" alt="The mascot taking a bow"></td>
+    <td align="center" width="20%"><img src="docs/assets/mascot-waiting.svg" width="112" alt="The mascot waiting, blinking"></td>
+    <td align="center" width="20%"><img src="docs/assets/mascot-asleep.svg" width="112" alt="The mascot asleep"></td>
+  </tr>
+  <tr>
+    <td align="center"><b>Conducting</b><br><sub>Workers are running</sub></td>
+    <td align="center"><b>Thinking</b><br><sub>The conductor is working something out</sub></td>
+    <td align="center"><b>Bowing</b><br><sub>A worker has just finished</sub></td>
+    <td align="center"><b>Waiting</b><br><sub>Nothing to do; ready for you</sub></td>
+    <td align="center"><b>Asleep</b><br><sub>Quiet for a while; any activity wakes him</sub></td>
+  </tr>
+</table>
+
+He follows your motion setting, and a theme can give him frames of its own. See [Themes](docs/themes.md#mascot).
 
 ## Requirements
 
@@ -80,15 +121,18 @@ Every command, flag and slash command is in [Commands](docs/cli.md).
 
 ## How it works
 
-```
-   Terminal UI        Web GUI
-        \               /
-         \   HTTP API  /
-        ┌───────────────┐
-        │    Gateway    │   owns every session, the event log and all state
-        └───────────────┘
-         /      |       \        Agent Client Protocol over stdio
-   Conductor  Worker   Worker    each an ordinary agent process
+```mermaid
+flowchart TB
+    tui["Terminal UI"] -- HTTP API --> gw
+    gui["Web GUI"] -- HTTP API --> gw
+    gw["<b>Gateway</b><br/>owns every session, the event log and all state"]
+    gw -- "ACP over stdio" --> conductor["Conductor"]
+    gw -- "ACP over stdio" --> w1["Worker<br/>own worktree"]
+    gw -- "ACP over stdio" --> w2["Worker<br/>own worktree"]
+    classDef hub fill:#2f7df6,stroke:#1f63d6,color:#ffffff
+    classDef agent fill:#eef4ff,stroke:#2f7df6,color:#17171b
+    class gw hub
+    class conductor,w1,w2 agent
 ```
 
 The gateway is the only thing that holds state. The conductor and the workers are ordinary agent sessions, driven through the [Agent Client Protocol](https://agentclientprotocol.com) and given a small set of tools by the gateway. More in [How Tacet works](docs/architecture.md).
@@ -110,10 +154,13 @@ The gateway is the only thing that holds state. The conductor and the workers ar
 | [HTTP API](docs/http-api.md) | Every route, and the event stream |
 | [How Tacet works](docs/architecture.md) | Architecture, security, limitations |
 | [Troubleshooting](docs/troubleshooting.md) | Common messages and what to do |
+| [Research reports](reports/README.md) | Where a cloud Tacet's workers would run, and how to test it against a mock AWS |
 
 ## Limitations
 
-- **Worktrees are not a sandbox.** They stop workers overwriting each other, not an agent running a command it is allowed to.
+> [!WARNING]
+> **Worktrees are not a sandbox.** They stop workers overwriting each other, not an agent running a command it is allowed to.
+
 - **Local unless you host it.** The gateway listens on loopback only, and cards cannot be answered from another machine. [Hosted mode](docs/hosted-mode.md) opens one gateway to people signed in through a login you already run; it is new and covers the server side only.
 - **macOS, Linux and agents other than Kiro and Claude Code are untested.**
 
@@ -140,3 +187,11 @@ Bug reports, fixes and reports from other platforms and agents are welcome. See 
 ## Licence
 
 [MIT](LICENSE)
+
+<br>
+
+<p align="center">
+  <img src="docs/assets/mascot-asleep.svg" width="88" alt="">
+  <br>
+  <sub>Tacet: the part that stays silent while the others play.</sub>
+</p>

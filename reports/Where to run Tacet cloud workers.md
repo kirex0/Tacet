@@ -1,12 +1,92 @@
-# Build the worker seam, then choose ECS
+<a id="top"></a>
+
+<p align="center">
+  <img src="../docs/assets/mascot-thinking.svg" width="128" alt="">
+</p>
+
+<h1 align="center">Build the worker seam, then choose ECS</h1>
+
+<p align="center">
+  <img alt="type: research report" src="https://img.shields.io/badge/type-research%20report-2f7df6.svg">
+  <img alt="written: 23 Nov 2026" src="https://img.shields.io/badge/written-23%20Nov%202026-5a5a66.svg">
+  <img alt="reading time: 64 min" src="https://img.shields.io/badge/reading%20time-64%20min-5a5a66.svg">
+</p>
+
+<p align="center">
+  <a href="README.md">All reports</a>
+  &nbsp;·&nbsp;
+  <a href="../README.md">Tacet</a>
+  &nbsp;·&nbsp;
+  <a href="../docs/README.md">Documentation</a>
+</p>
+
+> [!IMPORTANT]
+> **At a glance**
+>
+> - **The answer:** ECS on Fargate is the right first cloud home for workers: one task per worker, started with `RunTask`, running a small Tacet worker host that owns the clone, git, checks and the agent's stdio, and dials out to the gateway.
+> - **The bigger job is not the compute:** the gateway runs about 45 git, filesystem and process operations against worker directories from 26 call sites that bypass `RunnerProvider`, so a workspace seam has to come before any cloud backend.
+> - **Avoid the forms that look cheapest:** a remote `RunnerProvider` on its own, worktrees on a shared EFS mount, or ECS Exec as the stdio pipe.
+> - **Fargate's weak spots:** slow starts with multi-GB images, no pause while a worker is idle, and no Docker inside a worker.
+> - **When EKS takes over:** a hosted service whose workers need Docker or per-worker domain egress rules should target EKS Auto Mode with isolated pods, through a Kubernetes launcher.
+> - **Nothing here was run:** no Tacet tests, no emulator, no container, no AWS account.
+
+## Summary
 
 Yes, Amazon ECS is the right first cloud home for Tacet's workers, in one specific form: **one Fargate task per worker, started with `RunTask`, running a small Tacet "worker host" process that owns the worker's clone, git operations, checks and the agent's stdio, and dials out to the gateway**. It is the wrong move in the three forms that look cheapest: a remote `RunnerProvider` on its own, worktrees on a shared EFS mount, or ECS Exec as the stdio pipe. The compute choice is the smaller half of the decision. The larger half is that Tacet's gateway today runs about 45 distinct git, filesystem and process operations against worker directories from 26 call sites that bypass `RunnerProvider` entirely, so "cloud runs a container" needs a new workspace seam before any backend can be plugged in. ECS is a sound, portable and precedented baseline (no session cap, disks to 200 GiB, an ordinary OCI image, every Region, and AWS's own Kiro Crew ships disposable Fargate workers), but it is not what AWS recommends first for coding agents in 2026: that is AgentCore Runtime and Lambda MicroVMs, joined on 9–10 November 2026 by Nitro Sandboxes, and no hosted coding-agent product that discloses its substrate runs agents on ECS. Fargate's real weaknesses are slow starts with multi-GB images, no pause during idle gaps and no Docker-in-Docker, which is why the seam should treat ECS as the first backend and not the only one. Every comparable system converges on the same shape (one sandbox per session, its own clone, a pushed branch, an outbound connection, a small lifecycle interface with pluggable backends), and the protocol, sign-in and git findings all point the same way. Against Amazon EKS specifically, ECS on Fargate is the recommendation for a self-hosting user outright, but for a hosted service ECS alone is not enough if workers must run Docker or be held to per-worker domain egress rules: there the target is EKS Auto Mode with isolated pods, reached through a Kubernetes launcher that is also Tacet's only route beyond AWS. Self-hosting and a hosted multi-user service share that seam and differ on isolation, credentials, vendor terms and who pays for idle compute. Two caveats govern everything below: every AWS feature dated after mid-2026 is taken only from the pages the researchers cited on 2026-11-23, and nothing here was run (no Tacet tests, no emulator, no container, no AWS account).
+
+<details>
+<summary><b>Contents</b></summary>
+
+- [What was read first-hand and what was not](#what-was-read-first-hand-and-what-was-not)
+- [ECS is a sound baseline, though AWS now points coding agents elsewhere](#ecs-is-a-sound-baseline-though-aws-now-points-coding-agents-elsewhere)
+  - [Four launches since June 2026 changed the option list](#four-launches-since-june-2026-changed-the-option-list)
+  - [Fargate gives the right boundary and the wrong idle behaviour](#fargate-gives-the-right-boundary-and-the-wrong-idle-behaviour)
+  - [EC2-backed ECS now offers a VM boundary with Docker inside, but it is two weeks old](#ec2-backed-ecs-now-offers-a-vm-boundary-with-docker-inside-but-it-is-two-weeks-old)
+  - [AgentCore Runtime and Lambda MicroVMs fit idle-heavy sessions and cap them at 8 hours](#agentcore-runtime-and-lambda-microvms-fit-idle-heavy-sessions-and-cap-them-at-8-hours)
+  - [The remaining AWS options do not fit](#the-remaining-aws-options-do-not-fit)
+  - [Fargate is the cheapest per provisioned hour; the others win only when workers mostly wait](#fargate-is-the-cheapest-per-provisioned-hour-the-others-win-only-when-workers-mostly-wait)
+- [ECS is the default; EKS isolated pods take over when workers need Docker or per-worker egress rules](#ecs-is-the-default-eks-isolated-pods-take-over-when-workers-need-docker-or-per-worker-egress-rules)
+  - [Isolation is the same technology, and EKS has the fuller version of it today](#isolation-is-the-same-technology-and-eks-has-the-fuller-version-of-it-today)
+  - [Kubernetes can attach to the worker's stdin, and Tacet should still dial out](#kubernetes-can-attach-to-the-workers-stdin-and-tacet-should-still-dial-out)
+  - [Warm capacity and suspend exist ready-made on EKS and must be built on ECS](#warm-capacity-and-suspend-exist-ready-made-on-eks-and-must-be-built-on-ecs)
+  - [Per-worker identity is simpler on ECS; per-worker egress is built in on EKS](#per-worker-identity-is-simpler-on-ecs-per-worker-egress-is-built-in-on-eks)
+  - [A cluster is too much to ask of a self-hosting user](#a-cluster-is-too-much-to-ask-of-a-self-hosting-user)
+  - [Fargate on ARM costs no more than packed EC2, and EKS adds a fixed floor](#fargate-on-arm-costs-no-more-than-packed-ec2-and-eks-adds-a-fixed-floor)
+  - [Only a Kubernetes launcher is testable for free and portable beyond AWS](#only-a-kubernetes-launcher-is-testable-for-free-and-portable-beyond-aws)
+  - [What would flip the answer](#what-would-flip-the-answer)
+- [Sandbox vendors win on pause and start time and lose on self-hosting](#sandbox-vendors-win-on-pause-and-start-time-and-lose-on-self-hosting)
+- [Comparable products clone per sandbox, push a branch back and dial out](#comparable-products-clone-per-sandbox-push-a-branch-back-and-dial-out)
+  - [The isolation unit is one sandbox per session, never a worktree](#the-isolation-unit-is-one-sandbox-per-session-never-a-worktree)
+  - [The repository arrives by clone and leaves as a pushed branch](#the-repository-arrives-by-clone-and-leaves-as-a-pushed-branch)
+  - [A full agent runs inside; the sandbox dials out](#a-full-agent-runs-inside-the-sandbox-dials-out)
+  - [One codebase serves local and cloud through a small lifecycle interface](#one-codebase-serves-local-and-cloud-through-a-small-lifecycle-interface)
+  - [ECS appears four times, always as the simple or large-image option](#ecs-appears-four-times-always-as-the-simple-or-large-image-option)
+  - [The lessons others paid for](#the-lessons-others-paid-for)
+- [Protocol, sign-in and git findings each close off a shortcut](#protocol-sign-in-and-git-findings-each-close-off-a-shortcut)
+  - [ACP is still stdio-only, so Tacet supplies the bridge](#acp-is-still-stdio-only-so-tacet-supplies-the-bridge)
+  - [ECS Exec is a debugging door, not a data channel](#ecs-exec-is-a-debugging-door-not-a-data-channel)
+  - [Tacet's own tool callback can stay inside the worker](#tacets-own-tool-callback-can-stay-inside-the-worker)
+  - [Only Claude on Bedrock runs with no stored model secret, and hosted use needs each user's own credential](#only-claude-on-bedrock-runs-with-no-stored-model-secret-and-hosted-use-needs-each-users-own-credential)
+  - [Git says push and fetch, not shared working trees](#git-says-push-and-fetch-not-shared-working-trees)
+- [The gateway reaches into worker directories at 26 call sites, so the seam must cover the workspace](#the-gateway-reaches-into-worker-directories-at-26-call-sites-so-the-seam-must-cover-the-workspace)
+  - [What the inventory found](#what-the-inventory-found)
+  - [Three designs, and why the cheapest is a trap](#three-designs-and-why-the-cheapest-is-a-trap)
+  - [The seam to introduce](#the-seam-to-introduce)
+  - [The worker host, its channel and where commits go](#the-worker-host-its-channel-and-where-commits-go)
+  - [Compute targets, in order](#compute-targets-in-order)
+- [Self-hosting and a hosted service share the seam and differ on what surrounds it](#self-hosting-and-a-hosted-service-share-the-seam-and-differ-on-what-surrounds-it)
+- [Emulators prove the API calls, Docker proves the worker, only AWS proves Fargate](#emulators-prove-the-api-calls-docker-proves-the-worker-only-aws-proves-fargate)
+- [The risks that decide whether this works](#the-risks-that-decide-whether-this-works)
+- [Conclusion: recommendation, open decisions and a phased plan](#conclusion-recommendation-open-decisions-and-a-phased-plan)
+
+</details>
 
 ## What was read first-hand and what was not
 
 Five researchers produced the notes this report synthesises. Four of them were cut off by a usage limit at the very end of their work, after their final "gaps" sections but before a closing summary, so this report relies on the notes files themselves. A sixth note, comparing ECS with EKS, was completed after the first draft of this report; the ECS-versus-EKS section and the passages it corrected (packed-EC2 cost, Docker inside workers, per-worker egress) were revised against it. It also builds on the earlier report in this repository on testing with AWS emulation, and restates what it needs from that report so that this one stands alone.
 
-Every claim carries one of six labels. **[first-hand]** means a researcher read the primary page or file directly on 2026-11-23. **[summary]** means the primary page was read through a summarising fetch tool. **[excerpt]** means a search-result excerpt only, because the page could not be opened. **[code]** means Tacet's own source at the cited `path:line` (checkout at `0e3830f`, source unchanged since `7d165d7`); a handful of these lines were spot-checked while writing (`src/providers/runner.ts:5-24`, `src/adapters/adapter.ts:40-46`, `src/gateway.ts:2399-2413` and the workspace call sites). **[inference]** marks a researcher's or this report's reasoning. **[unverified]** marks background knowledge nobody checked.
+> [!NOTE]
+> **How to read the labels.** Every claim carries one of six labels. **[first-hand]** means a researcher read the primary page or file directly on 2026-11-23. **[summary]** means the primary page was read through a summarising fetch tool. **[excerpt]** means a search-result excerpt only, because the page could not be opened. **[code]** means Tacet's own source at the cited `path:line` (checkout at `0e3830f`, source unchanged since `7d165d7`); a handful of these lines were spot-checked while writing (`src/providers/runner.ts:5-24`, `src/adapters/adapter.ts:40-46`, `src/gateway.ts:2399-2413` and the workspace call sites). **[inference]** marks a researcher's or this report's reasoning. **[unverified]** marks background knowledge nobody checked.
 
 Four blind spots matter. All current OpenAI Codex product documentation redirected to a host the researchers could not reach, so Codex claims come from the `openai/codex` and `codex-acp` repositories or from excerpts. Devin, Jules, Warp, Factory, Amp, Replit, Ona and Coder documentation, and most smaller sandbox vendors (Vercel, Runloop, Blaxel, Northflank, Morph), are excerpt-only. Anthropic's Commercial Terms and Consumer Terms were not read; only the legal page of the Claude Code documentation was. And `node_modules` is absent from the checkout, so the exact types in the pinned `@agentclientprotocol/sdk` 2.9.1 were not inspected locally; ACP facts come from the published specification and the adapters' repositories. All prices, limits and quotas were read on **2026-11-23** and are list prices for us-east-1 unless stated; AWS renders most price tables with JavaScript, so quoted AWS rates come from the worked examples in each pricing page's static text. All arithmetic is the researchers', re-checked here. All code is an **untested sketch**.
 
@@ -383,3 +463,11 @@ What changed in the course of this research is the location of the difficulty. T
 | 5. Harden for the chosen mode | Make it safe for whoever operates it | Self-host: one infrastructure stack, documented idle policy and costs. Hosted: tenant scoping, per-user credential vault, git proxy, default-deny egress, stop-on-idle with re-deliverable approvals, concurrency caps | The mode's column in the comparison table is fully implemented |
 | 6. Kubernetes launcher | The second cloud backend; required for a hosted service that needs Docker in workers or per-worker egress rules | Bare Pods and volume claims through `@kubernetes/client-node`; contract suites on kind in CI; EKS Auto Mode stack with isolated pods, Pod Identity and a hostname egress policy; agent-sandbox warm pool and suspend as opt-in; `do-not-disrupt` on worker pods; a soak test across a control-plane patch | Both contract suites pass on kind, and a worker runs a Docker-based check and survives suspend and resume on EKS |
 | 7. Further backends, as needed | Fix whichever limit hurts next | Lambda MicroVMs or AgentCore for idle cost; a vendor adapter for memory pause; ECS isolated tasks if their limits are lifted | Each new backend passes the same two contract suites unchanged |
+
+---
+
+<p align="center">
+  <img src="../docs/assets/mascot-bow.svg" width="88" alt="">
+  <br>
+  <sub><a href="#top">Back to top</a> &nbsp;·&nbsp; <a href="README.md">All reports</a> &nbsp;·&nbsp; <a href="../README.md">Tacet</a></sub>
+</p>
