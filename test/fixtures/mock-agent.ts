@@ -4,6 +4,7 @@
  *
  * MOCK_DELAY_MS  pause between steps (default 150)
  * MOCK_FAIL=1    exit mid-turn, to exercise crash handling
+ * MOCK_MODES     "config" or "modes": announce session modes (default and auto) that way, and say on stderr which one is chosen
  */
 import { randomUUID } from "node:crypto";
 import { Readable, Writable } from "node:stream";
@@ -19,7 +20,48 @@ const app = agent({ name: "tacet-mock-agent" })
     agentCapabilities: { loadSession: false },
     agentInfo: { name: "tacet-mock-agent", version: "0.0.1" },
   }))
-  .onRequest("session/new", () => ({ sessionId: randomUUID() }))
+  .onRequest("session/new", () => {
+    const sessionId = randomUUID();
+    if (process.env.MOCK_MODES === "config") {
+      return {
+        sessionId,
+        configOptions: [
+          {
+            id: "mode",
+            name: "Mode",
+            category: "mode",
+            type: "select" as const,
+            currentValue: "auto",
+            options: [
+              { value: "default", name: "Manual" },
+              { value: "auto", name: "Auto" },
+            ],
+          },
+        ],
+      };
+    }
+    if (process.env.MOCK_MODES === "modes") {
+      return {
+        sessionId,
+        modes: {
+          currentModeId: "auto",
+          availableModes: [
+            { id: "default", name: "Manual" },
+            { id: "auto", name: "Auto" },
+          ],
+        },
+      };
+    }
+    return { sessionId };
+  })
+  .onRequest("session/set_config_option", ({ params }) => {
+    console.error(`mock: config option ${params.configId} set to ${params.value}`);
+    return { configOptions: [] };
+  })
+  .onRequest("session/set_mode", ({ params }) => {
+    console.error(`mock: mode set to ${params.modeId}`);
+    return {};
+  })
   .onNotification("session/cancel", ({ params }) => {
     cancelled.add(params.sessionId);
   })

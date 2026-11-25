@@ -29,6 +29,7 @@ A file that is not valid JSON stops Tacet with the file's name and the parse err
 | `conductorModel` | Model the conductor runs on | the agent's own | [Models](agents-and-models.md#models) |
 | `modelAliases` | Your own names for models, such as `{ "fast": "haiku" }` | none | [Models](agents-and-models.md#models) |
 | `profiles` | Extra agent profiles, or replacements for built-in ones of the same name | none | [Agent profiles](agents-and-models.md#agent-profiles) |
+| `profiles[].sessionMode` | In a profile: the agent's own session mode Tacet selects when a session opens, as one name or one per trust mode | Claude Code `default`; Codex `read-only` (ask) or `workspace-write` | [Session modes](agents-and-models.md#session-modes) |
 | `port` | Port for the API and GUI | `4747` | [Commands](cli.md#flags) |
 | `maxWorkers` | How many workers may be open at once | `8` | |
 | `budget` | `maxTurnsPerDay` and `maxTurnsPerTask`: worker turns before work pauses and you are asked | no limit | [Budgets](workers.md#budgets) |

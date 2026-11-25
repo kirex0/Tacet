@@ -36,6 +36,7 @@ import type {
   WorkerReport,
   WorkerUpdate,
 } from "./core/types.js";
+import { classifyFailure, TROUBLE_MS, type FailureKind } from "./agents/health.js";
 import { FileTracker, openLocated, type Located, type TrackedWorker } from "./files/tracker.js";
 import { taskChanges, workerChanges } from "./git/changes.js";
 import { commitAll, mergeIntoIntegration } from "./git/merge.js";
@@ -196,6 +197,11 @@ export interface StartWorkerRequest {
   scheduleRun?: string;
   /** MCP servers the conductor asks for, by name. `attach` rules add to them. */
   mcp?: string[];
+  /**
+   * Internal, set by handoffWorker: this worker takes over a stopped worker's task. `handover` follows the brief;
+   * `workspace`, when given, is the old worker's own place, which the new worker uses as it is instead of making one.
+   */
+  continueOf?: { workerId: string; handover: string; workspace?: { cwd: string; isolated: boolean; branch?: string; baseCommit?: string } };
 }
 
 /** The servers a worker gets, and what the brief says about them. */
@@ -288,6 +294,8 @@ interface LiveWorker {
   /** The reading of its files in flight. */
   filesRun?: Promise<void>;
   noteAgain?: boolean;
+  /** The close in progress or done, so a handover waits until the worktree's fate is settled. */
+  closeRun?: Promise<void>;
 }
 
 interface StoredWorker {
@@ -408,6 +416,10 @@ export class Gateway {
   private readonly reading = new Set<Promise<void>>();
   /** Per task: the agent the human chose on a card. */
   private readonly agentChoice = new Map<string, string>();
+  /** Agents that failed in a way that will repeat, by profile. Kept in memory: a restart is a fair moment to try again. */
+  private readonly trouble = new Map<string, { kind: FailureKind; reason: string; at: number; until?: number }>();
+  /** Workers whose work is being handed over right now, so two handovers of one worker cannot both start. */
+  private readonly handingOff = new Set<string>();
   /** Extra turns the human granted today, per limit. */
   private readonly budgetExtra = { day: 0, task: new Map<string, number>() };
   private dayUsage = { date: today(), turns: 0 };
@@ -595,7 +607,7 @@ export class Gateway {
         maxTurnMinutes: this.options.watch?.maxTurnMinutes ?? 60,
       },
       turnsToday: this.turnsToday(),
-      profiles: this.options.profiles.map((p) => ({ name: p.name, agent: p.agent, tags: p.tags ?? [], available: this.available.includes(p.name) })),
+      profiles: this.options.profiles.map((p) => ({ name: p.name, agent: p.agent, tags: p.tags ?? [], available: this.available.includes(p.name), ...this.troubleNote(p.name) })),
       rules: this.rules.list(),
       appearance: this.themes.state(),
     };
@@ -1243,9 +1255,11 @@ export class Gateway {
     const mcp = this.resolveMcp(tags, request.mcp ?? []);
 
     const id = randomUUID().slice(0, 8);
-    const workspace = request.cwd
-      ? { cwd: request.cwd, isolated: false, branch: undefined, baseCommit: undefined, note: undefined }
-      : await prepareWorkspace(this.options.projectRoot, request.taskId, id);
+    const workspace: { cwd: string; isolated: boolean; branch?: string; baseCommit?: string; note?: string } = request.continueOf?.workspace
+      ? { ...request.continueOf.workspace, note: undefined }
+      : request.cwd
+        ? { cwd: request.cwd, isolated: false, branch: undefined, baseCommit: undefined, note: undefined }
+        : await prepareWorkspace(this.options.projectRoot, request.taskId, id);
 
     const info: WorkerInfo = {
       id,
@@ -1267,17 +1281,25 @@ export class Gateway {
       command,
       brief: request.reviewOf ? undefined : request.brief.slice(0, 3000),
       reviewOf: request.reviewOf,
+      ...(request.continueOf ? { continues: request.continueOf.workerId } : {}),
     };
+    // A handover goes after the brief the first agent was given, which stays as the task's own text in `info.brief`.
+    const text = request.continueOf ? `${request.brief}\n\n${request.continueOf.handover}` : request.brief;
     const extras = { rules: instructions, contract: this.ledger.get(request.taskId)?.contract, lessons, mcp: mcp.servers, mcpLeft: mcp.left };
     const brief = request.rawBrief
-      ? request.brief
+      ? text
       : command
-        ? workflowBrief(command, request.taskId, request.brief, extras)
-        : workerBrief(request.taskId, request.brief, extras);
+        ? workflowBrief(command, request.taskId, text, extras)
+        : workerBrief(request.taskId, text, extras);
     const worker: LiveWorker = { info, opening: true, queue: [brief], pumping: false, transcript: "", turnText: "", handedOff: false, tools: new Map() };
     this.live.set(id, worker);
     // Stored before the caller is told it started, so an acknowledged start survives a crash.
     await this.saveWorker(worker);
+    const earlier = request.continueOf ? this.live.get(request.continueOf.workerId) : undefined;
+    if (earlier) {
+      earlier.info.handedTo = id;
+      await this.saveWorker(earlier);
+    }
     this.noteRunWorker(worker);
     if (workspace.note) {
       this.emit({ type: "worker.log", workerId: id, line: `tacet: no separate worktree (${workspace.note}); working in ${workspace.cwd}` });
@@ -1315,14 +1337,34 @@ export class Gateway {
     return `worker limit for ${profile.name} reached (${this.activeOn(profile.name)} open); stop a finished worker or use another agent`;
   }
 
+  /** What is wrong with an agent right now, or undefined. An entry past its expiry is as good as gone. */
+  private troubleOf(name: string): { kind: FailureKind; reason: string; at: number; until?: number } | undefined {
+    const entry = this.trouble.get(name);
+    if (!entry) return undefined;
+    if (entry.until !== undefined && Date.now() >= entry.until) {
+      this.trouble.delete(name);
+      return undefined;
+    }
+    return entry;
+  }
+
+  /** The `trouble` field of worker_list and the snapshot, as an object to spread. */
+  private troubleNote(name: string): { trouble?: string } {
+    const entry = this.troubleOf(name);
+    return entry ? { trouble: `${entry.kind}: ${entry.reason.slice(0, 200)}` } : {};
+  }
+
   /**
    * Available agents under their own cap, best first: those sharing a tag with the work (when any do), then the rest;
-   * within each, the fewest active workers, ties in profile order.
+   * within each, the fewest active workers, ties in profile order. Agents in trouble are left out while any other is left.
    */
-  private rankProfiles(tags: string[]): string[] {
+  private rankProfiles(tags: string[], except?: string): string[] {
     const wanted = new Set(tags.map((t) => t.toLowerCase()));
     const order = new Map(this.options.profiles.map((p, index) => [p.name, index]));
-    const candidates = this.options.profiles.filter((p) => this.available.includes(p.name) && !this.atCap(p));
+    const usable = this.options.profiles.filter((p) => this.available.includes(p.name) && !this.atCap(p) && p.name !== except);
+    // An agent in trouble is left out, unless that leaves nothing: trying one is better than refusing.
+    const healthy = usable.filter((p) => !this.troubleOf(p.name));
+    const candidates = healthy.length > 0 ? healthy : usable;
     const byLoad = (list: AgentProfile[]) =>
       list
         .map((p) => ({ p, load: this.activeOn(p.name) }))
@@ -1334,8 +1376,8 @@ export class Gateway {
   }
 
   /** The agent Tacet chooses when nothing else does. */
-  private pickProfile(tags: string[]): string {
-    const best = this.rankProfiles(tags)[0];
+  private pickProfile(tags: string[], except?: string): string {
+    const best = this.rankProfiles(tags, except)[0];
     if (!best) throw new Error("every agent is at its worker limit; stop a finished worker before starting another");
     return best;
   }
@@ -2134,6 +2176,10 @@ export class Gateway {
           note: commands.length ? "Pass one to worker_start as command." : "This agent did not announce any commands.",
         };
       }
+      case "worker_handoff": {
+        const worker = await this.handoffWorker(asString(args.worker_id, "worker_id"), { profile: optionalString(args.profile), note: optionalString(args.note) });
+        return { worker_id: worker.id, agent: worker.agent, branch: worker.branch ?? null };
+      }
       case "worker_send":
         await this.sendToWorker(asString(args.worker_id, "worker_id"), asString(args.message, "message"));
         return { delivered: true };
@@ -2167,6 +2213,7 @@ export class Gateway {
               active: this.activeOn(p.name),
               ...(p.maxWorkers !== undefined ? { max_workers: p.maxWorkers } : {}),
               default: p.name === this.options.defaultWorkerProfile,
+              ...this.troubleNote(p.name),
             })),
           worker_mode: this.workerMode(),
           turns_today: this.turnsToday(),
@@ -2186,6 +2233,8 @@ export class Gateway {
             mcp: w.mcp ?? [],
             error: w.error ?? null,
             latest_report: w.lastReport ? `${w.lastReport.status}: ${w.lastReport.summary}` : null,
+            ...(w.handedTo ? { handed_to: w.handedTo } : {}),
+            ...(w.continues ? { continues: w.continues } : {}),
           })),
         };
 
@@ -2439,6 +2488,12 @@ export class Gateway {
           worker.info.merged = true;
           this.dropOverlaps(worker);
           await this.saveWorker(worker);
+          // Whoever else was on this branch (a worker it was handed to, or from) has just been merged with it.
+          for (const other of this.sharing(worker)) {
+            other.info.merged = true;
+            this.dropOverlaps(other);
+            await this.saveWorker(other);
+          }
         }
         return { committed_new_changes: committed, ...result };
       }
@@ -2810,7 +2865,8 @@ export class Gateway {
     }
     if (this.closing) return;
     for (const other of this.live.values()) {
-      if (other === worker || !this.holdsUnmergedWork(other)) continue;
+      // Two workers on one branch (a handover) are the same work, not two pieces of work that could collide.
+      if (other === worker || !this.holdsUnmergedWork(other) || this.sameWorktree(info, other.info)) continue;
       const key = [info.id, other.info.id].sort().join(" ");
       const theirs = new Set(other.files ?? []);
       const shared = (worker.files ?? []).filter((file) => theirs.has(file));
@@ -2876,6 +2932,7 @@ export class Gateway {
       cwd: info.cwd,
       runner: this.options.runner,
       model: info.model,
+      mode: this.sessionModeFor(profile, this.trustMode),
       resumeSessionId,
       mcpServers: this.mcpServer({ role: "worker", workerId: info.id }),
       hooks: {
@@ -2885,6 +2942,12 @@ export class Gateway {
         onQuestion: (question) => this.askForAgent(worker, question),
       },
     });
+  }
+
+  /** The agent's own session mode Tacet asks for under a trust mode, if its profile names one. */
+  private sessionModeFor(profile: AgentProfile, trust: TrustMode): string | undefined {
+    const wanted = profile.sessionMode;
+    return typeof wanted === "string" ? wanted : wanted?.[trust];
   }
 
   /** Starts a session and keeps what it reports about models, which costs nothing extra. */
@@ -2978,6 +3041,8 @@ export class Gateway {
           continue;
         }
         worker.nudged = false;
+        // A turn that ended on its own shows the agent works again.
+        this.trouble.delete(info.profile);
         this.clearStuck(worker);
 
         if (!worker.handedOff && info.command && stopReason === "end_turn") {
@@ -3902,6 +3967,8 @@ export class Gateway {
     const { info } = worker;
     info.state = "failed";
     info.error = error instanceof Error ? error.message : String(error);
+    // Read before the message is rewritten below: the agent's own words say more than ours.
+    const raw = classifyFailure(info.error);
     // If the process is gone, say so: "connection closed" alone hides the cause.
     const exit = await Promise.race([
       worker.session?.exited,
@@ -3912,15 +3979,32 @@ export class Gateway {
     } else if (/authentication required/i.test(info.error)) {
       info.error = `${info.agent} is not logged in; log in to the agent, then retry`;
     }
+    const kind = raw ?? classifyFailure(info.error);
+    if (kind) {
+      const at = Date.now();
+      const span = TROUBLE_MS[kind];
+      this.trouble.set(info.profile, { kind, reason: info.error, at, ...(span !== undefined ? { until: at + span } : {}) });
+    }
     await this.closeWorker(worker);
+    // A reviewer has no task of its own to move, so only a worker's failure offers a handover.
+    const others = kind && !info.reviewOf ? this.options.profiles.filter((p) => p.name !== info.profile && this.available.includes(p.name) && !this.troubleOf(p.name)).map((p) => p.name) : [];
+    const advice =
+      kind && others.length > 0
+        ? `\n\n[Tacet] ${info.profile} looks unusable right now (${kind}). What it did so far is kept. worker_handoff("${info.id}") continues the work on another agent: ${others.join(", ")}.`
+        : "";
     this.toConductor({
       from: "worker",
       worker: { ...info },
-      report: { status: "blocked", summary: `The worker failed: ${info.error}`, structured: false, at: now() },
+      report: { status: "blocked", summary: `The worker failed: ${info.error}${advice}`, structured: false, at: now() },
     });
   }
 
-  private async closeWorker(worker: LiveWorker): Promise<void> {
+  private closeWorker(worker: LiveWorker): Promise<void> {
+    worker.closeRun = this.closeWorkerNow(worker);
+    return worker.closeRun;
+  }
+
+  private async closeWorkerNow(worker: LiveWorker): Promise<void> {
     worker.abortChecks?.abort();
     await worker.session?.close().catch(() => {});
     worker.session = undefined;
@@ -3954,15 +4038,100 @@ export class Gateway {
       if (removable) await lastLook;
     }
     // Empty worktrees would otherwise pile up; ones with work in them are always kept.
-    if (removable) {
+    // Not while another open worker works in it: a handover gives two workers one worktree.
+    const inUse = [...this.live.values()].some((other) => other !== worker && isOpen(other.info) && this.sameWorktree(worker.info, other.info));
+    if (removable && !inUse) {
       if (await removeIfUntouched(this.options.projectRoot, worker.info.cwd, worker.info.branch!)) {
         worker.info.workspaceRemoved = true;
+        // It is gone for every worker that named it, or they would go looking for it.
+        for (const other of this.sharing(worker)) {
+          other.info.workspaceRemoved = true;
+          this.dropOverlaps(other);
+          await this.saveWorker(other);
+        }
       }
     }
     // A worktree that stays may hold commits not yet listed. It is going nowhere, so nothing waits for this.
     if (bare && !worker.info.workspaceRemoved) void this.refreshFiles(worker);
     await this.saveWorker(worker);
     this.emit({ type: "worker.ended", worker: { ...worker.info } });
+  }
+
+  // ---- handing work to another agent -------------------------------------
+
+  /** Whether two workers are in one worktree on one branch, which a handover makes so. */
+  private sameWorktree(a: WorkerInfo, b: WorkerInfo): boolean {
+    return a.isolated && b.isolated && Boolean(a.branch) && a.branch === b.branch && a.cwd === b.cwd;
+  }
+
+  /** The other workers on this worker's worktree. */
+  private sharing(worker: LiveWorker): LiveWorker[] {
+    return [...this.live.values()].filter((other) => other !== worker && this.sameWorktree(worker.info, other.info));
+  }
+
+  /**
+   * Starts a new worker on the task of one that failed or was stopped, carrying its brief, tags, tools and, when it still
+   * exists, its worktree and branch, so the next agent finishes the work and does not redo it.
+   * `profile` may name the same agent again (the human has logged in since); without it Tacet picks another one.
+   */
+  async handoffWorker(workerId: string, options: { profile?: string; note?: string } = {}): Promise<WorkerInfo> {
+    const old = this.worker(workerId);
+    const { info } = old;
+    if (isOpen(info)) throw new Error(`worker ${info.id} is still ${info.state}; stop it with worker_stop first, then hand its work over`);
+    if (info.reviewOf) throw new Error(`worker ${info.id} is a reviewer; start a new review with review_start instead`);
+    const next = info.handedTo ? this.live.get(info.handedTo) : undefined;
+    if (next && isOpen(next.info)) throw new Error(`worker ${info.id}'s work was already handed to worker ${next.info.id}, which is still open`);
+    if (this.handingOff.has(info.id)) throw new Error(`worker ${info.id} is already being handed over`);
+    this.handingOff.add(info.id);
+    try {
+      // Its worktree is only certain to stay or go once the close is done. A failure marks the worker failed a moment before it closes it.
+      if (!old.closeRun && !info.endedAt) throw new Error(`worker ${info.id} is still shutting down; try again in a moment`);
+      await old.closeRun;
+      const target = options.profile ?? this.otherAgent(info);
+      const same = target === info.profile;
+      const kept = info.isolated && info.branch && !info.workspaceRemoved && existsSync(info.cwd);
+      // A worker in the main checkout has no worktree to keep, but what it changed is there, so the next one works there too.
+      const shared = kept || (!info.isolated && existsSync(info.cwd));
+      const why = (info.error ?? info.lastReport?.summary ?? "it gave no reason").slice(0, 1500);
+      const handover = [
+        `Another agent (${info.agent}) started this task and stopped before finishing: ${why}.`,
+        shared
+          ? "What it did is in this working directory, some of it possibly uncommitted. Run git status and git log to see what is there, then finish the task. Do not start over."
+          : "It left nothing in its own working directory, so you have a fresh one. Run git log to see anything already merged for this task, then finish the task. Do not start over.",
+        ...(options.note ? [options.note] : []),
+      ].join(" ");
+      const own = this.options.profiles.find((p) => p.name === info.profile);
+      const outcome = await this.requestWorker({
+        taskId: info.taskId,
+        brief: info.brief ?? `Continue task ${info.taskId}.`,
+        profile: target,
+        tags: info.tags,
+        phase: info.phase,
+        // A workflow the first agent was started on is offered to the next only when it is the same agent, or the command was the
+        // user's own and not the old profile's standing entry, which the next profile has its own version of.
+        command: info.command && (same || info.command !== workflowCommand(own?.entry)) ? info.command : undefined,
+        model: same ? info.model : undefined,
+        mcp: info.mcp,
+        scheduleRun: this.currentRun(),
+        continueOf: {
+          workerId: info.id,
+          handover,
+          ...(shared ? { workspace: { cwd: info.cwd, isolated: info.isolated, branch: info.branch, baseCommit: info.baseCommit } } : {}),
+        },
+      });
+      if ("card" in outcome) throw new Error("the handover needs an agent choice; name a profile");
+      return outcome.worker;
+    } finally {
+      this.handingOff.delete(info.id);
+    }
+  }
+
+  /** The agent that takes over from a worker when none is named: the best fit among the others. */
+  private otherAgent(info: WorkerInfo): string {
+    if (!this.options.profiles.some((p) => p.name !== info.profile && this.available.includes(p.name))) {
+      throw new Error(`no other agent is available to take over from ${info.profile}; name a profile (it may be the same agent, once it works again)`);
+    }
+    return this.pickProfile(info.tags, info.profile);
   }
 
   // ---- conductor ----------------------------------------------------------
@@ -3989,6 +4158,8 @@ export class Gateway {
         cwd: this.options.projectRoot,
         runner: this.options.runner,
         model,
+        // The conductor treats "ask" as "standard", as it does for permission decisions below.
+        mode: this.sessionModeFor(conductorProfile, this.trustMode === "ask" ? "standard" : this.trustMode),
         resumeSessionId,
         mcpServers: this.mcpServer({ role: "conductor" }),
         hooks: {

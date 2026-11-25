@@ -54,6 +54,8 @@ export const defaultProfiles: AgentProfile[] = [
     args: [claudeAdapter()],
     tags: ["backend", "frontend", "review"],
     installHint: "Log in to Claude Code (run: claude), or set ANTHROPIC_API_KEY",
+    // Its own "auto" mode decides permissions itself and never asks, so Tacet could not govern it.
+    sessionMode: "default",
   },
   {
     name: "kiro",
@@ -71,6 +73,8 @@ export const defaultProfiles: AgentProfile[] = [
     command: "codex-acp",
     tags: ["backend", "frontend", "image-gen"],
     installHint: "npm install -g @agentclientprotocol/codex-acp, then sign in to Codex",
+    // Its default "agent" mode reviews approvals itself; these let its approval requests through to Tacet.
+    sessionMode: { ask: "read-only", standard: "workspace-write", trust: "workspace-write" },
   },
   {
     name: "opencode",

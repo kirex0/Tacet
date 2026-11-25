@@ -38,6 +38,7 @@ Add an agent of your own, or replace a built-in profile of the same name, under 
 | `description` | One line on what the agent is. The conductor reads it when choosing. |
 | `maxWorkers` | How many workers this agent may have open at once |
 | `entry` | A workflow command every worker of this profile starts on; see [Running your own workflows](automation.md#running-your-own-workflows) |
+| `sessionMode` | The agent's own session mode Tacet selects when a session opens; see [Session modes](#session-modes) |
 
 ## Several agents
 
@@ -46,6 +47,40 @@ Add an agent of your own, or replace a built-in profile of the same name, under 
 A profile's `description` is one line on what the agent is; the conductor reads it in `worker_list`. `maxWorkers` limits how many workers that agent has open at once. Work that was sent to a full agent by name or by a rule fails with that said; otherwise, in `auto` mode, it goes to another agent.
 
 A named model or workflow picks its agent when nothing firmer does. If you ask for a model only one of your agents offers, or a workflow only one of them defines, the worker starts on that agent. A name you give in the request or in a routing rule is never overridden. The `/` menu lists the workflows of every agent, and says which agents offer each.
+
+## Session modes
+
+Tacet's `trust` setting only governs an agent that asks Tacet before it acts. Some agents open in a mode of their own that decides for itself and never asks: a new Claude Code session starts in its `auto` mode, and a new Codex session in `agent`. In those modes nothing reaches Tacet, so `ask` would not ask and the blocklist would not be checked. So Tacet selects a mode of the agent's when it opens a session, for the conductor and for workers:
+
+| Agent | Tacet selects | Why |
+| --- | --- | --- |
+| Claude Code | `default` ("Manual: always ask before making changes") for every trust mode | Every change is asked for, and Tacet answers by its trust mode |
+| Codex | `read-only` under `ask`, `workspace-write` under `standard` and `trust` | The same, with Codex's own sandbox as a second limit |
+| Kiro and the rest | nothing | Kiro's modes are personas, not permission modes, and it already asks |
+
+The conductor treats `ask` as `standard`, so it can call its own tools. A mode the agent does not offer is noted in the worker's log and the agent's own mode stays; the session still starts. Tacet's own throwaway sessions, which only read an agent's models and workflows, select nothing.
+
+To change or remove it, replace the built-in profile with one of the same name. A replacement is a whole profile, so give its `command` and `args` too (Codex's is `codex-acp` and no args). `sessionMode` is either one mode for every trust mode, or a mode per trust mode (`ask`, `standard`, `trust`), where a trust mode left out leaves the agent's mode alone:
+
+```json
+{
+  "profiles": [
+    { "name": "codex", "agent": "codex", "command": "codex-acp", "sessionMode": { "ask": "read-only", "standard": "agent", "trust": "agent-full-access" } }
+  ]
+}
+```
+
+Leave `sessionMode` out of a replacement to leave the agent's own mode alone. Use only modes the agent lists when it opens a session.
+
+## Handing work to another agent
+
+An agent can stop being usable in the middle of a run: its login expires, it reaches a usage limit, or it crashes. Tacet notes this, in memory, from the error the worker failed with. A login problem lasts until a worker on that agent finishes a turn again, a limit for 15 minutes, a crash for 5. Meanwhile `auto` mode and the model and workflow fallbacks skip that agent, unless every agent is in the same trouble, in which case Tacet tries anyway. An agent you name, a routing rule or your default is still used. `worker_list` and the state snapshot show the problem as `trouble` on the agent.
+
+The conductor is told when a worker fails this way, and which other agents could take over. Its `worker_handoff(worker_id, profile?, note?)` starts a new worker on the same task, with the same brief, tags, phase, tools and workflow command. When the first worker's worktree is still there, the new worker works in it, on the same branch, and is told to look at `git status` and `git log` and finish, not start over. A worktree that held nothing was removed, so the new worker gets a fresh one. Only a worker that has failed or been stopped can be handed over; stop an open one first. The model is carried over only when the new worker is on the same agent. Without a `profile`, Tacet picks another agent; name the same one to retry after you log in again.
+
+In `auto` mode the conductor hands the work over at once and tells you where it went. Otherwise it asks you on a card. You can also ask: "move that to Codex".
+
+The two workers share one worktree and branch, so Tacet treats them as one piece of work: they are never reported as overlapping, merging one marks both merged, and the worktree is kept until nobody who uses it is left and it holds nothing.
 
 ## Models
 

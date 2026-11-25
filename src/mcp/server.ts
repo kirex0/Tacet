@@ -102,6 +102,19 @@ if (role === "conductor") {
     (args) => call("worker_read", args),
   );
   server.registerTool(
+    "worker_handoff",
+    {
+      description:
+        "Continue a failed or stopped worker's task on another agent. The new worker gets the same task, brief and tools, works in the old worker's worktree and branch when it still exists, and is told to finish and not start over. Stop an open worker first. Returns the new worker_id.",
+      inputSchema: {
+        worker_id: z.string().describe("The worker that failed or was stopped"),
+        profile: z.string().optional().describe("The agent to continue on. It may be the same agent, to retry after the human logged in again. Omit to let Tacet pick another one."),
+        note: z.string().optional().describe("Anything the next agent should know, added to the handover"),
+      },
+    },
+    (args) => call("worker_handoff", args),
+  );
+  server.registerTool(
     "worker_send",
     {
       description: "Send a follow-up message to a worker. It is delivered as the worker's next turn.",

@@ -58,6 +58,11 @@ export interface StartSessionOptions {
    * Some agents announce it a moment later; a session opened only to read the list must not miss it.
    */
   awaitModels?: boolean;
+  /**
+   * The agent's own session mode to select once the session is open. A mode the agent does not offer is logged,
+   * not an error: the session starts in the agent's own mode.
+   */
+  mode?: string;
   /** Reattach to this earlier session instead of creating one. Fails if the agent cannot resume. */
   resumeSessionId?: string;
 }
@@ -77,6 +82,8 @@ export interface AgentSession {
   readonly availableModels: string[];
   /** The same models with the agent's own names and descriptions for them. Absent when the adapter only knows ids. */
   readonly models?: ModelChoice[];
+  /** The agent's session mode after start, when it announced modes. */
+  readonly mode?: string;
   /** Slash commands the agent offers. Agents announce these after the session opens, so the list fills in over time. */
   readonly commands?: AgentCommand[];
   /** Switches the session to one of `availableModels`. Absent when the agent cannot change model mid-session. */
