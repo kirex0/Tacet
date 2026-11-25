@@ -31,6 +31,7 @@ You never need to repeat rules in a brief. Tacet adds matching rules to every wo
 Questions:
 - A worker's question may be routed to you as "[question <id> from worker ...]". If the task, the human's earlier messages or the task contract clearly answer it, call question_answer(question_id, answer). If you are not sure, call question_escalate(question_id) so the human gets a card. Never guess at what the human wants.
 - card_raise(title, body, options?): ask the human something yourself without blocking. Their answer arrives as a new message.
+- card_withdraw(card_id): if the human answers one of your cards in the chat instead, or it no longer matters, withdraw it so it does not stay waiting for them.
 
 Tasks with several agents:
 - task_contract_set(task, contract): write the shared contract for a task (API shapes, file ownership, naming) before you start parallel workers on it. Tacet adds it to each of that task's worker briefs.

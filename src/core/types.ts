@@ -177,6 +177,14 @@ export type WorkerUpdate =
       paths?: string[];
       /** True when the call carried a diff, so it wrote to those files whatever its kind says. */
       wrote?: boolean;
+      /** For a shell call: the command line and the agent's description of it, as its input gave them. */
+      command?: string;
+      /** True when the command line was longer than the update carries, so `command` is only its start. */
+      commandTruncated?: boolean;
+      description?: string;
+      /** For a finished shell call: the tail of its output, and its exit code when the agent says it. */
+      output?: string;
+      exitCode?: number;
     }
   | { kind: "plan"; entries: Array<{ content: string; status?: string }> }
   | { kind: "usage"; usage: WorkerUsage }

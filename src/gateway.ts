@@ -1848,6 +1848,8 @@ export class Gateway {
     this.saveQuestion(question);
     const worker = this.live.get(question.workerId);
     this.emit({ type: "question.answered", workerId: question.workerId, questionId: question.id, by: answeredBy, answer, ...(answeredBy === "human" ? by(actor) : {}) });
+    // Answered somewhere other than its card, e.g. by the conductor after the human said it in the chat: the card is not left waiting.
+    if (question.cardId) this.expireCards((card) => card.id === question.cardId);
     if (worker && isOpen(worker.info)) {
       if (worker.info.waitingOn === question.id) worker.info.waitingOn = undefined;
       this.enqueue(worker, `Answer to your question "${question.text}" (from ${answeredBy === "human" ? "the human" : "the conductor"}):\n${answer}`);
@@ -1857,6 +1859,18 @@ export class Gateway {
         from: "system",
         text: `The human answered worker ${question.workerId}'s question "${question.text}": ${answer}. It has been passed to the worker. If this should apply from now on, propose it with rule_set.`,
       });
+    }
+  }
+
+  /** The worker finished or went: its open questions, and their cards, no longer need an answer. */
+  private dropQuestions(worker: LiveWorker): void {
+    for (const question of this.questions.values()) {
+      if (question.workerId !== worker.info.id || !question.open) continue;
+      question.open = false;
+      clearTimeout(this.questionTimers.get(question.id));
+      this.saveQuestion(question);
+      if (worker.info.waitingOn === question.id) worker.info.waitingOn = undefined;
+      if (question.cardId) this.expireCards((card) => card.id === question.cardId);
     }
   }
 
@@ -2457,6 +2471,14 @@ export class Gateway {
           { type: "conductor", title },
         );
         return { card: card.id, message: "The human has been asked. Their answer arrives as a new message." };
+      }
+      case "card_withdraw": {
+        const id = asString(args.card_id, "card_id");
+        const card = this.cards.get(id);
+        if (!card || card.kind !== "conductor") throw new Error(`no card of yours with id "${id}"`);
+        if (card.status !== "open") return { withdrawn: false, message: `Card ${id} is already ${card.status}.` };
+        this.expireCards((c) => c.id === id);
+        return { withdrawn: true };
       }
 
       case "task_contract_set": {
@@ -3256,6 +3278,8 @@ export class Gateway {
       return;
     }
     worker.handedOff = true;
+    // Only its own word that it is done: a turn that merely ended may still be waiting on the answer.
+    if (report.status === "done" && report.structured) this.dropQuestions(worker);
     if (worker.info.reviewOf) report = this.recordReview(worker, report);
     // "Done" is the worker's claim. It is checked before anyone is told.
     // A worker with conditions is verified even with no checks configured and no worktree of its own.
@@ -4234,13 +4258,7 @@ export class Gateway {
     // A reviewer that goes away without a verdict leaves the work unreviewed, not forever "being reviewed".
     const reviewed = worker.info.reviewOf ? this.live.get(worker.info.reviewOf) : undefined;
     if (reviewed?.info.review?.status === "running" && reviewed.info.review.by === worker.info.id) this.setReview(reviewed, undefined);
-    for (const question of this.questions.values()) {
-      if (question.workerId === worker.info.id && question.open) {
-        question.open = false;
-        clearTimeout(this.questionTimers.get(question.id));
-        this.saveQuestion(question);
-      }
-    }
+    this.dropQuestions(worker);
     this.expireCards((card) => card.workerId === worker.info.id);
     // The last look at what it left, and the copies, before the worktree can go: an ignored plan would go with it.
     // A look taken after its last activity has already seen everything it left, so only a worker that did something since needs another.

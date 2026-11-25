@@ -105,3 +105,18 @@ test("the reducer records turn starts, file counts and the seq each refresh last
   s = reduce(s, { type: "event", event: ev({ type: "attention.dismissed", id: "x" }, 7) });
   assert.deepEqual(s.refresh, { tasks: 5, attention: 7, metrics: 5, artifacts: 6 });
 });
+
+test("an open card stays through chat with the conductor and goes when it is resolved; a done report ends the wait", () => {
+  const card = { id: "c1", kind: "question", title: "Worker w1 on t1 asks", body: "Q?", options: [], allowText: true, workerId: "w1", status: "open", createdAt: "2026-11-25T10:00:00.000Z" };
+  let s = reduce(initial, { type: "event", event: ev({ type: "worker.started", worker: worker() }, 1) });
+  s = reduce(s, { type: "event", event: ev({ type: "question.asked", workerId: "w1", questionId: "q-1", text: "Q?", category: "scope", route: "card" }, 2) });
+  s = reduce(s, { type: "event", event: ev({ type: "card.raised", card }, 3) });
+  s = reduce(s, { type: "event", event: ev({ type: "chat.message", from: "human", text: "something else first" }, 4) });
+  s = reduce(s, { type: "event", event: ev({ type: "chat.message", from: "conductor", text: "sure" }, 5) });
+  assert.deepEqual(s.cards.map((c) => c.id), ["c1"]);
+  assert.equal(s.workers.w1!.waitingOn, "q-1");
+  s = reduce(s, { type: "event", event: ev({ type: "worker.report", workerId: "w1", report: { status: "done", summary: "ok", structured: true, at: "2026-11-25T10:01:00.000Z" } }, 6) });
+  assert.equal(s.workers.w1!.waitingOn, undefined);
+  s = reduce(s, { type: "event", event: ev({ type: "card.resolved", card: { ...card, status: "expired" } }, 7) });
+  assert.deepEqual(s.cards, []);
+});
