@@ -1262,6 +1262,29 @@ a.block-link:hover {
 .prose li::marker {
   color: var(--text-3);
 }
+.prose li > * + * {
+  margin-top: 0.5em;
+}
+
+/* A fenced code block in chat or Markdown, with its copy button in the corner. */
+.code-block {
+  position: relative;
+  min-width: 0;
+}
+.code-block .code {
+  padding-right: 46px;
+  white-space: pre;
+}
+.icon-button.code-copy {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  background: var(--card);
+  color: var(--text-3);
+}
 
 /* ---- decision card ------------------------------------------------------ */
 
