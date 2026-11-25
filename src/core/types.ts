@@ -434,7 +434,30 @@ export type GatewayEventBody =
   | { type: "worker.stop_requested"; workerId: string; now: boolean; actor?: Actor }
   | { type: "conductor.interrupt_requested"; actor?: Actor }
   /** Someone signed in: a pass was issued for them, or the redirect sign-in completed. */
-  | { type: "session.started"; method: "pass" | "login"; actor: Actor };
+  | { type: "session.started"; method: "pass" | "login"; actor: Actor }
+  /** A person archived a task, or brought it back. */
+  | { type: "task.archived"; task: string; archived: boolean; actor?: Actor }
+  /** A person dismissed an item from the Needs you list. Cards are answered, not dismissed. */
+  | { type: "attention.dismissed"; id: string; actor?: Actor };
+
+export type TaskOutcome = "archived" | "active" | "waiting" | "landed" | "unlanded" | "quiet" | "ended";
+/** Whether a task's work reached the main checkout's HEAD. nothing: there is no work to land. */
+export type Landing = "landed" | "unlanded" | "nothing";
+export interface Money { amount: number; currency: string }
+export interface TaskSummary {
+  task: string;
+  goal?: string;
+  phase?: string;
+  nextStep?: string;
+  workers: { open: number; done: number; failed: number; stopped: number };
+  /** Newest first. */
+  workerIds: string[];
+  pr?: Pick<PullRequest, "number" | "url" | "state" | "checks">;
+  landing: Landing;
+  outcome: TaskOutcome;
+  archived: boolean;
+  lastActivity: string;
+}
 
 /** The person behind a change that came through the API. Never set for the conductor, a worker, a timer or recovery. */
 export interface Actor {
