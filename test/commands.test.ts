@@ -184,6 +184,8 @@ test("parseCommand resolves aliases and plurals for the surface", () => {
   assert.equal(parseCommand("/a", "tui")?.args, "");
   assert.equal(parseCommand("/ui", "gui"), undefined);
   assert.equal(parseCommand("/dashboard", "tui"), undefined);
+  assert.equal(parseCommand("/board", "gui")?.command.name, "dashboard", "the Board's old command opens the Dashboard");
+  assert.equal(parseCommand("/board", "tui"), undefined);
   assert.equal(parseCommand("/review", "tui"), undefined);
   assert.equal(parseCommand("hello", "tui"), undefined);
   assert.equal(parseCommand("/", "tui"), undefined);

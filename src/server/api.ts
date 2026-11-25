@@ -507,12 +507,12 @@ const queryNumber = (url: URL, name: string): number | undefined => {
   return Number(raw);
 };
 
-/** A query value that must be a date; absent is undefined. */
+/** A query value that must be a date; absent is undefined. Given back as an ISO stamp, the form it is compared with. */
 const queryDate = (url: URL, name: string): string | undefined => {
   const raw = url.searchParams.get(name);
   if (raw === null) return undefined;
   if (Number.isNaN(Date.parse(raw))) throw new HttpError(400, `"${name}" must be a date`);
-  return raw;
+  return new Date(raw).toISOString();
 };
 
 const decodeSegment = (segment: string | undefined): string => {

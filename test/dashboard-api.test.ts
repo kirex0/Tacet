@@ -126,6 +126,14 @@ test("a bad query value is 400 and names the parameter", async () => {
   }
 });
 
+test("a date in another format is read as that moment, not compared as text", async () => {
+  const hourAgo = new Date(Date.now() - 3_600_000);
+  const since = encodeURIComponent(hourAgo.toUTCString());
+  assert.ok((await result<TaskSummary[]>("GET", `/tasks?since=${since}`)).some((t) => t.task === "BAD-1"));
+  const tomorrow = encodeURIComponent(new Date(Date.now() + 86_400_000).toUTCString());
+  assert.deepEqual(await result<TaskSummary[]>("GET", `/tasks?since=${tomorrow}`), []);
+});
+
 test("a failed worker needs you; dismissing it removes it and emits attention.dismissed", async () => {
   const items = await result<AttentionItem[]>("GET", "/attention");
   const item = items.find((i) => i.id.includes(bad.id));
