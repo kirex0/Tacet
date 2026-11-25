@@ -157,8 +157,19 @@ describe("theme store", () => {
     const store = new ThemeStore({ userDir, appearanceFile, watch: true });
     stores.push(store);
     const changed = new Promise<void>((resolve) => store.onChange(() => resolve()));
-    writeFileSync(appearanceFile, JSON.stringify({ motion: "full" }));
-    await Promise.race([changed, new Promise((_, no) => setTimeout(() => no(new Error("no change seen")), 5000).unref())]);
+    // On macOS fs.watch rides on FSEvents, which starts asynchronously and can miss a write made
+    // right after the watcher is created, so the outside write is repeated until the store sees it.
+    // The gap must be longer than the store's 200 ms debounce, or each write restarts it and it never fires.
+    const write = () => writeFileSync(appearanceFile, JSON.stringify({ motion: "full" }));
+    write();
+    const retry = setInterval(write, 500);
+    let timeout: NodeJS.Timeout | undefined;
+    try {
+      await Promise.race([changed, new Promise((_, no) => (timeout = setTimeout(() => no(new Error("no change seen")), 5000)))]);
+    } finally {
+      clearInterval(retry);
+      clearTimeout(timeout);
+    }
     assert.equal(store.state().appearance.motion, "full");
   });
 
