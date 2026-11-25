@@ -23,27 +23,27 @@ def banner(theme):
     c = THEMES[theme]
     W, H = 1200, 360
     s = 1.45                       # mascot scale
-    mx, my = 300, 190              # where mascot point (160,125) lands
+    mx, my = 262, 190              # where mascot point (160,125) lands
     sp = 48 * s                    # staff spacing: the bars span lines 2-4, as a multi-bar rest does
     lines = "".join(f'<line x1="40" x2="1160" y1="{my + k*sp:.1f}" y2="{my + k*sp:.1f}"/>' for k in (-2, -1, 0, 1, 2))
     word, ww = text_path("Tacet", "InterDisplay-SemiBold.otf", 132, 0, 0, tracking=-0.02)
-    tx = 560
-    tag1, _ = text_path("One chat that runs your", "Inter-Regular.otf", 34, 0, 0)
-    tag2, _ = text_path("coding agents in parallel.", "Inter-Regular.otf", 34, 0, 0)
+    tx = 512
+    tag1, _ = text_path("Every agent. Every workflow you already use.", "Inter-Regular.otf", 30, 0, 0)
+    tag2, _ = text_path("All running in parallel, from one chat.", "Inter-Regular.otf", 30, 0, 0)
     note, _ = text_path("tacet  ·  the marking for a part that stays silent", "Inter-Italic.otf", 19, 0, 0)
     return f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {H}" width="{W}" height="{H}" role="img" aria-labelledby="t">
-<title id="t">Tacet: one chat that runs your coding agents in parallel</title>
+<title id="t">Tacet: every agent and every workflow you already use, all running in parallel from one chat</title>
 <style>{style("conducting")}</style>
 <defs><linearGradient id="fade" x1="40" x2="1160" y1="0" y2="0" gradientUnits="userSpaceOnUse">
 <stop offset="0" stop-color="{c['staff']}" stop-opacity="0"/><stop offset=".08" stop-color="{c['staff']}"/>
-<stop offset=".40" stop-color="{c['staff']}"/><stop offset=".47" stop-color="{c['staff']}" stop-opacity="0"/>
+<stop offset=".35" stop-color="{c['staff']}"/><stop offset=".42" stop-color="{c['staff']}" stop-opacity="0"/>
 <stop offset="1" stop-color="{c['staff']}" stop-opacity="0"/></linearGradient></defs>
 <g stroke="url(#fade)" stroke-width="2">{lines}</g>
 <g transform="translate({mx - 160*s:.1f} {my - 125*s:.1f}) scale({s})">{figure("conducting", c['body'], c['ink'])}</g>
 <path transform="translate({tx} 180)" fill="{c['text']}" d="{word}"/>
-<path transform="translate({tx+4} 236)" fill="{c['muted']}" d="{tag1}"/>
-<path transform="translate({tx+4} 278)" fill="{c['muted']}" d="{tag2}"/>
-<path transform="translate({tx+5} 326)" fill="{c['faint']}" d="{note}"/>
+<path transform="translate({tx+4} 232)" fill="{c['muted']}" d="{tag1}"/>
+<path transform="translate({tx+4} 272)" fill="{c['muted']}" d="{tag2}"/>
+<path transform="translate({tx+5} 322)" fill="{c['faint']}" d="{note}"/>
 </svg>
 """
 

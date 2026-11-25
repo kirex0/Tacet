@@ -1,7 +1,7 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/tacet-banner-dark.svg">
-    <img alt="Tacet: one chat that runs your coding agents in parallel" src="docs/assets/tacet-banner-light.svg" width="760">
+    <img alt="Tacet: every agent and every workflow you already use, all running in parallel from one chat" src="docs/assets/tacet-banner-light.svg" width="760">
   </picture>
 </p>
 
@@ -26,7 +26,9 @@
 
 <br>
 
-Tacet is a conductor layer over coding agents such as Kiro, Claude Code and Codex. You talk to one conductor. It hands work to worker agents, each in its own git worktree, and reports back. Your chat stays free while they work, and you are interrupted only when a decision is yours to make.
+Tacet runs your coding agents, and every workflow you have already built for them, in parallel from one chat. The slash commands, skills and subagents you use in Claude Code, Kiro, Codex or any other ACP agent work as they are: there is nothing to port, and Tacet lists every agent's workflows in one place.
+
+You talk to one conductor. It hands work to worker agents, each in its own git worktree, and reports back. Your chat stays free while they work, and you are interrupted only when a decision is yours to make.
 
 The name is the musical marking for "stays silent": the mascot is the multi-bar rest that tells a player to wait while the rest of the orchestra plays.
 
@@ -42,13 +44,14 @@ The name is the musical marking for "stays silent": the mascot is the multi-bar 
 
 ## Features
 
-- **Parallel work from one chat.** Ask for several things; each becomes a worker in its own git worktree and branch.
+- **Every workflow you already have, in one place.** The `/` menu lists the workflows of every agent you have installed, side by side. Type `/review the payments change`, or ask the conductor to run it, and it starts as a worker with that workflow's own subagents, skills and models, exactly as it would in that agent. Name a workflow only one agent has and the worker starts on that agent. [More on workflows](docs/automation.md#running-your-own-workflows).
+- **All of them in parallel.** Ask for several things, or start several workflows at once, on different agents if you like; each becomes a worker in its own git worktree and branch. Give an agent profile an `entry` and every worker on it starts on that workflow.
 - **Questions reach you as cards.** A worker that needs a decision asks instead of guessing. Acceptance criteria, scope, destructive actions and spending always come to you.
 - **"Done" is verified.** Your project's checks run on a worker's branch before its report is believed, and a second agent can review the changes cold.
 - **Standing rules.** Say "from now on, only use Angular Material for UI" once, confirm it, and every matching worker is told. Rules can also route work to an agent or a model.
 - **A trust policy answers permission prompts.** Routine tool approvals never reach you. A blocklist (force-push, `npm publish` and similar) is refused in every mode.
 - **Pull requests followed to the end.** Failing checks and review comments come back to the conductor, and fixes are pushed to the same pull request.
-- **Your workflows and tools, unchanged.** A worker is a normal agent session in your repo, so it loads that agent's own subagents, skills and slash commands. MCP servers are run once and offered to every agent.
+- **Tools set up once.** MCP servers are run once and offered to every agent, with your rules on what each may call.
 - **Survives restarts.** State is kept in a local SQLite file. Stop Tacet mid-task and it picks the work up on the next start.
 - **Two front ends, one gateway.** A terminal UI and a web GUI show the same state and can be open together.
 
