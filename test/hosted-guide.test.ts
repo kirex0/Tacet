@@ -7,7 +7,7 @@ import { after, test } from "node:test";
 import { loadServerSettings } from "../src/server/settings.js";
 
 const guide = readFileSync(new URL("../HOSTED.md", import.meta.url), "utf8");
-const examples = [...guide.matchAll(/<!-- settings -->\s*```json\n([\s\S]*?)\n```/g)].map((m) => m[1]!);
+const examples = [...guide.matchAll(/<!-- settings -->\s*```json\r?\n([\s\S]*?)\r?\n```/g)].map((m) => m[1]!);
 const dir = mkdtempSync(join(tmpdir(), "tacet-hosted-guide-"));
 after(() => rmSync(dir, { recursive: true, force: true }));
 
