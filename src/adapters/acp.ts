@@ -143,6 +143,14 @@ export function readFormQuestion(message: string, schema: unknown): AgentQuestio
   return { message, fields };
 }
 
+/**
+ * Whether a failed start means the command itself is missing. Only a failed spawn or the shell saying so counts:
+ * a bare "not found" in stderr can be the agent's own error (a missing native binary, a missing file).
+ */
+export function commandMissing(spawnFailed: boolean, stderr: string): boolean {
+  return spawnFailed || /is not recognized as an internal or external command|: command not found/i.test(stderr) || (/ENOENT/.test(stderr) && /spawn/i.test(stderr));
+}
+
 /** Drives any agent that speaks the Agent Client Protocol over stdio. */
 export class AcpAdapter implements AgentAdapter {
   async start({ profile, cwd, runner, hooks, mcpServers = [], model, resumeSessionId, awaitModels }: StartSessionOptions): Promise<AgentSession> {
@@ -283,10 +291,12 @@ export class AcpAdapter implements AgentAdapter {
       const exit = await proc.exited;
       const stderr = stderrTail.join(" ");
       let message = error instanceof Error ? error.message : String(error);
-      if (exit.error || /not recognized|not found|ENOENT/i.test(stderr)) {
+      if (commandMissing(Boolean(exit.error), stderr)) {
         message = `"${profile.command}" is not installed or not on PATH`;
       } else if (exit.code !== null && exit.code !== 0) {
         message = `agent exited with code ${exit.code} during startup${stderr ? `: ${stderr}` : ""}`;
+      } else if (stderr) {
+        message = `agent failed during startup: ${message}: ${stderr.slice(-500)}`;
       }
       throw new Error(needsLogin ? `${message} (the agent reports that it needs a login)` : message);
     }

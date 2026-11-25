@@ -43,8 +43,9 @@ export async function init(projectRoot: string, force: boolean): Promise<number>
     if (process.stdin.isTTY) {
       conductor = await choose("Several agents are ready. Which one should be the conductor you chat with?", ready);
       const each = "Ask me each time (and let me make it a rule)";
-      const picked = await choose("Which agent should do the work by default?", [...ready, each]);
-      worker = picked === each ? "ask" : picked;
+      const auto = "auto (the conductor chooses an agent per task)";
+      const picked = await choose("Which agent should do the work by default?", [...ready, auto, each]);
+      worker = picked === each ? "ask" : picked === auto ? "auto" : picked;
     } else {
       // Nobody to ask: keep the first as conductor and leave the worker choice to a card.
       worker = "ask";
@@ -65,7 +66,7 @@ export async function init(projectRoot: string, force: boolean): Promise<number>
     console.log("\nAdded .tacet/local/ to .gitignore.");
   }
   console.log(`\nWrote ${file}`);
-  console.log(`  conductor: ${conductor}\n  workers:   ${worker === "ask" ? "ask on a card each time" : worker}`);
+  console.log(`  conductor: ${conductor}\n  workers:   ${worker === "ask" ? "ask on a card each time" : worker === "auto" ? "auto (the conductor chooses an agent per task)" : worker}`);
   console.log(
     projectChecks.length
       ? `  checks:    ${projectChecks.map((c) => c.command).join(", ")} (run on a worker's branch before its "done" is believed)`

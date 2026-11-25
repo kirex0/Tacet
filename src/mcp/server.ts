@@ -50,7 +50,7 @@ if (role === "conductor") {
       inputSchema: {
         task: z.string().describe("Short task id or title, e.g. a ticket key"),
         brief: z.string().describe("Complete instructions for the worker"),
-        profile: z.string().optional().describe("Agent profile to use; omit to let rules or the human decide"),
+        profile: z.string().optional().describe("Agent profile to use; omit to let rules, the human's default or Tacet decide"),
         tags: z.array(z.string()).optional().describe('What kind of work this is, e.g. ["frontend", "angular"]'),
         phase: z.string().optional().describe('"analysis", "implementation" or "review"'),
         command: z

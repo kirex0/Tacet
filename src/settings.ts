@@ -17,7 +17,7 @@ import { MemoryStorage, type StorageProvider } from "./providers/storage.js";
 /** The project's `.tacet/config.json`. Every field is optional; flags on the command line win. */
 export interface ProjectConfig {
   conductor?: string;
-  /** Agent profile for workers, or "ask" to be asked on a card when several are set up. */
+  /** Agent profile for workers, "ask" to be asked on a card when several are set up, or "auto" to let the conductor and Tacet choose per task. */
   worker?: string;
   trust?: TrustMode;
   /** Model the conductor runs on: an id the agent offers, or a loose name such as "sonnet". Default: the agent's own. */
@@ -123,8 +123,9 @@ export function parseFlags(argv: string[]): { flags: Flags; rest: string[] } {
 export interface Resolved {
   projectRoot: string;
   conductor: string;
-  /** Undefined means: ask the human when several agents are set up. */
+  /** Undefined means no fixed agent: ask the human, or let Tacet pick, as workerMode says. */
   worker: string | undefined;
+  workerMode: "auto" | "ask" | "fixed";
   workerLabel: string;
   trust: TrustMode;
   profiles: AgentProfile[];
@@ -139,7 +140,8 @@ export function resolveSettings(flags: Flags): Resolved {
   return {
     projectRoot,
     conductor,
-    worker: workerSetting === "ask" ? undefined : workerSetting,
+    worker: workerSetting === "ask" || workerSetting === "auto" ? undefined : workerSetting,
+    workerMode: workerSetting === "auto" ? "auto" : workerSetting === "ask" ? "ask" : "fixed",
     workerLabel: workerSetting,
     trust: (flags.trust ?? config.trust ?? "standard") as TrustMode,
     profiles: mergeProfiles(config.profiles),
@@ -171,6 +173,7 @@ export function createGateway(flags: Flags): { gateway: Gateway; settings: Resol
     trustMode: settings.trust,
     conductorProfile: settings.conductor,
     defaultWorkerProfile: settings.worker,
+    workerMode: settings.workerMode === "auto" ? "auto" : "ask",
     conductorModel: flags.conductorModel ?? config.conductorModel,
     modelAliases: config.modelAliases,
     // Not set for --memory: a throwaway run must not write the project's config.

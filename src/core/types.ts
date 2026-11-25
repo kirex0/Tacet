@@ -12,6 +12,10 @@ export interface AgentProfile {
   entry?: string;
   /** Capability tags used for routing, e.g. "frontend", "backend". */
   tags?: string[];
+  /** One line on what this agent is, shown to the conductor when it chooses an agent. */
+  description?: string;
+  /** At most this many workers open on this profile at once. Unset: only the global limit applies. */
+  maxWorkers?: number;
 }
 
 /**

@@ -49,6 +49,7 @@ export const defaultProfiles: AgentProfile[] = [
   {
     name: "claude-code",
     agent: "claude-code",
+    description: "Anthropic's Claude Code; runs Claude models",
     command: process.execPath,
     args: [claudeAdapter()],
     tags: ["backend", "frontend", "review"],
@@ -57,6 +58,7 @@ export const defaultProfiles: AgentProfile[] = [
   {
     name: "kiro",
     agent: "kiro",
+    description: "Kiro CLI",
     command: "kiro-cli",
     args: ["acp"],
     tags: ["backend", "frontend"],
@@ -65,6 +67,7 @@ export const defaultProfiles: AgentProfile[] = [
   {
     name: "codex",
     agent: "codex",
+    description: "OpenAI's Codex; runs OpenAI models",
     command: "codex-acp",
     tags: ["backend", "frontend", "image-gen"],
     installHint: "npm install -g @agentclientprotocol/codex-acp, then sign in to Codex",
@@ -72,6 +75,7 @@ export const defaultProfiles: AgentProfile[] = [
   {
     name: "opencode",
     agent: "opencode",
+    description: "OpenCode",
     command: "opencode",
     args: ["acp"],
     tags: ["backend", "frontend"],
@@ -80,6 +84,7 @@ export const defaultProfiles: AgentProfile[] = [
   {
     name: "goose",
     agent: "goose",
+    description: "Goose",
     command: "goose",
     args: ["acp"],
     tags: ["backend", "frontend"],
@@ -88,6 +93,7 @@ export const defaultProfiles: AgentProfile[] = [
   {
     name: "gemini",
     agent: "gemini",
+    description: "Google's Gemini CLI; runs Gemini models",
     command: "gemini",
     args: ["--acp"],
     tags: ["backend", "frontend"],

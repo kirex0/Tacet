@@ -126,6 +126,8 @@ export interface GatewayOptions {
   conductorProfile?: string;
   /** Profile for workers when neither the request nor a routing rule names one. Unset: detect, and ask if several. */
   defaultWorkerProfile?: string;
+  /** With no profile named and several usable: "ask" raises a card (default), "auto" lets Tacet pick the least busy fitting agent. */
+  workerMode?: "auto" | "ask";
   /** Model for the conductor: an id the agent offers or a loose name. Unset: the agent's own default. */
   conductorModel?: string;
   /** Model for workers when neither the request nor a routing rule names one. Unset: the agent's own default. */
@@ -575,6 +577,7 @@ export class Gateway {
       conductorProfile: this.options.conductorProfile ?? null,
       conductorState: this.conductor.state,
       defaultWorkerProfile: this.options.defaultWorkerProfile ?? null,
+      workerMode: this.workerMode(),
       maxWorkers: this.options.maxWorkers ?? 8,
       alwaysHuman: [...this.alwaysHuman],
       budget: this.options.budget ?? {},
@@ -805,16 +808,23 @@ export class Gateway {
    */
   private workflowNote(text: string): string[] {
     if (!text.startsWith("/")) return [];
-    const profile = this.workflowProfile();
-    if (!profile) return [];
-    const known = this.workflows.get(profile);
-    if (!known || Date.now() - known.at >= WORKFLOW_TTL_MS) void this.listWorkflows(profile).catch(() => {});
-    if (!known) return [];
-    const found = workflowOf(text, known.commands);
-    if (!found) return [];
-    return [
-      `this message starts with /${found.name}, one of the human's own ${this.profile(profile).agent} workflows. Start a worker with command "/${found.name}" and the rest of the message as its brief, unless they clearly mean something else.`,
-    ];
+    const profiles = this.workflowProfiles();
+    if (profiles.length === 0) return [];
+    for (const profile of profiles) {
+      const known = this.workflows.get(profile);
+      if (!known || Date.now() - known.at >= WORKFLOW_TTL_MS) void this.listWorkflows(profile).catch(() => {});
+    }
+    // The default agent's own workflow wins when several agents offer the same name.
+    for (const profile of profiles) {
+      const known = this.workflows.get(profile);
+      const found = known ? workflowOf(text, known.commands) : undefined;
+      if (!found) continue;
+      const agent = this.profile(profile).agent;
+      return profile === profiles[0]
+        ? [`this message starts with /${found.name}, one of the human's own ${agent} workflows. Start a worker with command "/${found.name}" and the rest of the message as its brief, unless they clearly mean something else.`]
+        : [`this message starts with /${found.name}, one of the human's own ${agent} workflows. Start a worker with command "/${found.name}" and profile "${profile}" and the rest of the message as its brief, unless they clearly mean something else.`];
+    }
+    return [];
   }
 
   /** The agent whose workflows the human sees: the default worker's, else the first usable one, else the conductor's. */
@@ -822,15 +832,34 @@ export class Gateway {
     return this.options.defaultWorkerProfile ?? this.available[0] ?? this.options.conductorProfile;
   }
 
-  /** What the UIs offer after a "/": the human's workflows for the default agent. An agent that cannot be probed gives an empty list. */
-  async workflowCommands(): Promise<{ workflows: Array<{ name: string; description?: string }>; agent: string | null }> {
+  /** Every agent whose workflows are offered, the default one first. */
+  private workflowProfiles(): string[] {
+    const first = this.workflowProfile();
+    return [...new Set([...(first ? [first] : []), ...this.available])];
+  }
+
+  /**
+   * What the UIs offer after a "/": the human's workflows from every usable agent, the default agent's first.
+   * `agents` names the profiles that offer each one. An agent that cannot be probed gives nothing.
+   */
+  async workflowCommands(): Promise<{ workflows: Array<{ name: string; description?: string; agents: string[] }>; agent: string | null }> {
     const profile = this.workflowProfile();
     if (!profile) return { workflows: [], agent: null };
-    const commands = await this.listWorkflows(profile).catch(() => [] as AgentCommand[]);
-    return {
-      workflows: commands.map((c) => ({ name: c.name.replace(/^\/+/, ""), ...(c.description ? { description: c.description } : {}) })),
-      agent: this.profile(profile).agent,
-    };
+    const profiles = this.workflowProfiles();
+    const lists = await Promise.all(profiles.map((p) => this.listWorkflows(p).catch(() => [] as AgentCommand[])));
+    const merged = new Map<string, { name: string; description?: string; agents: string[] }>();
+    profiles.forEach((p, index) => {
+      for (const c of lists[index]!) {
+        const name = c.name.replace(/^\/+/, "");
+        const entry = merged.get(name.toLowerCase());
+        if (entry) {
+          if (!entry.agents.includes(p)) entry.agents.push(p);
+        } else {
+          merged.set(name.toLowerCase(), { name, ...(c.description ? { description: c.description } : {}), agents: [p] });
+        }
+      }
+    });
+    return { workflows: [...merged.values()], agent: this.profile(profile).agent };
   }
 
   /**
@@ -1147,21 +1176,23 @@ export class Gateway {
   async requestWorker(request: StartWorkerRequest): Promise<{ worker: WorkerInfo } | { card: Card }> {
     const tags = request.tags ?? [];
     const routing = this.rules.matching({ tags, phase: request.phase }, "routing");
-    const named =
-      request.profile ??
-      routing.find((r) => r.agent)?.agent ??
-      this.agentChoice.get(request.taskId) ??
-      this.options.defaultWorkerProfile ??
-      (this.available.length === 1 ? this.available[0] : undefined);
+    // A "hard" choice was made by the request or a standing rule. Anything else is a soft one that a model or workflow may move.
+    const hard = request.profile ?? routing.find((r) => r.agent)?.agent;
+    const soft = hard
+      ? undefined
+      : this.agentChoice.get(request.taskId) ?? this.options.defaultWorkerProfile ?? (this.available.length === 1 ? this.available[0] : undefined);
+    const auto = this.workerMode() === "auto";
 
-    if (!named) {
+    if (!hard && !soft) {
       if (this.available.length === 0) {
         throw new Error("no usable agent was detected on this machine; install or log in to one, or name a profile");
       }
-      return { card: this.askWhichAgent(request, tags) };
+      // A named model can decide the agent by itself, so it needs no card either.
+      if (!auto && !request.model) return { card: this.askWhichAgent(request, tags) };
     }
 
-    const profile = this.profile(named);
+    const decided = hard ?? soft;
+    let profile: AgentProfile | undefined = decided ? this.profile(decided) : undefined;
     const blocked = this.budgetBlock(request.taskId);
     if (blocked) throw new Error(blocked);
     const max = this.options.maxWorkers ?? 8;
@@ -1171,10 +1202,40 @@ export class Gateway {
       throw new Error(`worker limit reached (${max} open); stop a finished worker before starting another`);
     }
 
-    const command = workflowCommand(request.command ?? profile.entry);
-    const target = { agent: profile.agent, tags, phase: request.phase };
+    if (profile && this.atCap(profile)) {
+      if (hard || !auto) throw new Error(this.capMessage(profile));
+      profile = this.profile(this.pickProfile(tags));
+    } else if (!profile && auto && !request.model) {
+      profile = this.profile(this.pickProfile(tags));
+    }
+
+    // A command that only another agent offers moves a soft choice there. Nothing offering it keeps the choice.
+    let pinned = false;
+    const requested = workflowCommand(request.command);
+    if (!hard && requested) {
+      const owner = await this.workflowOwner(requested, profile?.name, tags);
+      if (owner) {
+        profile = this.profile(owner);
+        pinned = true;
+      }
+    }
+
+    // A model that the soft choice does not offer moves it to one that does. The command wins over the model.
+    let model: string | undefined;
+    if (request.model) {
+      if (hard || pinned) {
+        model = await this.resolveFor(profile!.name, request.model);
+      } else {
+        const found = await this.agentForModel(request.model, profile?.name, tags);
+        profile = this.profile(found.profile);
+        model = found.model;
+      }
+    }
     // Resolved before anything is created, so a name the agent does not know starts nothing.
-    const model = await this.workerModelFor(profile, request, this.rules.matching(target, "routing").find((r) => r.model && (!r.agent || r.agent === profile.name))?.model);
+    const target = { agent: profile!.agent, tags, phase: request.phase };
+    if (!model) model = await this.workerModelFor(profile!, request, this.rules.matching(target, "routing").find((r) => r.model && (!r.agent || r.agent === profile!.name))?.model);
+    const chosen: AgentProfile = profile!;
+    const command = requested ?? workflowCommand(chosen.entry);
     const instructions = this.rules.matching(target, "instruction").map((r) => r.text);
     // The newest are kept when there are many: a brief is not the place for a whole wiki.
     const lessons = this.rules.matching(target, "lesson").map((r) => r.text).slice(-20);
@@ -1189,8 +1250,8 @@ export class Gateway {
     const info: WorkerInfo = {
       id,
       taskId: request.taskId,
-      profile: profile.name,
-      agent: profile.agent,
+      profile: chosen.name,
+      agent: chosen.agent,
       cwd: workspace.cwd,
       branch: workspace.branch,
       baseCommit: workspace.baseCommit,
@@ -1221,18 +1282,95 @@ export class Gateway {
     if (workspace.note) {
       this.emit({ type: "worker.log", workerId: id, line: `tacet: no separate worktree (${workspace.note}); working in ${workspace.cwd}` });
     }
-    void this.openWorker(worker, profile);
+    void this.openWorker(worker, chosen);
     return { worker: { ...info } };
   }
 
   /**
-   * First that is set wins: the request, a routing rule, the reviewer model. Otherwise Tacet selects nothing.
+   * First that is set wins: a routing rule, the reviewer model. (A model named in the request is resolved by requestWorker,
+   * because it can change the agent.) Otherwise Tacet selects nothing.
    * There is deliberately no blanket default for workers: the human's agent and workflows are already set up
    * with the models they want, and Tacet only goes over that for work the human named a model for.
    */
   private async workerModelFor(profile: AgentProfile, request: StartWorkerRequest, routed: string | undefined): Promise<string | undefined> {
-    const named = request.model ?? routed ?? (request.reviewOf ? this.options.review?.model : undefined);
+    const named = routed ?? (request.reviewOf ? this.options.review?.model : undefined);
     return named ? this.resolveFor(profile.name, named) : undefined;
+  }
+
+  /** "auto" when Tacet picks an agent itself, "fixed" when the human's default decides, else "ask". */
+  private workerMode(): "auto" | "ask" | "fixed" {
+    return this.options.defaultWorkerProfile ? "fixed" : (this.options.workerMode ?? "ask");
+  }
+
+  /** Workers holding an agent process on one profile; the same count the global limit uses. */
+  private activeOn(name: string): number {
+    return [...this.live.values()].filter((w) => w.info.profile === name && isOpen(w.info) && (w.session || w.opening)).length;
+  }
+
+  private atCap(profile: AgentProfile): boolean {
+    return profile.maxWorkers !== undefined && this.activeOn(profile.name) >= profile.maxWorkers;
+  }
+
+  private capMessage(profile: AgentProfile): string {
+    return `worker limit for ${profile.name} reached (${this.activeOn(profile.name)} open); stop a finished worker or use another agent`;
+  }
+
+  /**
+   * Available agents under their own cap, best first: those sharing a tag with the work (when any do), then the rest;
+   * within each, the fewest active workers, ties in profile order.
+   */
+  private rankProfiles(tags: string[]): string[] {
+    const wanted = new Set(tags.map((t) => t.toLowerCase()));
+    const order = new Map(this.options.profiles.map((p, index) => [p.name, index]));
+    const candidates = this.options.profiles.filter((p) => this.available.includes(p.name) && !this.atCap(p));
+    const byLoad = (list: AgentProfile[]) =>
+      list
+        .map((p) => ({ p, load: this.activeOn(p.name) }))
+        .sort((a, b) => a.load - b.load || order.get(a.p.name)! - order.get(b.p.name)!)
+        .map((x) => x.p.name);
+    const fits = (p: AgentProfile) => (p.tags ?? []).some((t) => wanted.has(t.toLowerCase()));
+    const matching = candidates.filter(fits);
+    return matching.length === 0 ? byLoad(candidates) : [...byLoad(matching), ...byLoad(candidates.filter((p) => !fits(p)))];
+  }
+
+  /** The agent Tacet chooses when nothing else does. */
+  private pickProfile(tags: string[]): string {
+    const best = this.rankProfiles(tags)[0];
+    if (!best) throw new Error("every agent is at its worker limit; stop a finished worker before starting another");
+    return best;
+  }
+
+  /** Which agent offers a workflow, the soft choice first. Undefined when none announces it; a failed probe counts as no. */
+  private async workflowOwner(command: string, choice: string | undefined, tags: string[]): Promise<string | undefined> {
+    const bare = (name: string) => name.replace(/^\/+/, "").toLowerCase();
+    const wanted = bare(command);
+    const offers = (p: string) =>
+      this.listWorkflows(p).then(
+        (commands) => commands.some((c) => bare(c.name) === wanted),
+        () => false,
+      );
+    // The usual case is that the chosen agent has it; the other agents are only opened when it does not.
+    if (choice && (await offers(choice))) return choice;
+    const others = this.rankProfiles(tags).filter((p) => p !== choice);
+    const found = await Promise.all(others.map(offers));
+    return others.find((_, index) => found[index]);
+  }
+
+  /** The soft choice if it offers the model, else the first other agent that does. Throws the first error if none does. */
+  private async agentForModel(name: string, choice: string | undefined, tags: string[]): Promise<{ profile: string; model: string }> {
+    const ranked = [...(choice ? [choice] : []), ...this.rankProfiles(tags).filter((p) => p !== choice)];
+    let first: unknown;
+    for (const candidate of ranked) {
+      try {
+        return { profile: candidate, model: await this.resolveFor(candidate, name) };
+      } catch (error) {
+        first ??= error;
+      }
+    }
+    if (first && choice) throw first;
+    throw new Error(
+      ranked.length ? `no agent offers model "${name}" (tried: ${ranked.join(", ")})` : "every agent is at its worker limit; stop a finished worker before starting another",
+    );
   }
 
   private askWhichAgent(request: StartWorkerRequest, tags: string[]): Card {
@@ -2021,7 +2159,16 @@ export class Gateway {
         return {
           profiles: this.options.profiles
             .filter((p) => this.available.includes(p.name) || p.name === this.options.defaultWorkerProfile)
-            .map((p) => ({ name: p.name, tags: p.tags ?? [] })),
+            .map((p) => ({
+              name: p.name,
+              agent: p.agent,
+              ...(p.description ? { description: p.description } : {}),
+              tags: p.tags ?? [],
+              active: this.activeOn(p.name),
+              ...(p.maxWorkers !== undefined ? { max_workers: p.maxWorkers } : {}),
+              default: p.name === this.options.defaultWorkerProfile,
+            })),
+          worker_mode: this.workerMode(),
           turns_today: this.turnsToday(),
           workers: (await this.listWorkers()).map((w) => ({
             worker_id: w.id,
