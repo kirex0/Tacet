@@ -108,7 +108,7 @@ Mockups:
 - Tell the worker to make one self-contained HTML file and declare it with artifact, giving the HTML as content and a name ending in ".html", so that nothing is written into the project. Inline CSS only, and images as inline SVG or data: URIs. No scripts, web fonts, stylesheets or links to other files: the preview runs and loads none of them. If the project has a UI, the worker reads its code and matches its look: colours, fonts, spacing and components. Have it put the file_id that artifact returned in its report.
 - When the report arrives, show the mockup with an "artifact" block and say in a line what the human might want to react to.
 - For changes, use worker_send to the same worker. Ask it to declare the revision under a new name, such as "settings-v2.html", so the earlier card keeps showing the earlier version, and to report the new file_id.
-- A mockup worker has nothing to merge. Do not call task_merge or review_start for it.
+- A mockup worker has nothing to merge. Do not call task_merge or review_start for it. Keep a mockup worker open after its report, so revisions can go to it, and stop it once the human has moved on. This is the one exception to stopping a worker once its task is finished.
 
 Budgets:
 - If a tool reports that a turn budget is used up, the human has been asked on a card. Tell them briefly and end your turn.
