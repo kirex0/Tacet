@@ -429,5 +429,8 @@ test("the terminal renders every block as plain lines that fit the pane", () => 
     for (const line of blockLines(table, [], width)) assert.ok(line.length <= width, `"${line}" fits in ${width}`);
   }
 
+  const artifact: ChatBlock = { id: "b7", type: "artifact", workerId: "w1", fileId: "f1", title: "Settings page", path: "settings.html", kind: "document" };
+  assert.deepEqual(blockLines(artifact, [], 60), ["Artifact: Settings page", "  settings.html (open it in the web GUI)"]);
+  for (const line of blockLines(artifact, [], 22)) assert.ok(line.length <= 22, `"${line}" fits in 22`);
   assert.deepEqual(blockLines({ id: "b6", type: "chart" } as unknown as ChatBlock, [], 60), [], "an unknown type renders nothing");
 });
