@@ -5,7 +5,7 @@ import { Icon, PHASE_LABEL, phaseOf, StatusDot, Tile } from "./parts.tsx";
 
 const Mermaid = lazy(() => import("./markdown.tsx").then((module) => ({ default: module.Mermaid })));
 
-type OpenFile = (workerId: string, file: { id?: string; path?: string }) => void;
+type OpenFile = (workerId: string, file: { id?: string; path?: string; preview?: boolean }) => void;
 
 type BlockOf<T extends ChatBlock["type"]> = Extract<ChatBlock, { type: T }>;
 
@@ -123,12 +123,23 @@ function Artifact({ block, onOpenFile }: { block: BlockOf<"artifact">; onOpenFil
           <strong>{block.title}</strong>
           <span className="block-about mono">{block.path}</span>
         </span>
-        <button className="ghost" onClick={() => onOpenFile(block.workerId, { id: block.fileId })} aria-label={`Open ${block.title}`}>
-          Open
-        </button>
+        {preview === "html" ? (
+          // A page is already drawn here, so its button opens it full size on the viewer's Preview tab.
+          <button className="ghost" onClick={() => onOpenFile(block.workerId, { id: block.fileId, preview: true })} aria-label={`Expand ${block.title}`}>
+            Expand
+          </button>
+        ) : (
+          <button className="ghost" onClick={() => onOpenFile(block.workerId, { id: block.fileId })} aria-label={`Open ${block.title}`}>
+            Open
+          </button>
+        )}
       </div>
       {preview === "image" && <img className="artifact-preview" src={contentUrl(block.workerId, block.fileId)} alt={block.title || fileName(block.path)} loading="lazy" />}
       {preview === "diagram" && <DiagramPreview block={block} />}
+      {preview === "html" && (
+        // The viewer's own sandbox: an empty sandbox attribute, and the gateway's preview policy, so no script runs and nothing loads.
+        <iframe className="artifact-frame" sandbox="" src={contentUrl(block.workerId, block.fileId, "preview")} title={`Preview of ${block.title}`} loading="lazy" />
+      )}
     </Shell>
   );
 }

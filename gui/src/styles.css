@@ -3163,6 +3163,17 @@ button.chip:hover:not(:disabled) {
 .block-card .diagram {
   margin-top: 12px;
 }
+.artifact-frame {
+  display: block;
+  width: 100%;
+  height: 420px;
+  margin-top: 12px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  /* A page from a file is drawn as a page: light, whatever the theme. Canvas is the system colour for that. */
+  color-scheme: light;
+  background: Canvas;
+}
 
 /* The Files screen. */
 .files-tools {

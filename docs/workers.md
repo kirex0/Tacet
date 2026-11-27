@@ -144,6 +144,8 @@ Every file a worker creates, changes or deletes is listed against that worker, w
 
 A worker can also point you at something on purpose with its `artifact` tool: a plan, a spec, a diagram, or a piece of text that has no file behind it (at most 1 MB). An artifact gets a title and is shown first.
 
+When the conductor shows an HTML artifact in the chat, such as a UI mockup, the web GUI draws it in place, in the same sandbox with scripts off; Expand opens it full size.
+
 In the web GUI:
 
 - The **Files** screen lists files by task, then worker, with the workflow the worker was started on.

@@ -309,7 +309,7 @@ function Conversation({
   onPreviewTheme: (themeId: string | null) => void;
   onView: (view: View, schedule?: string) => void;
   onOpenWorker: (workerId: string) => void;
-  onOpenFile: (workerId: string, file: { id?: string; path?: string }) => void;
+  onOpenFile: (workerId: string, file: { id?: string; path?: string; preview?: boolean }) => void;
 }) {
   const [text, setText] = useState("");
   const [local, setLocal] = useState<Local[]>([]);
