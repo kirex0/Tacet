@@ -334,13 +334,13 @@ if (role === "conductor") {
     "chat_block",
     {
       description:
-        "Attach a structured block to your reply: a live worker list, a plan checklist, a summary of changed files, a link or a small table. It is shown under the reply of the turn you call it in. At most 4 per turn.",
+        "Attach a structured block to your reply: a live worker list, a plan checklist, a summary of changed files, a link, a small table, or an artifact with its preview. It is shown under the reply of the turn you call it in. At most 4 per turn.",
       inputSchema: {
         type: z.enum(["workers", "plan", "changes", "link", "table", "artifact"]),
         data: z
           .record(z.string(), z.unknown())
           .describe(
-            'workers: { task, title? }. changes: { worker_id } or { task }. plan: { title?, items: [{ text, status: "done" | "doing" | "todo" }] }, 1 to 12 items. link: { title, url, source?, state? }. table: { title?, columns: string[], rows: string[][] }, 2 to 6 columns and 1 to 20 rows. artifact: { worker_id, file_id }, a file or diagram a worker made or declared, shown with a preview; the ids are in the worker\'s file list in the Tacet app.',
+            'workers: { task, title? }. changes: { worker_id } or { task }. plan: { title?, items: [{ text, status: "done" | "doing" | "todo" }] }, 1 to 12 items. link: { title, url, source?, state? }. table: { title?, columns: string[], rows: string[][] }, 2 to 6 columns and 1 to 20 rows. artifact: { worker_id, file_id }, a file or diagram a worker made or declared, shown with a preview (an HTML file is drawn as a page); the worker gives you the file_id its artifact call returned.',
           ),
       },
     },

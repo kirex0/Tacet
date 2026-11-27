@@ -4,7 +4,7 @@
  */
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
@@ -263,4 +263,25 @@ test("a file recorded as outside the working directory is served only from its k
   writeFileSync(elsewhere, "changed behind our back\n");
   const second = await get(`/v1/workers/${worker.id}/files/${made.file_id}`);
   assert.equal(await second.text(), "from outside\n");
+});
+
+test("a mockup given as content is previewed as a page, is shown as a block, and is written nowhere in the worktree", async () => {
+  const page = `<!doctype html><title>Settings</title><style>button{color:teal}</style><p>Settings</p><button>Save</button><script>document.title = "ran"</script>`;
+  const made = (await gateway.handleTool(caller(), "artifact", { title: "Settings page", content: page, name: "settings.html" })) as { file_id: string };
+  assert.equal(gateway.listWorkerFiles(worker.id).files.find((f) => f.id === made.file_id)?.path, "settings.html");
+
+  const preview = await get(`/v1/workers/${worker.id}/files/${made.file_id}?preview=1`);
+  assert.equal(preview.headers.get("content-type"), "text/html; charset=utf-8");
+  assert.equal(preview.headers.get("content-security-policy"), "default-src 'none'; img-src data:; style-src 'unsafe-inline'; sandbox; frame-ancestors 'self'");
+  assert.equal(await preview.text(), page);
+
+  const shown = (await gateway.handleTool({ role: "conductor" }, "chat_block", { type: "artifact", data: { worker_id: worker.id, file_id: made.file_id } })) as { shown: boolean };
+  assert.equal(shown.shown, true);
+
+  assert.equal(existsSync(join(worker.cwd, "settings.html")), false);
+  assert.doesNotMatch(git(worker.cwd, "status", "--porcelain"), /settings/);
+
+  const revised = (await gateway.handleTool(caller(), "artifact", { title: "Settings page", content: page.replace("Save", "Save changes"), name: "settings-v2.html" })) as { file_id: string };
+  assert.notEqual(revised.file_id, made.file_id);
+  assert.equal(await (await get(`/v1/workers/${worker.id}/files/${made.file_id}?preview=1`)).text(), page, "the first card still shows the first version");
 });

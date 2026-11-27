@@ -12,7 +12,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { normalizeUpdate } from "../src/adapters/acp.js";
 import type { AgentAdapter, AgentSession, StartSessionOptions } from "../src/adapters/adapter.js";
-import { workerBrief, workflowBrief } from "../src/conductor/briefs.js";
+import { CONDUCTOR_BRIEF, workerBrief, workflowBrief } from "../src/conductor/briefs.js";
 import type { AgentProfile, GatewayEvent } from "../src/core/types.js";
 import { Gateway, type GatewayOptions } from "../src/gateway.js";
 import { LocalTokenAuth } from "../src/providers/auth.js";
@@ -716,6 +716,14 @@ test("the plain worker brief says the tool exists and that it is optional", () =
   const brief = workerBrief("T-1", "Do it.");
   assert.match(brief, /artifact\(/);
   assert.match(brief, /optional/i);
+});
+
+test("the conductor brief says how to show an artifact and how to have a mockup made", () => {
+  assert.match(CONDUCTOR_BRIEF, /"artifact", data \{ worker_id, file_id \}/);
+  assert.match(CONDUCTOR_BRIEF, /\nMockups:\n/);
+  for (const phrase of [/self-contained HTML file/, /a name ending in "\.html"/, /No scripts/, /put the file_id that artifact returned in its report/, /worker_send/, /"settings-v2\.html"/, /Do not call task_merge or review_start/]) {
+    assert.match(CONDUCTOR_BRIEF, phrase);
+  }
 });
 
 test("the real worker tool server offers the artifact tool, and a call reaches the gateway", async () => {
