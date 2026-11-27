@@ -30,6 +30,8 @@ export function App() {
   const [selected, setSelected] = useState<string | null>(null);
   /** A file asked to be opened in the inspector, from a list, a chat row or a chat card. */
   const [reading, setReading] = useState<Reading | undefined>();
+  /** Counts Expand requests from chat cards, so each one reopens the viewer on Preview. */
+  const expands = useRef(0);
   /** A schedule to show open when the Schedules screen is reached through a /schedules command. */
   const [expand, setExpand] = useState<string | undefined>();
   /** Set once /motion is typed here: an explicit choice beats the device's reduced-motion setting. */
@@ -163,7 +165,7 @@ export function App() {
             onOpenWorker={setSelected}
             onOpenFile={(workerId, file) => {
               setSelected(workerId);
-              setReading({ workerId, ...file });
+              setReading({ workerId, ...file, ...(file.preview ? { expanded: ++expands.current } : {}) });
             }}
           />}
         {view === "dashboard" && (

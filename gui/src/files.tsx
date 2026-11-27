@@ -20,6 +20,8 @@ export interface Reading {
   path?: string;
   /** Open on the Preview tab, as a chat card's Expand asks. */
   preview?: boolean;
+  /** Which Expand this is. A new one reopens the viewer, even on a file already open on another tab. */
+  expanded?: number;
 }
 
 interface Loaded {
@@ -244,8 +246,8 @@ export function WorkerPanels({
       <div className="reader-main">
         {open ? (
           <Suspense fallback={<Loading />}>
-            {/* Keyed on preview too, so Expand on a file already open on its Source tab opens it again on Preview. */}
-            <Viewer key={`${open.id}:${reading.preview ? "preview" : ""}`} worker={worker} file={open} files={files} preview={reading.preview} onDetails={onDetails} />
+            {/* Keyed on each Expand too, so Expand on a file already open on its Source tab opens it again on Preview. */}
+            <Viewer key={`${open.id}:${reading.expanded ?? ""}`} worker={worker} file={open} files={files} preview={reading.preview} onDetails={onDetails} />
           </Suspense>
         ) : (
           <p className="quiet">{reading.path ?? "That file"} is not in this worker's list.</p>
