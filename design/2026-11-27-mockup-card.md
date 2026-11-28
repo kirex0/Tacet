@@ -2,7 +2,7 @@
 
 Draft for approval, 2026-11-27. Nothing here is built. It builds on [UI mockups in chat](2026-11-27-chat-mockups.md), which is built on this branch, and replaces parts of it (see [What this replaces](#what-this-replaces)). The owner asked for an in-depth pass on how mockups look and behave, with "a nice animation while the HTML is being built". They chose approach A on 2026-11-27, after seeing the audit and before the prototype. Choices marked **(my call)** are proposals the owner can overturn.
 
-A throwaway prototype of the card was sent to the owner alongside this document. It is not in the repository.
+A prototype of the card was sent to the owner alongside this document. It is kept at [`design/prototypes/2026-11-27-mockup-card.html`](prototypes/2026-11-27-mockup-card.html) as the reference for geometry, keyframes and curves. Where it and this document disagree, this document wins. A builder check read this document cold, and its questions are answered in the sections below.
 
 ## Intent
 
@@ -83,14 +83,21 @@ The review also found that revisions would go to a stopped worker. That is alrea
 - The stored block is `{ id, type: "mockup", workerId, title, device }`. `BLOCK_TYPES`, `parseBlock`, `resolveBlock`, the `ChatBlock` union in `src/core/types.ts` and the `chat_block` tool's schema and descriptions in `src/mcp/server.ts` all gain it.
 - The `artifact` block stays as it is, for every other file.
 
-### 2. Versions
+### 2. The card's workers, and its versions
 
-A card's versions are its worker's files that:
+A card follows its mockup from worker to worker **(my call)**:
+- It starts at the block's `workerId` and follows each worker's `handedTo`, which the GUI already holds in `state.workers`, to the end of the chain.
+- The newest worker in the chain drives the state, the live strip, the worker named in the header, and **Open worker**.
+- A worker that fails as unusable and is handed off with `worker_handoff` therefore carries on in the same card.
+- If the mockup worker was stopped and the human then asks for a change, the conductor hands it off with `worker_handoff` rather than starting a new worker, so the change lands in the same card (section 9). The new worker cannot see the earlier HTML, so it works from the conductor's brief.
+
+A card's versions are the files, across every worker in its chain, that:
 - have `artifact` set;
 - are HTML (`previewKind(path) === "html"`);
 - are not deleted.
 
 They are ordered by `updatedAt`, oldest first, and numbered v1, v2 and so on.
+- A file the gateway can no longer read (`available: false`) keeps its number, so the numbers never shift. Choosing it shows the Can't show notice (section 3).
 - The card shows the latest version unless the person picked another in this card. If they did, a new version does not take over: its button pulses once instead **(my call)**.
 - The version switch appears once there are two versions. With more than 6 it becomes a native `<select>` **(my call)**.
 
@@ -98,17 +105,22 @@ They are ordered by `updatedAt`, oldest first, and numbered v1, v2 and so on.
 
 Each state comes from the worker and the versions, through a pure function in `gui/src/mockup.ts`:
 
-| State | When | The stage shows | Under or over the stage |
+| State | When | The stage shows | The strip along the bottom of the stage |
 |---|---|---|---|
-| Building | no versions; the worker is working | the drawing (section 5) | the live line: beat dots, `doingNow`, time since the worker started |
-| Waiting | no versions; the worker is waiting on the person | the drawing, held still | "Waiting for your answer" and an **Open worker** button |
-| Ready | at least one version, and no revision under way | the page | nothing |
-| Revising | at least one version; the worker reported after the latest version and is working or waiting again | the page | a strip along the bottom of the stage: beat dots, `doingNow` (or "Waiting for your answer"), time since that report |
-| No mockup | no versions; the worker has reported, stopped or failed, or is unknown | a short notice: **No mockup came back**, then the worker's last report line or error, then **Open worker** | nothing |
-| Can't show | the gateway refuses the chosen version | a short notice: **This mockup can't be shown**, then the gateway's reason as a sentence | nothing |
+| Building | no versions; the newest worker is working | the drawing (section 5) | beat dots, `doingNow`, time since the first worker started |
+| Waiting | no versions; the newest worker is waiting on the person | the drawing, held still | "Waiting for your answer", and an **Open worker** button |
+| Ready | at least one version, and no revision under way | the page | none |
+| Revising | at least one version; the newest worker reported after the latest version and is working or waiting again | the page | beat dots, "Revising: " and `doingNow` (or "Waiting for your answer"), time since that report |
+| No mockup | no versions; the newest worker has reported, stopped or failed, or is unknown | a short notice: **No mockup came back**, then the worker's last report line or error, then **Open worker** | none |
+| Can't show | the chosen version cannot be read: the gateway refuses it, or it is not available | a short notice: **This mockup can't be shown**, then the gateway's reason as a sentence | none |
 
-- The stage is `min(420px, 60vh)` tall in every state except the two notices, which are as tall as their text. The card's height does not change between Building, Waiting, Ready and Revising.
-- The header is the `.label` "Mockup", a tile with a mockup icon, the title, and the worker's agent and id under it. On the right: the version switch, the device switch, and **Expand**. Expand is disabled until there is a version. The header wraps below 600 px. In the two notice states the controls are hidden.
+- **The strip is drawn over the bottom of the stage**, never below it. There is no footer row in any state, so the card's height does not change between Building, Waiting, Ready, Revising and Can't show **(my call, answering the builder check)**.
+- **The stage's height:** `min(420px, 50vh)`, and `min(340px, 45vh)` at 600 px wide or less, which gives 340 px on a 390 × 844 phone. It keeps that height in every state except No mockup, which is as tall as its text **(my call)**.
+- **The header:** the `.label` "Mockup", a tile with a mockup icon, the title, and the newest worker's agent and id under it. On the right are the version switch, the device switch and **Expand**. The header wraps below 600 px.
+- **When the controls show:**
+  - The controls depend on whether there are versions, not on the state. With versions, the switches stay in every state, so in Can't show the person can switch to a version that works.
+  - Expand is disabled until there is a version, and while the chosen version can't be shown.
+  - No mockup has no versions and hides the controls.
 - Times read `m:ss`, and `h:mm:ss` from an hour.
 
 ### 4. Drawing a page: `PageFrame`
@@ -121,7 +133,7 @@ One component, used by the mockup card, by HTML artifact cards and by the full-w
   - phone in a card: scale fits the whole 390 × 844 screen in the stage with 12 px around it, at most 1. It is centred, in a rounded phone outline, on a `--neutral-tint` ground.
   - full-window: desktop and tablet are scaled to the room's width less 48 px, at most 1, and centred, 24 px from the top. Phone is fitted as in a card.
   - The size is re-measured with a `ResizeObserver`.
-- **Loading.** A shimmer covers the stage until the frame's `load` event. In a mockup card's first reveal, the drawing covers it instead (section 5).
+- **Loading.** A shimmer covers the stage until the frame's `load` event. It does not move when motion is Off. In a mockup card's first reveal, the drawing covers it instead (section 5).
 - **Can't show.** Before mounting the frame, the component requests the same URL. If the answer is not OK, it shows the Can't show notice with the gateway's `error` text instead of the frame. The extra request is the cost of never showing raw JSON **(my call)**.
 - **Links.** The first `load` is the page. Any later `load` means the frame went somewhere else, so the frame is put back (remounted), and the card shows "Links in a mockup don't go anywhere." for 3 seconds. The worker is also told to write links as `href="#"`, which does not reload the frame.
 - **HTML artifact cards** use `PageFrame` at the desktop size, and their **Expand** opens the full-window view (section 6) with one version and the device switch. Mockups and other HTML files then behave the same way **(my call)**.
@@ -184,6 +196,7 @@ By motion setting:
 The brief's Blocks list gains the `mockup` entry. The Mockups section becomes:
 
 - When the human asks to see a UI, start a worker. In the same turn, call `chat_block("mockup", …)` with its `worker_id`, a short title, and the device the human meant: "phone" for a mobile or app screen, "tablet" if they say so, otherwise "desktop". The card shows the mockup being drawn and then the page, and it takes revisions by itself. Do not also show it with an `artifact` block.
+- If `worker_start` returns a pending card (the human is choosing an agent), there is no worker yet. Post the mockup block in the turn where you are told the worker started, and find its id with `worker_list` by task **(my call)**.
 - Tell the worker to:
   - make one self-contained HTML file, sized for that device's width (1280, 834 or 390 px);
   - declare it with `artifact`, giving the HTML as content and a name ending in ".html";
@@ -194,7 +207,7 @@ The brief's Blocks list gains the `mockup` entry. The Mockups section becomes:
 
   The worker no longer needs to report a `file_id`.
 - When the report arrives, say in a line what the human might react to.
-- Revisions, keeping the worker open, and no merge or review stay as they are on the branch.
+- Revisions, keeping the worker open, and no merge or review stay as they are on the branch. One addition: if the mockup worker has been stopped and the human asks for a change, continue it with `worker_handoff` and a note saying what to change, so the change lands in the same card.
 
 `src/gateway.ts:2710` stops telling the conductor to look in a file list it cannot see. It says instead to ask the worker for the `file_id` its artifact call returned.
 
@@ -205,7 +218,16 @@ The brief's Blocks list gains the `mockup` entry. The Mockups section becomes:
 - **The brief's mockup steps.** The `artifact` block and the `file_id` in the report give way to the `mockup` block.
 - **Docs.** The first design's entries in `docs/workers.md` and the CHANGELOG are rewritten to match.
 
-### 11. Tests
+### 11. The prototype
+
+[`design/prototypes/2026-11-27-mockup-card.html`](prototypes/2026-11-27-mockup-card.html) is the reference for the wireframe's geometry, the keyframes and the curves, and for what the document leaves unstated:
+- the phone outline is a 6 px `#1d1d22` bezel in both themes;
+- at Calm, the first beat dot breathes over 2.4 s;
+- the dialog's backdrop fades over 240 ms.
+
+It was updated after the builder check so that its strip and its Can't show state match section 3. Where it still differs from this document, the document wins.
+
+### 12. Tests
 
 - **`test/blocks.test.ts`:**
   - a valid `mockup` call, with and without `device`;
@@ -213,7 +235,8 @@ The brief's Blocks list gains the `mockup` entry. The Mockups section becomes:
   - the terminal's two lines, fitting a 22-column pane.
 - **`test/gui-mockup.test.ts`** (new, added to `npm test`):
   - the version rule;
-  - every row of the state table, including revising only after a report newer than the latest version;
+  - every row of the state table, including revising only after a report newer than the latest version, and the newest worker of a hand-off chain driving the state;
+  - versions gathered across a hand-off chain, and an unavailable file keeping its number;
   - the fit maths for each device and mode, at a few sizes;
   - the time format.
 - **`test/files.test.ts`:** the brief test is updated for the `mockup` entry and the new steps.
@@ -224,7 +247,8 @@ The brief's Blocks list gains the `mockup` entry. The Mockups section becomes:
   - Expand grows, Esc closes and focus returns;
   - a link click recovers;
   - a refused version shows the notice;
-  - a phone viewport;
+  - a phone viewport, with the stage at 340 px;
+  - a refused version with the switch still usable;
   - dark mode;
   - an HTML artifact card still working.
 

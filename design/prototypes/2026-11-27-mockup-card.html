@@ -1,0 +1,348 @@
+<!doctype html>
+<!-- Prototype of Tacet's mockup card, the reference for design/2026-11-27-mockup-card.md: building animation, reveal, devices, revisions, full-window view. Not product code; the design document wins where they differ. -->
+<html lang="en" data-theme="light" data-motion="full">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mockup card prototype</title>
+<style>
+:root {
+  --bg: #ffffff; --card: #f3f3f5; --field: #ffffff; --hover: #ededf0; --border: #e1e1e6; --border-strong: #c9c9d1;
+  --text: #17171b; --text-2: #5a5a66; --text-3: #868692;
+  --accent-base: #2f7df6; --accent: color-mix(in srgb, var(--accent-base) 86%, black); --on-accent: #fff;
+  --accent-fg: color-mix(in srgb, var(--accent-base) 80%, black);
+  --accent-tint: color-mix(in srgb, var(--accent-base) 14%, transparent);
+  --neutral-tint: rgb(23 23 27 / 7%); --amber: #b06f0c; --amber-tint: rgb(214 148 30 / 18%);
+  --sans: "Geist Variable", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --mono: "Geist Mono Variable", ui-monospace, Consolas, monospace;
+  --r-card: 20px; --r-control: 12px;
+  --beat: 600ms;
+  color-scheme: light;
+}
+:root[data-theme="dark"] {
+  --bg: #000; --card: #141416; --field: #1e1e21; --hover: #1a1a1d; --border: #29292e; --border-strong: #3b3b42;
+  --text: #f2f2f4; --text-2: #a8a8b2; --text-3: #74747f;
+  --accent: var(--accent-base); --accent-fg: color-mix(in srgb, var(--accent-base) 68%, white);
+  --accent-tint: color-mix(in srgb, var(--accent-base) 20%, transparent); --neutral-tint: rgb(255 255 255 / 8%);
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.5 var(--sans); }
+button { font: inherit; cursor: pointer; border: 1px solid var(--border); background: var(--field); color: var(--text); border-radius: var(--r-control); padding: 7px 14px; }
+button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+button:disabled { opacity: .45; cursor: default; }
+.ghost { background: var(--field); }
+
+/* Prototype controls, not part of the design. */
+.proto { position: sticky; top: 0; z-index: 5; display: flex; flex-wrap: wrap; gap: 8px 18px; align-items: center; padding: 12px 20px; background: var(--card); border-bottom: 1px solid var(--border); font-size: 13px; color: var(--text-2); }
+.proto .group { display: flex; gap: 6px; align-items: center; }
+.proto button { padding: 5px 10px; font-size: 13px; }
+.proto button[aria-pressed="true"] { background: var(--accent); color: var(--on-accent); border-color: transparent; }
+
+.chat { max-width: 640px; margin: 28px auto 80px; padding: 0 16px; }
+.info { color: var(--text-3); font-size: 13px; margin: 0 0 10px 2px; }
+.bubble { background: var(--card); border-radius: 18px; padding: 12px 16px; margin: 0 0 12px; max-width: 85%; }
+.bubble.you { margin-left: auto; background: var(--accent-tint); }
+
+/* The card */
+.card { background: var(--card); border: 1px solid var(--border); border-radius: var(--r-card); padding: 14px 16px 16px; }
+.label { font: 600 11.5px/1.4 var(--sans); letter-spacing: .085em; text-transform: uppercase; color: var(--text-3); margin-bottom: 8px; }
+.head { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 12px; }
+.tile { width: 44px; height: 44px; border-radius: 12px; display: grid; place-items: center; background: var(--accent-tint); color: var(--accent-fg); flex: none; }
+.titles { flex: 1 1 160px; min-width: 0; }
+.titles strong { display: block; font-weight: 600; }
+.titles span { color: var(--text-3); font-size: 12.5px; }
+.tools { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.seg { display: inline-flex; background: var(--field); border: 1px solid var(--border); border-radius: var(--r-control); padding: 3px; }
+.seg button { border: 0; background: transparent; color: var(--text-2); padding: 5px 9px; border-radius: 9px; font-size: 13px; display: inline-grid; place-items: center; }
+.seg button[aria-pressed="true"] { background: var(--accent); color: var(--on-accent); }
+.seg button:disabled { opacity: .45; cursor: default; }
+.seg[hidden], .tools[hidden] { display: none; }
+.live:empty { display: none; }
+.stage.short { height: auto; min-height: 150px; }
+@media (max-width: 600px) { .card .stage:not(.short) { height: min(340px, 45vh); } }
+.stage:not(.short) .notice { position: absolute; inset: 0; }
+.seg .new { animation: newv 1.6s ease-out 1; }
+@keyframes newv { 0% { box-shadow: 0 0 0 0 var(--accent); } 100% { box-shadow: 0 0 0 8px transparent; } }
+
+.stage { position: relative; margin-top: 12px; height: min(420px, 50vh); border-radius: 12px; overflow: hidden; border: 1px solid var(--border); background: var(--field); }
+.stage[data-device="phone"] { background: var(--neutral-tint); }
+
+/* The page, drawn at its device width and scaled to fit. */
+.page { position: absolute; left: 0; top: 0; transform-origin: 0 0; border: 0; background: #fff; color-scheme: light; }
+.stage[data-device="phone"] .page { border-radius: 28px; box-shadow: 0 0 0 6px #1d1d22; }
+
+/* Building: the wireframe drawing itself, one region per beat. */
+.sketch { position: absolute; inset: 0; display: grid; place-items: center; }
+.sketch svg { width: 100%; height: 100%; }
+.sketch .r { fill: none; stroke: var(--border-strong); stroke-width: 2; vector-effect: non-scaling-stroke; }
+.sketch .f { fill: var(--neutral-tint); stroke: none; }
+.sketch .a { fill: var(--accent-tint); stroke: var(--accent); stroke-width: 2; vector-effect: non-scaling-stroke; }
+.sketch .beat { opacity: 0; }
+:root[data-motion="full"] .sketch .beat { animation: show calc(var(--beat) * 8) linear infinite; }
+:root[data-motion="full"] .sketch .beat .r, :root[data-motion="full"] .sketch .beat .a { stroke-dasharray: 1; stroke-dashoffset: 1; animation: draw calc(var(--beat) * 8) ease-out infinite; }
+:root[data-motion="full"] .sketch .beat .f { animation: fill calc(var(--beat) * 8) ease-out infinite; }
+:root[data-motion="full"] .b2, :root[data-motion="full"] .b2 * { animation-delay: var(--beat) !important; }
+:root[data-motion="full"] .b3, :root[data-motion="full"] .b3 * { animation-delay: calc(var(--beat) * 2) !important; }
+:root[data-motion="full"] .b4, :root[data-motion="full"] .b4 * { animation-delay: calc(var(--beat) * 3) !important; }
+@keyframes show { 0% { opacity: 1; } 80% { opacity: 1; } 90%, 100% { opacity: 0; } }
+@keyframes draw { 0% { stroke-dashoffset: 1; } 10% { stroke-dashoffset: 0; } 100% { stroke-dashoffset: 0; } }
+@keyframes fill { 0%, 6% { opacity: 0; } 14%, 100% { opacity: 1; } }
+:root:not([data-motion="full"]) .sketch .beat { opacity: 1; }
+:root[data-motion="calm"] .sketch svg { animation: breathe 3.2s ease-in-out infinite; }
+@keyframes breathe { 50% { opacity: .55; } }
+
+/* The live line under the stage. */
+.live { display: flex; align-items: center; gap: 10px; margin-top: 10px; font-size: 13px; color: var(--text-2); min-height: 20px; }
+.live .doing { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.live time { color: var(--text-3); font-variant-numeric: tabular-nums; }
+.beats { display: inline-flex; gap: 5px; }
+.beats i { width: 6px; height: 6px; border-radius: 50%; background: var(--border-strong); }
+:root[data-motion="full"] .beats i { animation: tick calc(var(--beat) * 4) steps(1) infinite; }
+:root[data-motion="full"] .beats i:nth-child(2) { animation-delay: var(--beat); }
+:root[data-motion="full"] .beats i:nth-child(3) { animation-delay: calc(var(--beat) * 2); }
+:root[data-motion="full"] .beats i:nth-child(4) { animation-delay: calc(var(--beat) * 3); }
+@keyframes tick { 0% { background: var(--accent); } 25%, 100% { background: var(--border-strong); } }
+:root[data-motion="calm"] .beats i:first-child { animation: breathe-dot 2.4s ease-in-out infinite; }
+@keyframes breathe-dot { 50% { background: var(--accent); } }
+
+/* Revising: a strip over the page while the worker works on the next version. */
+.strip { position: absolute; left: 10px; right: 10px; bottom: 10px; display: flex; align-items: center; gap: 10px; padding: 8px 12px; border-radius: 10px; background: color-mix(in srgb, var(--card) 92%, transparent); border: 1px solid var(--border); backdrop-filter: blur(6px); font-size: 13px; color: var(--text-2); box-shadow: 0 8px 24px -12px rgb(0 0 0 / 35%); }
+.strip .doing { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* The reveal: the page develops in as the sketch fades. */
+:root[data-motion="full"] .reveal .page { animation: develop 700ms cubic-bezier(.2,.7,.2,1) both; }
+:root[data-motion="full"] .reveal .sketch { animation: fadeout 450ms ease-out both; }
+:root[data-motion="calm"] .reveal .page { animation: fadein 300ms ease-out both; }
+:root[data-motion="calm"] .reveal .sketch { animation: fadeout 300ms ease-out both; }
+@keyframes develop { from { opacity: 0; filter: blur(10px) saturate(.4); transform: var(--fit) scale(1.015); } to { opacity: 1; filter: none; transform: var(--fit); } }
+@keyframes fadein { from { opacity: 0; } }
+@keyframes fadeout { to { opacity: 0; } }
+
+/* Loading shimmer while the page itself is fetched. */
+.shimmer { position: absolute; inset: 0; background: linear-gradient(100deg, transparent 30%, var(--neutral-tint) 50%, transparent 70%) var(--field); background-size: 300% 100%; }
+:root[data-motion="full"] .shimmer, :root[data-motion="calm"] .shimmer { animation: shimmer 1.4s linear infinite; }
+@keyframes shimmer { from { background-position: 100% 0; } to { background-position: -50% 0; } }
+
+/* Empty and error states. */
+.notice { position: relative; min-height: 150px; display: grid; place-content: center; text-align: center; gap: 6px; padding: 24px; color: var(--text-2); }
+.notice strong { color: var(--text); }
+
+/* Full-window view. */
+dialog { padding: 0; border: 0; width: 100vw; height: 100vh; max-width: none; max-height: none; background: transparent; color: var(--text); }
+dialog::backdrop { background: rgb(0 0 0 / 55%); }
+:root[data-motion="full"] dialog[open]::backdrop, :root[data-motion="calm"] dialog[open]::backdrop { animation: fadein 240ms ease-out; }
+.full { position: absolute; inset: 16px; display: flex; flex-direction: column; background: var(--bg); border-radius: var(--r-card); overflow: hidden; border: 1px solid var(--border); }
+.full header { display: flex; flex-wrap: wrap; gap: 10px 14px; align-items: center; padding: 12px 16px; border-bottom: 1px solid var(--border); }
+.full header strong { flex: 1 1 200px; }
+.full .room { position: relative; flex: 1; overflow: hidden; background: var(--neutral-tint); }
+.full .room .page { box-shadow: 0 14px 40px -18px rgb(0 0 0 / 45%); }
+@media (max-width: 600px) { .full { inset: 0; border-radius: 0; } }
+</style>
+</head>
+<body>
+<div class="proto" aria-label="Prototype controls">
+  <div class="group">State <button data-go="building" aria-pressed="true">Building</button><button data-go="ready">v1 arrives</button><button data-go="revising">Revising</button><button data-go="v2">v2 arrives</button><button data-go="empty">No mockup</button><button data-go="error">Can't show</button></div>
+  <div class="group">Theme <button data-theme-set="light" aria-pressed="true">Light</button><button data-theme-set="dark">Dark</button></div>
+  <div class="group">Motion <button data-motion-set="full" aria-pressed="true">Full</button><button data-motion-set="calm">Calm</button><button data-motion-set="off">Off</button></div>
+</div>
+
+<main class="chat">
+  <div class="bubble you">Mock up the settings page with a profile form</div>
+  <div class="bubble">I've started a worker on it. It will appear below as it's drawn.</div>
+  <p class="info">Worker 1c301a81 started on UI-1 (claude-code)</p>
+
+  <section class="card" aria-labelledby="m-title">
+    <div class="label">Mockup</div>
+    <div class="head">
+      <span class="tile" aria-hidden="true"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><path d="M3.5 8.5h17M8 12.5h4M8 15.5h8"/></svg></span>
+      <div class="titles"><strong id="m-title">Settings page</strong><span id="m-sub">claude-code 1c301a81</span></div>
+      <div class="tools">
+        <div class="seg" role="group" aria-label="Version" id="versions"></div>
+        <div class="seg" role="group" aria-label="Screen size">
+          <button data-device="desktop" aria-pressed="true" aria-label="Desktop" title="Desktop"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><rect x="3" y="4.5" width="18" height="12" rx="2"/><path d="M9 20h6M12 16.5V20"/></svg></button>
+          <button data-device="tablet" aria-pressed="false" aria-label="Tablet" title="Tablet"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><rect x="5" y="3" width="14" height="18" rx="2.5"/><path d="M11 18h2"/></svg></button>
+          <button data-device="phone" aria-pressed="false" aria-label="Phone" title="Phone"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><rect x="7" y="3" width="10" height="18" rx="2.5"/><path d="M11 18h2"/></svg></button>
+        </div>
+        <button class="ghost" id="expand" disabled>Expand</button>
+      </div>
+    </div>
+    <div class="stage" id="stage" data-device="desktop"></div>
+    <div class="live" id="live"></div>
+    <div role="status" aria-live="polite" style="position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)" id="announce"></div>
+  </section>
+</main>
+
+<dialog id="full" aria-labelledby="f-title">
+  <div class="full">
+    <header>
+      <strong id="f-title">Settings page</strong>
+      <div class="seg" role="group" aria-label="Version" id="f-versions"></div>
+      <div class="seg" role="group" aria-label="Screen size" id="f-devices"></div>
+      <button class="ghost">Open in Files</button>
+      <button class="ghost" id="close" aria-label="Close">Close</button>
+    </header>
+    <div class="room" id="room"></div>
+  </div>
+</dialog>
+
+<script>
+const DEVICES = { desktop: { w: 1280, h: 800 }, tablet: { w: 834, h: 1112 }, phone: { w: 390, h: 844 } };
+const PAGE = (narrow, rev) => `<!doctype html><html><head><style>
+body{margin:0;font-family:system-ui,sans-serif;background:#f6f7f9;color:#1d2330}
+.bar{background:#1d2330;color:#fff;padding:14px 20px;font-weight:600;display:flex;justify-content:space-between}
+.wrap{display:flex}${narrow ? ".wrap{display:block}nav{display:flex!important;gap:6px;overflow:auto;border:0!important;width:auto!important;min-height:0!important}" : ""}
+nav{width:${rev ? 150 : 210}px;padding:16px;border-right:1px solid #dde1e8;min-height:760px}
+nav a{display:block;padding:8px 10px;border-radius:8px;color:inherit;text-decoration:none;white-space:nowrap}
+nav a.on{background:#e3ecff;color:#1f4fd1}
+main{padding:28px;flex:1;max-width:640px}
+h2{margin:0 0 4px}p{color:#555c6b;margin:0 0 18px}
+label{display:block;font-size:13px;margin:14px 0 6px;color:#555c6b}
+input{width:100%;max-width:420px;padding:9px 11px;border:1px solid #c9ced8;border-radius:8px;font:inherit}
+.row{display:flex;gap:16px;align-items:center;margin-top:8px}
+.av{width:56px;height:56px;border-radius:50%;background:#cfe3e3;display:grid;place-items:center;font-weight:700;color:#0f6e70}
+button{margin-top:22px;background:teal;color:#fff;border:0;padding:10px 18px;border-radius:8px;font:inherit}
+</style></head><body><div class="bar"><span>Acme</span><span>Sam Rivera</span></div><div class="wrap">
+<nav><a class="on" href="#">Profile</a><a href="#">Notifications</a><a href="#">Security</a><a href="#">Billing</a></nav>
+<main><h2>Profile</h2><p>How you appear to your team.</p><div class="row"><div class="av">SR</div><a href="#">Change photo</a></div>
+<label>Display name</label><input value="Sam Rivera"><label>Email</label><input value="sam@example.invalid"><label>Time zone</label><input value="Europe/Lisbon">
+<div><button>Save changes</button></div></main></div></body></html>`;
+
+const SKETCH = {
+  wide: `<svg viewBox="0 0 640 400" preserveAspectRatio="xMidYMid meet" aria-hidden="true">
+    <g class="beat b1"><rect class="f" x="40" y="30" width="560" height="340" rx="10"/><rect class="r" pathLength="1" x="40" y="30" width="560" height="340" rx="10"/><rect class="f" x="40" y="30" width="560" height="36" rx="10"/><path class="r" pathLength="1" d="M40 66H600"/></g>
+    <g class="beat b2"><path class="r" pathLength="1" d="M168 66V370"/><rect class="a" pathLength="1" x="56" y="84" width="96" height="18" rx="5"/><rect class="f" x="56" y="114" width="80" height="10" rx="5"/><rect class="f" x="56" y="136" width="88" height="10" rx="5"/><rect class="f" x="56" y="158" width="70" height="10" rx="5"/></g>
+    <g class="beat b3"><rect class="f" x="196" y="88" width="150" height="18" rx="5"/><rect class="f" x="196" y="116" width="230" height="9" rx="4.5"/><circle class="r" pathLength="1" cx="214" cy="160" r="18"/><rect class="f" x="244" y="155" width="80" height="9" rx="4.5"/></g>
+    <g class="beat b4"><rect class="r" pathLength="1" x="196" y="200" width="240" height="26" rx="6"/><rect class="r" pathLength="1" x="196" y="246" width="240" height="26" rx="6"/><rect class="a" pathLength="1" x="196" y="296" width="92" height="30" rx="7"/></g>
+  </svg>`,
+  narrow: `<svg viewBox="0 0 640 400" preserveAspectRatio="xMidYMid meet" aria-hidden="true">
+    <g class="beat b1"><rect class="f" x="225" y="20" width="190" height="360" rx="22"/><rect class="r" pathLength="1" x="225" y="20" width="190" height="360" rx="22"/><path class="r" pathLength="1" d="M225 62H415"/></g>
+    <g class="beat b2"><rect class="a" pathLength="1" x="241" y="76" width="54" height="16" rx="5"/><rect class="f" x="301" y="78" width="46" height="12" rx="5"/><rect class="f" x="353" y="78" width="46" height="12" rx="5"/></g>
+    <g class="beat b3"><rect class="f" x="241" y="112" width="100" height="16" rx="5"/><rect class="f" x="241" y="136" width="150" height="8" rx="4"/><circle class="r" pathLength="1" cx="257" cy="174" r="15"/></g>
+    <g class="beat b4"><rect class="r" pathLength="1" x="241" y="208" width="158" height="24" rx="6"/><rect class="r" pathLength="1" x="241" y="246" width="158" height="24" rx="6"/><rect class="a" pathLength="1" x="241" y="290" width="158" height="30" rx="7"/></g>
+  </svg>`,
+};
+
+const STEPS = ["Reading src/styles/theme.css", "Reading src/components/Sidebar.tsx", "Writing the page", "Declaring settings.html"];
+const REVISE = ["Making the sidebar narrower", "Writing settings-v2.html"];
+let state = "building", device = "desktop", versions = [], chosen = 0, t0 = Date.now(), stepTimer, clockTimer;
+const $ = (id) => document.getElementById(id);
+const stage = $("stage"), live = $("live");
+
+function fit(box, dev, full) {
+  const d = DEVICES[dev];
+  if (dev === "phone") {
+    const s = Math.min(1, (box.height - 24) / d.h, (box.width - 24) / d.w);
+    return { s, w: d.w, h: d.h, x: (box.width - d.w * s) / 2, y: (box.height - d.h * s) / 2 };
+  }
+  const s = Math.min(1, (box.width - (full ? 48 : 0)) / d.w);
+  const x = full ? Math.max(24, (box.width - d.w * s) / 2) : 0, y = full ? 24 : 0;
+  return { s, w: d.w, h: Math.max(d.h, (box.height - y) / s), x, y };
+}
+function framePage(host, full, reveal) {
+  const v = versions[chosen];
+  const f = fit(host.getBoundingClientRect(), device, full);
+  const frame = document.createElement("iframe");
+  frame.className = "page";
+  frame.setAttribute("sandbox", "");
+  frame.title = `Preview of ${v.name}`;
+  frame.srcdoc = PAGE(device === "phone", v.rev);
+  Object.assign(frame.style, { width: f.w + "px", height: f.h + "px", left: f.x + "px", top: f.y + "px" });
+  frame.style.setProperty("--fit", `scale(${f.s})`);
+  frame.style.transform = `scale(${f.s})`;
+  return frame;
+}
+const sketch = () => `<div class="sketch">${SKETCH[device === "phone" ? "narrow" : "wide"]}</div>`;
+const beats = `<span class="beats" aria-hidden="true"><i></i><i></i><i></i><i></i></span>`;
+const clock = () => { const s = Math.floor((Date.now() - t0) / 1000); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`; };
+
+function renderVersions(el) {
+  el.innerHTML = "";
+  el.hidden = versions.length < 2;
+  versions.forEach((v, i) => {
+    const b = document.createElement("button");
+    b.textContent = `v${i + 1}`; b.setAttribute("aria-pressed", String(i === chosen)); b.setAttribute("aria-label", `Version ${i + 1}`);
+    if (v.fresh) b.classList.add("new");
+    b.onclick = () => { chosen = i; render(false); };
+    el.appendChild(b);
+  });
+}
+function render(reveal) {
+  clearInterval(stepTimer); clearInterval(clockTimer);
+  stage.dataset.device = device;
+  stage.classList.toggle("reveal", !!reveal);
+  stage.classList.toggle("short", state === "empty");
+  document.querySelector(".card .tools").hidden = state === "empty";
+  renderVersions($("versions"));
+  $("expand").disabled = !versions.length || state === "error";
+  live.innerHTML = "";
+  if (state === "building") {
+    stage.innerHTML = sketch();
+    const strip = document.createElement("div"); strip.className = "strip";
+    let i = 0;
+    const paint = () => { strip.innerHTML = `${beats}<span class="doing">${STEPS[i % STEPS.length]}</span><time>${clock()}</time>`; };
+    paint(); stepTimer = setInterval(() => { i++; paint(); }, 2600); clockTimer = setInterval(paint, 1000);
+    stage.appendChild(strip);
+    return;
+  }
+  if (state === "empty") { stage.innerHTML = `<div class="notice"><strong>No mockup came back</strong><span>The worker finished without one: "I couldn't find the app's stylesheet."</span><span><button class="ghost">Open worker</button></span></div>`; live.innerHTML = ""; return; }
+  if (state === "error" && chosen === versions.length - 1) { stage.innerHTML = `<div class="notice"><strong>This mockup can't be shown</strong><span>It is no longer on disk and no copy was kept.</span></div>`; $("expand").disabled = true; return; }
+  stage.innerHTML = reveal ? sketch() : `<div class="shimmer"></div>`;
+  const frame = framePage(stage, false, reveal);
+  frame.addEventListener("load", () => { stage.querySelector(".shimmer")?.remove(); if (reveal) setTimeout(() => stage.querySelector(".sketch")?.remove(), 500); });
+  stage.appendChild(frame);
+  if (state === "revising") {
+    const strip = document.createElement("div"); strip.className = "strip";
+    let i = 0;
+    const paint = () => { strip.innerHTML = `${beats}<span class="doing">Revising: ${REVISE[i % REVISE.length]}</span><time>${clock()}</time>`; };
+    paint(); stepTimer = setInterval(() => { i++; paint(); }, 2600); clockTimer = setInterval(paint, 1000);
+    stage.appendChild(strip);
+  }
+  live.innerHTML = "";
+}
+
+function go(next) {
+  for (const b of document.querySelectorAll("[data-go]")) b.setAttribute("aria-pressed", String(b.dataset.go === next));
+  versions.forEach((v) => (v.fresh = false));
+  if (next === "building") { versions = []; chosen = 0; t0 = Date.now(); state = "building"; render(false); return; }
+  if (next === "ready") { versions = [{ name: "settings.html", rev: false, fresh: false }]; chosen = 0; state = "ready"; $("announce").textContent = "Settings page mockup is ready"; render(true); return; }
+  if (next === "revising") { if (!versions.length) versions = [{ name: "settings.html", rev: false }]; chosen = versions.length - 1; t0 = Date.now(); state = "revising"; render(false); return; }
+  if (next === "v2") { versions = [{ name: "settings.html", rev: false }, { name: "settings-v2.html", rev: true, fresh: true }]; chosen = 1; state = "ready"; $("announce").textContent = "Version 2 is ready"; render(true); return; }
+  if (next === "empty") { versions = []; state = "empty"; render(false); return; }
+  if (next === "error") { versions = [{ name: "settings.html", rev: false }, { name: "settings-v2.html", rev: true }]; chosen = 1; state = "error"; render(false); }
+}
+
+for (const b of document.querySelectorAll("[data-go]")) b.onclick = () => go(b.dataset.go);
+for (const b of document.querySelectorAll("[data-theme-set]")) b.onclick = () => { document.documentElement.dataset.theme = b.dataset.themeSet; for (const o of document.querySelectorAll("[data-theme-set]")) o.setAttribute("aria-pressed", String(o === b)); };
+for (const b of document.querySelectorAll("[data-motion-set]")) b.onclick = () => { document.documentElement.dataset.motion = b.dataset.motionSet; for (const o of document.querySelectorAll("[data-motion-set]")) o.setAttribute("aria-pressed", String(o === b)); render(false); };
+for (const b of document.querySelectorAll(".card [data-device]")) b.onclick = () => { device = b.dataset.device; for (const o of document.querySelectorAll(".card [data-device]")) o.setAttribute("aria-pressed", String(o === b)); render(false); };
+
+// Full-window view, growing out of the card's stage.
+const dlg = $("full");
+function openFull() {
+  const from = stage.getBoundingClientRect();
+  $("f-devices").innerHTML = document.querySelector(".card .seg[aria-label='Screen size']").innerHTML;
+  for (const b of $("f-devices").querySelectorAll("button")) b.onclick = () => { device = b.dataset.device; for (const o of document.querySelectorAll("[data-device]")) o.setAttribute("aria-pressed", String(o.dataset.device === device)); paintRoom(); render(false); };
+  dlg.showModal();
+  paintRoom();
+  const motion = document.documentElement.dataset.motion;
+  const panel = dlg.querySelector(".full"), to = panel.getBoundingClientRect();
+  if (motion === "full") {
+    panel.animate([{ transform: `translate(${from.left - to.left}px, ${from.top - to.top}px) scale(${from.width / to.width}, ${from.height / to.height})`, borderRadius: "40px", opacity: .6 }, { transform: "none", borderRadius: "20px", opacity: 1 }], { duration: 320, easing: "cubic-bezier(.2,.7,.2,1)" });
+  } else if (motion === "calm") panel.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 200 });
+  $("close").focus();
+}
+function paintRoom() {
+  renderVersions($("f-versions"));
+  for (const b of $("f-versions").querySelectorAll("button")) { const old = b.onclick; b.onclick = () => { old(); paintRoom(); }; }
+  const room = $("room"); room.innerHTML = "";
+  room.appendChild(framePage(room, true, false));
+}
+$("expand").onclick = openFull;
+$("close").onclick = () => dlg.close();
+dlg.addEventListener("close", () => $("expand").focus());
+addEventListener("resize", () => { if (state !== "building" && state !== "empty" && state !== "error") render(false); if (dlg.open) paintRoom(); });
+go("building");
+</script>
+</body>
+</html>
