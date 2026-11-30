@@ -20,6 +20,7 @@ import type {
   AgentProfile,
   Card,
   CardOption,
+  CheckResult,
   ChatBlock,
   ConductorState,
   GatewayEvent,
@@ -47,7 +48,8 @@ import { FileTracker, openLocated, type Located, type TrackedWorker } from "./fi
 import { deriveLabel, normalizeLabel } from "./core/label.js";
 import { changedCheckPhrase, changedChecks } from "./core/verification.js";
 import { fileAtBase, taskChanges, workerBase, workerChanges, workerFileChanges } from "./git/changes.js";
-import { commitAll, mergeIntoIntegration } from "./git/merge.js";
+import { decideLand, landCardBody, landCardTitle, landMergeLabel, whereItIs, type LandChecks, type OpenWorker } from "./git/land.js";
+import { commitAll, integrationTip, landChanges, landMerge, landState, mergeIntoIntegration, whereWorkIs } from "./git/merge.js";
 import { holdsOnlyCommitted, prepareWorkspace, removeIfUntouched, slug } from "./git/worktree.js";
 import { GhPullRequests, type PullRequestComment, type PullRequestProvider, type PullRequestStatus } from "./providers/pullrequests.js";
 import { conductorMayNot, defaultBlocklist, evaluatePermission, forwardedToolTitle, type TrustMode } from "./policy/trust.js";
@@ -268,6 +270,8 @@ type CardAction =
   | { type: "mcp_server"; server: string }
   /** The conductor wants to publish a task's branch as a pull request. */
   | { type: "pr_open"; task: string; title: string; body: string; base?: string }
+  /** Merge a task's integration branch into the branch checked out in the project folder. Never answered for the human, in any trust mode. */
+  | { type: "land"; task: string }
   /** A worker looks stuck: keep waiting, interrupt it, or stop it. */
   | { type: "stuck"; workerId: string }
   /** A worker's MCP tool call waits for the human. Holds the full arguments so the call can be made after a restart. */
@@ -438,6 +442,12 @@ export class Gateway {
   private models: { conductor?: string; worker?: string };
   /** Serialises check runs across workers. */
   private checkChain: Promise<unknown> = Promise.resolve();
+  /** The checks last run on a task's integration branch, and the commit they were run for. In memory: a restart runs them again. */
+  private readonly landChecks = new Map<string, { sha: string; checks: LandChecks }>();
+  /** Tasks whose integration branch is being checked before the human is asked to land them. */
+  private readonly landChecking = new Map<string, AbortController>();
+  /** One merge into the project folder at a time: two would fight over its index. */
+  private landChain: Promise<unknown> = Promise.resolve();
   private watchTimer?: NodeJS.Timeout;
   private prTimer?: NodeJS.Timeout;
   private scheduleTimer?: NodeJS.Timeout;
@@ -1202,6 +1212,10 @@ export class Gateway {
           this.toConductor({ from: "system", run: card.scheduleRun, text: `The human ${answer ? `answered the pull request card for task ${action.task}: ${this.answerLabel(card, answer)}` : `did not answer the pull request card for task ${action.task}`}. No pull request was opened.` });
         }
         return;
+      case "land":
+        if (answer?.optionId === "merge") await this.land(action.task);
+        else this.toConductor({ from: "system", run: card.scheduleRun, text: `The human ${answer ? `answered the card about merging ${action.task} into their branch: ${this.answerLabel(card, answer)}` : `did not answer the card about merging ${action.task} into their branch`}. Nothing was changed.` });
+        return;
       case "stuck": {
         const worker = this.live.get(action.workerId);
         if (!answer || !worker || !isOpen(worker.info)) return;
@@ -1752,6 +1766,7 @@ export class Gateway {
    */
   async shutdown(): Promise<void> {
     this.closing = true;
+    for (const abort of this.landChecking.values()) abort.abort();
     clearInterval(this.watchTimer);
     this.watchTimer = undefined;
     clearInterval(this.prTimer);
@@ -2543,7 +2558,7 @@ export class Gateway {
           {
             kind: "schedule",
             title: replaces ? `Change the schedule "${schedule.name}"?` : "Run this on a schedule?",
-            body: `**${schedule.name}** · ${describeSchedule(schedule)}\n\nEach time, the conductor is sent:\n\n${schedule.prompt.slice(0, 1500)}\n\nIt runs only while Tacet is running. Use \`tacet start\` to keep it running in the background.`,
+            body: `**${schedule.name}** · ${describeSchedule(schedule)}\n\nEach time, the conductor is sent:\n\n${schedule.prompt.slice(0, 1500)}\n\nA run sees your project folder as it is, so it does not see work that is not in your branch yet.\n\nIt runs only while Tacet is running. Use \`tacet start\` to keep it running in the background.`,
             options: [{ id: "accept", label: replaces ? "Change it" : "Schedule it" }, { id: "reject", label: "Don't" }],
             allowText: false,
             scheduleRun: this.currentRun(),
@@ -2626,6 +2641,12 @@ export class Gateway {
         );
         return { pending_card: card.id, message: "The human is being asked whether to publish this. You are told when the pull request is open. End your turn." };
       }
+      case "task_land": {
+        const outcome = await this.requestLand(asString(args.task, "task"), this.currentRun());
+        if (outcome.kind === "refused") return { raised: false, refused: outcome.reason, message: "Nothing was changed and the human was not asked. Tell them why, in these words." };
+        if (outcome.kind === "checking") return { checking: true, message: "Tacet is running the project's checks on the integration branch first; then the human is asked. You are told what they answer. End your turn." };
+        return { pending_card: outcome.card, message: "The human is being asked whether to merge this into their branch. You are told when it is done, or why it was not. End your turn." };
+      }
       case "pr_update": {
         const pr = this.watched(asString(args.task, "task"));
         await this.pullRequests.push(this.options.projectRoot, pr.branch, this.options.pr?.remote ?? "origin");
@@ -2703,7 +2724,8 @@ export class Gateway {
             await this.saveWorker(other);
           }
         }
-        return { committed_new_changes: committed, ...result };
+        const where = result.merged ? await whereWorkIs(this.options.projectRoot, worker.info.taskId) : undefined;
+        return { committed_new_changes: committed, ...result, ...(where ? { location: whereItIs(result.integrationBranch, where.alreadyIn, where.branch) } : {}) };
       }
       case "chat_block": {
         if (this.conductor.clearing) throw new Error("the human is starting a new conversation; this block will not be shown");
@@ -3924,6 +3946,145 @@ export class Gateway {
     return { proposed: true, message: "The human decides whether it is kept. Carry on with your task." };
   }
 
+  // ---- landing a task in the human's branch -------------------------------------------------------------
+
+  /**
+   * Asks the human whether to merge a task's integration branch into the branch checked out in the project folder.
+   * The conductor's task_land and the Dashboard's button come through here. Returns at once: a refusal is words and raises
+   * no card; when the checks have to run first they run in the background and the card is raised when they finish.
+   */
+  async requestLand(task: string, scheduleRun?: string): Promise<{ kind: "refused"; reason: string } | { kind: "checking" } | { kind: "card"; card: string }> {
+    const open = [...this.cards.values()].find((c) => c.status === "open" && c.kind === "land" && c.taskId === task);
+    if (open) return { kind: "card", card: open.id };
+    // Taken before anything is awaited, so two requests cannot both raise a card.
+    if (this.landChecking.has(task)) return { kind: "checking" };
+    const abort = new AbortController();
+    this.landChecking.set(task, abort);
+    let background = false;
+    try {
+      const decision = await this.landDecision(task);
+      if (!decision.go) return { kind: "refused", reason: decision.reason };
+      const tip = await integrationTip(this.options.projectRoot, task);
+      const checks = this.options.checks ?? [];
+      const cwd = join(this.options.projectRoot, ".tacet", "local", "worktrees", `${slug(task)}-integration`);
+      const known = this.landChecks.get(task);
+      if (checks.length === 0 || (known && known.sha === tip) || !existsSync(cwd)) {
+        const verdict: LandChecks | undefined = checks.length === 0 ? undefined : known && known.sha === tip ? known.checks : { status: "not_checked" };
+        return { kind: "card", card: (await this.raiseLandCard(task, decision.branch, verdict, scheduleRun)).id };
+      }
+      background = true;
+      void this.checkThenAskToLand(task, tip, cwd, abort, scheduleRun);
+      return { kind: "checking" };
+    } finally {
+      if (!background) this.landChecking.delete(task);
+    }
+  }
+
+  /** Whether the task may be merged into the project folder now, and into which branch. Read from git each time it is asked. */
+  private async landDecision(task: string): Promise<ReturnType<typeof decideLand>> {
+    const open: OpenWorker[] = [];
+    for (const worker of this.live.values()) {
+      const { info } = worker;
+      if (info.taskId !== task || !isOpen(info)) continue;
+      const named = { id: info.id, ...(info.label ? { label: info.label } : {}) };
+      // A worker in the middle of a turn is in the way even with a clean worktree: the task is not finished.
+      // A reviewer changes no files, so it does not count.
+      if ((info.state === "starting" || info.state === "running") && !info.reviewOf) {
+        open.push({ ...named, working: true });
+        continue;
+      }
+      if (!this.holdsUnmergedWork(worker)) continue;
+      // Only a worker that has changed something is in the way; one that has not has nothing to lose.
+      const changes = await workerChanges(this.options.projectRoot, { ...info, branch: info.branch! }).catch(() => undefined);
+      if (changes && changes.files.length === 0) continue;
+      open.push(named);
+    }
+    return decideLand(task, await landState(this.options.projectRoot, task, open));
+  }
+
+  private async checkThenAskToLand(task: string, tip: string, cwd: string, abort: AbortController, scheduleRun?: string): Promise<void> {
+    try {
+      const results = await this.chainedChecks(cwd, abort.signal);
+      if (abort.signal.aborted || this.closing) return;
+      const failed = results.filter((r) => !r.passed).map((r) => r.name);
+      this.landChecks.set(task, { sha: tip, checks: failed.length === 0 ? { status: "passed" } : { status: "failed", failed } });
+      const decision = await this.landDecision(task);
+      if (!decision.go) {
+        this.landFailed(task, undefined, `${task} was not merged: ${decision.reason} Nothing was changed.`, [], true, scheduleRun);
+        return;
+      }
+      // The branch may have moved while the checks ran; what they say is then about an older commit.
+      const known = this.landChecks.get(task);
+      const current = known && known.sha === (await integrationTip(this.options.projectRoot, task));
+      await this.raiseLandCard(task, decision.branch, current ? known.checks : { status: "not_checked" }, scheduleRun);
+    } catch (error) {
+      this.landFailed(task, undefined, `${task} was not merged: its checks could not be run (${error instanceof Error ? error.message : String(error)}). Nothing was changed.`, [], true, scheduleRun);
+    } finally {
+      this.landChecking.delete(task);
+    }
+  }
+
+  private async raiseLandCard(task: string, branch: string, checks: LandChecks | undefined, scheduleRun?: string): Promise<Card> {
+    const changes = (await landChanges(this.options.projectRoot, task)) ?? { files: 0, added: 0, removed: 0 };
+    const workers = [...this.live.values()].filter((w) => w.info.taskId === task && w.info.merged).length;
+    return this.raiseCard(
+      {
+        kind: "land",
+        title: landCardTitle(task, branch),
+        body: landCardBody({ ...changes, workers }, checks),
+        options: [{ id: "merge", label: landMergeLabel(branch, checks) }, { id: "no", label: "Not now" }],
+        allowText: false,
+        // Failing checks do not block the merge, but the focus starts on "Not now".
+        ...(checks?.status === "failed" ? { defaultOption: "no" } : {}),
+        taskId: task,
+        scheduleRun,
+      },
+      { type: "land", task },
+    );
+  }
+
+  /** Tells the chat and the conductor that landing did not happen. `reason` is a sentence for both. */
+  private landFailed(task: string, branch: string | undefined, reason: string, files: string[], restored: boolean, scheduleRun?: string): void {
+    this.emit({ type: "task.land_failed", task, ...(branch ? { branch } : {}), reason, files, restored });
+    this.toConductor({ from: "system", run: scheduleRun, text: reason });
+  }
+
+  /** The human said yes. Everything is looked at again: the folder may have changed while the card was open. */
+  private land(task: string): Promise<void> {
+    const run = this.landChain.then(() => this.landNow(task));
+    this.landChain = run.catch(() => {});
+    return run;
+  }
+
+  private async landNow(task: string): Promise<void> {
+    try {
+      const decision = await this.landDecision(task);
+      if (!decision.go) {
+        this.landFailed(task, undefined, `${task} was not merged: ${decision.reason} Nothing was changed.`, [], true);
+        return;
+      }
+      const { branch } = decision;
+      const result = await landMerge(this.options.projectRoot, task, branch, this.ledger.get(task)?.goal);
+      if (result.landed) {
+        this.dashboard.refreshLanding();
+        this.emit({ type: "task.landed", task, branch, sha: result.sha });
+        this.toConductor({ from: "system", text: `${task} is now in ${branch} (${result.sha.slice(0, 7)}).` });
+        return;
+      }
+      const why = result.reason.replace(/\s+/g, " ").slice(0, 300);
+      const reason = !result.restored
+        ? `${task} could not be merged into ${branch}, and git could not put the project folder back as it was. Run git status there. ${why}`
+        : result.cause === "conflict"
+          ? `${task} does not merge cleanly into ${branch}: ${result.files.join(", ")}. Nothing was changed.`
+          : result.cause === "untracked"
+            ? `${task} could not be merged into ${branch}: files in the project folder are in the way (${result.files.join(", ")}). Nothing was changed.`
+            : `${task} could not be merged into ${branch}: ${why} Nothing was changed.`;
+      this.landFailed(task, branch, reason, result.files, result.restored);
+    } catch (error) {
+      this.landFailed(task, undefined, `${task} could not be merged: ${error instanceof Error ? error.message : String(error)}. Check git status in the project folder.`, [], false);
+    }
+  }
+
   // ---- pull requests ------------------------------------------------------
 
   private get pullRequests(): PullRequestProvider {
@@ -4159,6 +4320,22 @@ export class Gateway {
     return { ...base, status: "passed", acceptance, note: base.status === "passed" ? base.note : `no project checks were run (${base.note ?? base.status})` };
   }
 
+  /** Runs the project's checks in a directory, after any run already waiting or running. */
+  private async chainedChecks(cwd: string, signal: AbortSignal): Promise<CheckResult[]> {
+    const checks = this.options.checks ?? [];
+    const run = this.checkChain.then(async () => {
+      const results: CheckResult[] = [];
+      for (const check of checks) {
+        if (signal.aborted) break;
+        results.push(await runCheck(check, cwd, this.options.checkTimeoutMs ?? 10 * 60_000, signal));
+      }
+      return results;
+    });
+    // Test suites often bind ports or share caches, so two runs at once would fail each other.
+    this.checkChain = run.catch(() => {});
+    return run;
+  }
+
   /** Runs the project's checks in a worker's worktree, one check run at a time across the project. */
   private async runProjectChecks(worker: LiveWorker): Promise<Verification> {
     const { info } = worker;
@@ -4174,17 +4351,7 @@ export class Gateway {
     this.setVerification(worker, { status: "running", checks: [], at: now() });
     const abort = new AbortController();
     worker.abortChecks = abort;
-    const run = this.checkChain.then(async () => {
-      const results = [];
-      for (const check of checks) {
-        if (abort.signal.aborted) break;
-        results.push(await runCheck(check, info.cwd, this.options.checkTimeoutMs ?? 10 * 60_000, abort.signal));
-      }
-      return results;
-    });
-    // Test suites often bind ports or share caches, so two runs at once would fail each other.
-    this.checkChain = run.catch(() => {});
-    const results = await run;
+    const results = await this.chainedChecks(info.cwd, abort.signal);
     worker.abortChecks = undefined;
     if (abort.signal.aborted) return { status: "skipped", checks: results, note: "the check was stopped before it finished", ...changedScripts, at: now() };
     return { status: results.every((r) => r.passed) ? "passed" : "failed", checks: results, ...changedScripts, at: now() };

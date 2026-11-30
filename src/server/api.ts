@@ -392,6 +392,14 @@ async function route(gateway: Gateway, req: IncomingMessage, res: ServerResponse
       if (!(await gateway.dashboard.setArchived(task, archived, actor))) throw new HttpError(404, `no task "${task}"`);
       return ok({ archived });
     }
+    // Asks; it never merges. The same card the conductor's task_land raises, answered through POST /cards/:id/answer.
+    case "POST /tasks/:id/land": {
+      const task = decodeSegment(parts[1]);
+      if (!(await gateway.dashboard.tasks({ archived: true })).some((t) => t.task === task)) throw new HttpError(404, `no task "${task}"`);
+      const outcome = await gateway.requestLand(task);
+      if (outcome.kind === "refused") throw new HttpError(409, outcome.reason);
+      return ok(outcome.kind === "card" ? { pending_card: outcome.card } : { checking: true });
+    }
     case "GET /attention":
       return ok(await gateway.dashboard.attention());
     case "POST /attention/:id/dismiss": {

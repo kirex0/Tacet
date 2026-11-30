@@ -732,7 +732,7 @@ function Conversation({
                     <p>The conductor does not remember anything above this line.</p>
                   </li>
                 ) : line.who === "info" ? (
-                  <li key={line.seq} className="note">
+                  <li key={line.seq} className="note" data-error={line.error ? "" : undefined}>
                     <span>{line.text}</span>
                     <time>{clock(line.at)}</time>
                   </li>

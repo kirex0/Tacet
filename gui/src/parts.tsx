@@ -1,6 +1,7 @@
-import { useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { Card, WorkerInfo } from "../../src/core/types.ts";
 import { Icon, type IconName } from "./icons.tsx";
+import { optionRoles } from "./land.ts";
 import { Inline, Prose } from "./prose-view.tsx";
 import { api } from "./store.ts";
 import type { Phase, Tone } from "./phase.ts";
@@ -60,14 +61,23 @@ const KIND: Record<Card["kind"], { label: string; icon: IconName }> = {
   workflow: { label: "A workflow is waiting", icon: "chat" },
   stuck: { label: "A worker may be stuck", icon: "bell" },
   pull_request: { label: "Publish", icon: "shield" },
+  land: { label: "Merge", icon: "merge" },
   schedule: { label: "Schedule", icon: "bell" },
   mcp_server: { label: "MCP server", icon: "shield" },
   mcp_call: { label: "Tool call", icon: "shield" },
 };
 
 /** Something only the human can decide. The one element allowed to stand out. */
-export function DecisionCard({ card, hotkeys = false }: { card: Card; hotkeys?: boolean }) {
+export function DecisionCard({ card, hotkeys = false, focusDefault = true }: { card: Card; hotkeys?: boolean; /** Focus the card's default option when it first shows, if nothing else has focus. */ focusDefault?: boolean }) {
   const [text, setText] = useState("");
+  const defaultButton = useRef<HTMLButtonElement>(null);
+  const roles = optionRoles(card);
+  // Only when nothing has focus: never take it from the message box while someone types. Braces: focus() must not return a value.
+  useEffect(() => {
+    const active = document.activeElement;
+    if (!focusDefault || (active && active !== document.body)) return;
+    defaultButton.current?.focus({ preventScroll: true });
+  }, []);
   const { error, busy, run } = useAction();
   const answer = (reply: { optionId?: string; text?: string }) => run(api("POST", `/cards/${card.id}/answer`, reply));
   const asks = card.kind === "question" || card.kind === "permission";
@@ -107,7 +117,7 @@ export function DecisionCard({ card, hotkeys = false }: { card: Card; hotkeys?: 
       {card.options.length > 0 && (
         <div className="decision-options">
           {card.options.map((option, index) => (
-            <button key={option.id} className="option" disabled={busy} onClick={() => answer({ optionId: option.id })}>
+            <button key={option.id} ref={option.id === card.defaultOption ? defaultButton : undefined} className="option" data-role={roles[option.id]} disabled={busy} onClick={() => answer({ optionId: option.id })}>
               {hotkeys && index < 9 && <kbd>{index + 1}</kbd>}
               {option.label}
             </button>

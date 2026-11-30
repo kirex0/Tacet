@@ -6,6 +6,8 @@ Notable changes to Tacet. The format follows [Keep a Changelog](https://keepacha
 
 ### Added
 
+- Landing a task in your branch. The conductor's `task_land` and a **Land in `<branch>`** button on the Dashboard's task row (next to Archive) both raise one "Merge `<task>` into `<branch>`?" card; nothing changes in your project folder until you answer it. The card says what will change, that it changes the files in your folder, how to undo it, and what the project's checks said (when they fail the button reads "Merge anyway" and starts focused on "Not now"). The merge is a merge commit that never pushes. If it cannot be done (an unfinished merge or rebase, a detached HEAD, uncommitted changes to tracked files, an open worker, a conflict) nothing is changed and the row or the chat says why in a sentence. The chat says `<task> is now in <branch> (<sha>).` when it is done, in the web GUI and the terminal.
+- Decision cards can name a default option (`defaultOption`): it takes focus when the card appears, only if nothing else has focus, so typing in the message box is never interrupted, and the other options are drawn as the cautious ones. The terminal marks it "(default)".
 - UI mockups in the chat. Ask the conductor to mock up a screen and it posts one `mockup` card as the work starts. The web GUI draws a wireframe while the worker builds, reveals the page when the HTML arrives, keeps each revision as a version, shows it at desktop, tablet or phone width, and opens it in a full-window view. The page runs in a sandbox with scripts off. The terminal UI names it and points to the web GUI.
 - A Dashboard in the web GUI, in place of the Board: what needs you in one list, with cards answered in place and other items dismissed or their task archived; what each worker is doing now; the latest artifacts; and every task with its outcome, including work that went quiet without landing. `/board` is now `/dashboard`. See [Dashboard](docs/dashboard.md); the routes behind it are under [Dashboard](docs/http-api.md#dashboard) in the HTTP API.
 - A files and artifacts viewer. Each worker has a list of the files it produced, with a Files screen in the web GUI, Files, Plan and Reports tabs on a worker, a reader that renders Markdown, Mermaid diagrams, images, tables, JSON and code, and `/files` in the terminal.
@@ -20,6 +22,11 @@ Notable changes to Tacet. The format follows [Keep a Changelog](https://keepacha
 - Workers are shown by their label, not only by their agent's name: the sidebar, the worker panel, the Dashboard's Workers now, the chat's workers block and mockup card, the Files screen, the Stop controls' accessible names and the terminal's worker list. A worker from before labels gets one worked out from its brief, its workflow or the worker it reviews.
 - Checks say which checks ran and how long each took, and when a worker changed what a check runs in package.json ("test was ..., now ...") the chat, the worker panel and the Dashboard say so. The Dashboard item can be dismissed, and its script text is shown as typed. The terminal shows the same lines.
 - The conductor's turn shows how long it has gone, in the conversation, the sidebar's conductor status and the terminal's status line. After 20 seconds without any activity it says how long it has been quiet, and after 2 minutes the conversation says it is still waiting on the agent and that you can interrupt it.
+
+### Changed
+
+- A task's outcome reads "In your branch" and "Not in your branch" instead of "Landed" and "Not landed", on the Dashboard and in its filter and quiet-task sentence. Hovering the label says where the work is: "Its work is on tacet/notes-app, not in master."
+- The conductor now says where merged work is: it is on `tacet/<task>` and not in your branch until it is landed or a pull request is merged, and it offers both ways, rather than saying "merged" with no place.
 
 ### Fixed
 

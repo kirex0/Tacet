@@ -54,4 +54,6 @@ Names are URL-encoded. There is no route to create a schedule: the conductor pro
 
 The web GUI's Schedules screen shows each schedule with its next run and last result, buttons to run, pause and remove it, and its run history; a worker in a run opens like any other. The navigation count is the runs that finished since you last opened the screen. In the terminal UI, use `/schedules`.
 
+A scheduled run works in your project folder, on the branch you have checked out, so it sees only what is in that branch. Work a task has finished but that is still on `tacet/<task>` is not there: a "run the tests" schedule runs your branch's tests, not the task's. Land the task first (see [Landing a task in your branch](workers.md#landing-a-task-in-your-branch)). The card that asks you to confirm a schedule says this too.
+
 Schedules run only while Tacet is running, so they go with `tacet start`. A time of day that passes while Tacet is stopped runs once when it next starts that day. Schedules are stored in `.tacet/schedules.json`; their run records are kept with Tacet's other state.

@@ -6,12 +6,15 @@ import { bowsOn } from "../../src/theme/mascot.js";
 import { displayState } from "../../src/theme/states.js";
 import { changedChecksLine, failedLine, passedLine } from "../../src/core/verification.js";
 import { refreshesOn, type Refresh } from "./dashboard.js";
+import { landedLine, landFailedLine } from "./land.js";
 import { foldStep, type Step } from "./steps.js";
 import type { Card, ChatBlock, ConductorState, GatewayEvent, ModelSettings, Rule, ScheduleInfo, ScheduleRun, WorkerInfo, WorkerReport } from "../../src/core/types.js";
 
 /** One entry in the conversation: a message, a note, a structured block from the conductor, or where a new conversation began. */
 export type Line = { seq: number; at: string } & (
-  | { who: "you" | "conductor" | "info"; text: string }
+  | { who: "you" | "conductor"; text: string }
+  /** `error`: something was left changed, so the line is styled as a failure. */
+  | { who: "info"; text: string; error?: boolean }
   | { who: "block"; block: ChatBlock }
   | { who: "divider" }
 );
@@ -39,6 +42,8 @@ export interface State {
   fileCounts: Record<string, { total: number; artifacts: number }>;
   /** The seq of the latest event that could change each dashboard list: it is read again when this moves. */
   refresh: Record<Refresh, number>;
+  /** The sequence number of the latest event about landing each task: its card raised, the merge, or a failure. */
+  landSeen: Record<string, number>;
   /** Each worker's latest plan, as the agent last sent it. */
   plans: Record<string, Array<{ content: string; status?: string }>>;
   /** Each worker's reports, oldest first, at most the last 20. */
@@ -83,6 +88,7 @@ export const initial: State = {
   turnStarts: {},
   fileCounts: {},
   refresh: { tasks: 0, attention: 0, metrics: 0, artifacts: 0 },
+  landSeen: {},
   plans: {},
   reports: {},
   rules: [],
@@ -299,8 +305,14 @@ export function reduce(state: State, action: Action): State {
         lines: info(`Question answered by ${event.by === "human" ? "you" : "the conductor"}: ${event.answer}`),
       };
     }
+    case "task.landed":
+      return { ...next, landSeen: { ...state.landSeen, [event.task]: event.seq }, lines: info(landedLine(event)) };
+    case "task.land_failed": {
+      const { text, error } = landFailedLine(event);
+      return { ...next, landSeen: { ...state.landSeen, [event.task]: event.seq }, lines: [...state.lines, { seq: event.seq, at: event.at, who: "info" as const, text, ...(error ? { error } : {}) }].slice(-1000) };
+    }
     case "card.raised":
-      return { ...next, cards: [...state.cards.filter((c) => c.id !== event.card.id), event.card] };
+      return { ...next, landSeen: event.card.kind === "land" && event.card.taskId ? { ...state.landSeen, [event.card.taskId]: event.seq } : state.landSeen, cards: [...state.cards.filter((c) => c.id !== event.card.id), event.card] };
     case "card.resolved":
       return { ...next, cards: state.cards.filter((c) => c.id !== event.card.id) };
     case "rule.changed":

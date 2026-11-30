@@ -16,6 +16,7 @@ import { changedChecksLine, failedLine, passedLine } from "../core/verification.
 import { workerName } from "./worker-name.js";
 import { turnClock } from "./turn-clock.js";
 import { blockLines, wrap } from "./blocks.js";
+import { cardText, landedText, landFailedText } from "./cards.js";
 import { accepted, enterAccepts, fresh, helpText, move, Popup, popupLines, type Pick } from "./complete.js";
 import { GridRows, isIdle } from "./scene.js";
 import { borderProps, isFresh, paint, ThemeContext, thinkingSince as startOfThinking, titledTop, workerRow } from "./theme.js";
@@ -288,6 +289,12 @@ export function App({ gateway, title, initialMessages = [], openUrl, caps, backg
           break;
         case "rule.changed":
           add({ who: "info", text: `standing rules: ${event.rules.length}` });
+          break;
+        case "task.landed":
+          add({ who: "info", text: landedText(event) });
+          break;
+        case "task.land_failed":
+          add({ who: "info", text: landFailedText(event) });
           break;
         case "card.raised":
           setCards((all) => [...all, event.card]);
@@ -568,13 +575,7 @@ export function App({ gateway, title, initialMessages = [], openUrl, caps, backg
 
   const chatWidth = Math.max(20, size.columns - WORKER_PANE - 6);
   const cardLines = useMemo(() => {
-    if (!card) return [];
-    const lines = [...wrap(card.title, chatWidth), ...wrap(card.body, chatWidth).slice(0, 5)];
-    card.options.forEach((option, index) => lines.push(...wrap(`${index + 1}. ${option.label}`, chatWidth)));
-    if (card.recommendation) lines.push(...wrap(`Recommended: ${card.recommendation}`, chatWidth));
-    const how = [card.options.length ? "press a number" : "", card.allowText ? "type /a <your answer>" : ""].filter(Boolean).join(" or ");
-    lines.push(`${how}${cards.length > 1 ? `   (${cards.length - 1} more waiting)` : ""}`);
-    return lines;
+    return card ? cardText(card, chatWidth, cards.length - 1) : [];
   }, [card, cards.length, chatWidth]);
 
   // The list of commands takes its rows from the chat area, so nothing below it moves while it is open.

@@ -17,6 +17,8 @@ Each worker runs in its own git worktree under `.tacet/local/`, on its own branc
 
 Finished work is merged into the task's integration branch, `tacet/<task>`. A later worker on the same task starts from that branch, so it sees what was merged before it. A merge with conflicts is not forced: the conflicting files are reported to the conductor. Work whose checks failed, or that lacks a required review, cannot be merged.
 
+"Merged" here means merged into `tacet/<task>` and no further. That branch lives in its own worktree, so your project folder does not change and your own branch does not have the work yet. The conductor says where work is: "merged into `tacet/<task>`", and whether it is in your branch. To get it there, see [Landing a task in your branch](#landing-a-task-in-your-branch).
+
 The worktree of a stopped worker that changed nothing is removed. Your own checkout is never touched by a worker, with one exception: in a folder that is not a git repository with at least one commit, there is nothing to cut a worktree from, so workers share your working folder, and Tacet says so.
 
 A worktree keeps workers from overwriting each other. It is not a sandbox: an agent can still run any command it is allowed to. What it may run is decided by the [trust mode](configuration.md#trust-modes).
@@ -90,6 +92,45 @@ Your checks are the same for every task. The conductor can also state what "done
 In a pattern, `**` matches any run of characters including `/`, `*` matches any run without `/`, and `?` matches one character that is not `/`. Paths are compared with forward slashes and the case must match.
 
 A condition that is not met is handled like a failing check: the worker is sent back to fix it, using the same limit (`maxFixRounds`), and then the conductor is told the work is not done and which condition failed. A worker with conditions is checked even when your project has no checks and even when it changed no files. `changed` and `only` need the worker to have its own worktree; without one they count as not met. Work with an unmet condition cannot be merged.
+
+## Landing a task in your branch
+
+Landing merges a task's integration branch, `tacet/<task>`, into the branch you have checked out in your project folder. It is the one thing Tacet does to your own checkout, so it is always a card you answer, in every [trust mode](configuration.md#trust-modes): trust is about what workers may do in their own worktrees, and this is your folder.
+
+There are two ways to ask. The conductor calls `task_land`, or you press **Land in `<branch>`** on the task's row on the Dashboard. Both raise the same card, titled "Merge notes-app into master?", and nothing changes until you answer it. It says how many files and lines it brings and from how many workers, that your project folder will change, and how to undo it. **Not now** changes nothing.
+
+**What it does.** In your project folder, `git merge --no-ff -m "Merge tacet/<task>: <task goal>" tacet/<task>`. It is always a merge commit, so one task is one commit to revert and the history shows where it came from. Your git hooks run, as they would if you ran the merge yourself. It never pushes, and it never deletes the integration branch or its worktree. After a pull request you can still land, and after landing you can still open one.
+
+**When it says no.** Tacet checks first, says why in a sentence, and raises no card and changes nothing when:
+
+- your project folder is in the middle of a merge, rebase, cherry-pick, revert or bisect;
+- it is not on a branch (HEAD is detached), or has no commits yet;
+- the task has no integration branch yet, because nothing was merged with `task_merge`;
+- the task is already in your branch;
+- a worker on the task is still open with changes that are not merged yet. The sentence names the worker, with its label. Stop it or merge it first;
+- tracked files have uncommitted changes. Any tracked change counts, not only one that overlaps. Commit or stash them; that is yours to run. Untracked files do not refuse.
+
+These are checked again when you answer the card, because your folder may have changed while it sat open.
+
+**When the merge fails.** A conflict with your branch, a hook that fails, or an untracked file the merge would overwrite: Tacet runs `git merge --abort`, checks that HEAD, the index and your files are as they were, and tells you and the conductor which files and why: "notes-app does not merge cleanly into master: server.js, package.json. Nothing was changed." Tacet does not resolve conflicts with your branch. Have a worker bring your branch into `tacet/<task>` and resolve it there, merge that worker, and land again. If git could not put the folder back, the message says so and tells you to run `git status`.
+
+**Checks.** When the project has checks, Tacet runs them in the integration worktree before it asks, if that branch has moved since they last ran there (the result is kept in memory, so a restart runs them again). The card shows the result. Failing checks do not stop you: the card says which fail, the button reads **Merge anyway**, and **Not now** is where the focus starts. It is your branch.
+
+**To undo it.** Straight after landing, before you commit anything else:
+
+```
+git reset --hard ORIG_HEAD
+```
+
+This also discards any uncommitted edits, which is why the card says "before you commit anything else". The durable undo, at any time, is to revert the merge commit and keep the first parent's side:
+
+```
+git revert -m 1 <sha>
+```
+
+`<sha>` is in the chat line "notes-app is now in master (a1b2c3d)." and in `git log`. Reverting a merge means a later land of the same branch brings only what came after it; see `git help revert` ("reverting a faulty merge").
+
+**What the conductor is told.** On a "[tacet]" line: "notes-app is now in master (a1b2c3d)." or "notes-app does not merge cleanly into master: server.js. Nothing was changed." or, for "Not now", that the card was answered and nothing was changed.
 
 ## Pull requests
 

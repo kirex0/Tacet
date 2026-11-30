@@ -88,6 +88,11 @@ export class DashboardService {
     return round.result;
   }
 
+  /** Forget the last landing round, so the next read looks at git again: used when the main checkout has just changed. */
+  refreshLanding(): void {
+    this.round = undefined;
+  }
+
   async tasks(options: TaskOptions = {}): Promise<TaskSummary[]> {
     const workers = this.source.workers();
     return this.summaries(workers, await this.landings(workers), options);
@@ -101,6 +106,7 @@ export class DashboardService {
       openCards: this.source.openCards(),
       archived: this.store.archived(),
       landing,
+      land: this.landing.landTargets,
     }, Date.now(), options.quietDays ?? QUIET_DAYS);
     return all.filter((t) => (options.archived || !t.archived) && (!options.since || t.lastActivity >= options.since));
   }

@@ -20,7 +20,7 @@ const mcp = (name: string, extra: Partial<McpServerInfo> = {}): McpServerInfo =>
   name, description: "", runs: "gateway", source: "project", status: "ready", roles: ["worker"], toolCount: 0, ...extra,
 });
 const task = (name: string, outcome: TaskOutcome, extra: Partial<TaskSummary> = {}): TaskSummary => ({
-  task: name, workers: { open: 0, done: 0, failed: 0, stopped: 0 }, workerIds: [], landing: "nothing", outcome, archived: outcome === "archived", lastActivity: "2026-11-10T09:00:00Z", ...extra,
+  task: name, workers: { open: 0, done: 0, failed: 0, stopped: 0 }, workerIds: [], landing: "nothing", canLand: false, outcome, archived: outcome === "archived", lastActivity: "2026-11-10T09:00:00Z", ...extra,
 });
 const input = (extra: Partial<AttentionInput> = {}): AttentionInput => ({
   workers: [], openCards: [], pullRequests: [], runs: [], mcp: [], turns: { today: 0, date: "2026-11-25" }, tasks: [], dismissed: new Set(), ...extra,

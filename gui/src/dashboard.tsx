@@ -2,12 +2,14 @@
  * The Dashboard: the project's pulse, what needs you, what each worker is doing now, the latest artifacts, and every task
  * with its outcome. The four lists come from `useDashboardData`; workers, cards, plans and tools from the event stream.
  */
-import { useEffect, useState, type ReactNode } from "react";
+import { useContext, useEffect, useState, type ReactNode } from "react";
 import type { ArtifactEntry, AttentionItem, AttentionKind, ConductorState, DashboardMetrics, FileKind, PullRequest, Review, TaskOutcome, TaskSummary, WorkerInfo } from "../../src/core/types.ts";
 import { askText, contextShare, doingNow, formatMoney, groupWorkers, isPlainDetail, OPEN_OUTCOMES, OUTCOME_LABEL, turnLabel } from "./dashboard.ts";
 import { nameLine, workerName } from "./worker-name.ts";
 import type { DashboardData } from "./dashboard-data.ts";
 import { externalLink, fileName, whenLabel } from "./files.ts";
+import { landButton, landRowKey, outcomeTitle, visibleLandProblem, type LandRequest } from "./land.ts";
+import { MotionContext } from "./scene.tsx";
 import { DecisionCard, EmptyHint, Icon, phaseOf, Prose, StatusDot, StopWorker, Tile, useAction, type IconName, type Tone } from "./parts.tsx";
 import { api, type State } from "./store.ts";
 
@@ -34,26 +36,35 @@ export function Dashboard({
   /** The gateway is not running: what is shown for workers is the last it said. */
   lastKnown: boolean;
 }) {
+  const { motion } = useContext(MotionContext);
+  /** The card a person was just sent to, shown for a moment. View state only: which card is open is the gateway's. */
+  const [spotlight, setSpotlight] = useState<string>();
+  useEffect(() => {
+    if (!spotlight) return;
+    // The card may never be listed (answered meanwhile): stop looking for it.
+    const timer = setTimeout(() => setSpotlight(undefined), 10_000);
+    return () => clearTimeout(timer);
+  }, [spotlight]);
   return (
-    <div className="page dash">
+    <div className="page dash" data-motion={motion}>
       <header className="page-head">
         <h1>Dashboard</h1>
         <Pulse conductor={state.conductor} metrics={data.metrics} />
         {data.error && <p className="error">Part of the dashboard could not be read: {data.error}</p>}
       </header>
       <div className="dash-split">
-        <NeedsYou items={data.attention} problem={data.failed.attention} state={state} onOpenWorker={onOpenWorker} onView={onView} />
+        <NeedsYou items={data.attention} problem={data.failed.attention} state={state} onOpenWorker={onOpenWorker} onView={onView} spotlight={spotlight} onSpotlightDone={() => setSpotlight(undefined)} smooth={motion !== "off"} />
         <WorkersNow state={state} onOpenWorker={onOpenWorker} onView={onView} lastKnown={lastKnown} />
       </div>
       <Artifacts artifacts={data.artifacts} onOpenFile={onOpenFile} onView={onView} />
-      <Tasks tasks={data.tasks} showArchived={showArchived} onShowArchived={onShowArchived} />
+      <Tasks tasks={data.tasks} state={state} showArchived={showArchived} onShowArchived={onShowArchived} lastKnown={lastKnown} onShowCard={setSpotlight} />
     </div>
   );
 }
 
-function Tag({ tone, children }: { tone: Tone; children: ReactNode }) {
+function Tag({ tone, title, children }: { tone: Tone; title?: string; children: ReactNode }) {
   return (
-    <span className="dash-tag" data-tone={tone}>
+    <span className="dash-tag" data-tone={tone} title={title}>
       {children}
     </span>
   );
@@ -112,7 +123,17 @@ const ITEM: Record<Derived, { icon: IconName; tone: Tone }> = {
 };
 
 /** Always shown: nothing here can be hidden, so nothing can be missed. */
-function NeedsYou({ items, problem, state, onOpenWorker, onView }: { items?: AttentionItem[]; problem?: string; state: State; onOpenWorker: (workerId: string) => void; onView: OnView }) {
+function NeedsYou({ items, problem, state, onOpenWorker, onView, spotlight, onSpotlightDone, smooth }: { items?: AttentionItem[]; problem?: string; state: State; onOpenWorker: (workerId: string) => void; onView: OnView; spotlight?: string; onSpotlightDone: () => void; smooth: boolean }) {
+  // Brings a card to the person: into view, focus on it, and a mark that fades. It runs again when the list changes, in case the card is not listed yet.
+  useEffect(() => {
+    if (!spotlight) return;
+    const element = document.getElementById(`dash-card-${spotlight}`);
+    if (!element) return;
+    element.scrollIntoView({ block: "center", behavior: smooth ? "smooth" : "auto" });
+    element.focus({ preventScroll: true });
+    const timer = setTimeout(onSpotlightDone, 2200);
+    return () => clearTimeout(timer);
+  }, [spotlight, items]);
   return (
     <section className="dash-section" aria-labelledby="dash-needs">
       <Head id="dash-needs" title={<>Needs you {items && <span className="count">{items.length}</span>}</>} />
@@ -127,7 +148,11 @@ function NeedsYou({ items, problem, state, onOpenWorker, onView }: { items?: Att
             if (item.kind !== "card") return <NeedsItem key={item.id} item={item} workers={state.workers} onOpenWorker={onOpenWorker} onView={onView} />;
             const card = state.cards.find((c) => c.id === item.cardId);
             // The card's event can arrive a moment after the list: its title, until it does.
-            return card ? <DecisionCard key={item.id} card={card} /> : (
+            return card ? (
+              <div key={item.id} id={`dash-card-${card.id}`} className="needs-card" tabIndex={-1} data-spot={spotlight === card.id ? "" : undefined}>
+                <DecisionCard card={card} />
+              </div>
+            ) : (
               <div key={item.id} className="card needs-item">
                 <Tile tone="amber" size="sm">
                   <Icon name="question" size={16} />
@@ -343,7 +368,7 @@ const RANGES: Array<[number, string]> = [
 ];
 const DAY_MS = 86_400_000;
 
-function Tasks({ tasks, showArchived, onShowArchived }: { tasks?: TaskSummary[]; showArchived: boolean; onShowArchived: (on: boolean) => void }) {
+function Tasks({ tasks, state, showArchived, onShowArchived, lastKnown, onShowCard }: { tasks?: TaskSummary[]; state: State; showArchived: boolean; onShowArchived: (on: boolean) => void; lastKnown: boolean; onShowCard: (cardId: string) => void }) {
   const [filter, setFilter] = useState<"open" | "all">("open");
   const [days, setDays] = useState(30);
   const from = Date.now() - days * DAY_MS;
@@ -389,7 +414,7 @@ function Tasks({ tasks, showArchived, onShowArchived }: { tasks?: TaskSummary[];
       ) : (
         <ul className="card dash-tasks">
           {shown.map((task) => (
-            <TaskRow key={task.task} task={task} />
+            <TaskRow key={task.task} task={task} state={state} lastKnown={lastKnown} onShowCard={onShowCard} />
           ))}
         </ul>
       )}
@@ -397,8 +422,30 @@ function Tasks({ tasks, showArchived, onShowArchived }: { tasks?: TaskSummary[];
   );
 }
 
-function TaskRow({ task: t }: { task: TaskSummary }) {
+function TaskRow({ task: t, state, lastKnown, onShowCard }: { task: TaskSummary; state: State; lastKnown: boolean; onShowCard: (cardId: string) => void }) {
   const { error, busy, run } = useAction();
+  const [request, setRequest] = useState<LandRequest>({ phase: "idle" });
+  const [problem, setProblem] = useState<{ text: string; key: string }>();
+  const land = landButton(t, request, state.landSeen[t.task], lastKnown);
+  const refused = visibleLandProblem(problem, landRowKey(t));
+  const askToLand = () => {
+    const since = state.lastSeq;
+    setProblem(undefined);
+    setRequest({ phase: "sending" });
+    api<{ pending_card?: string; checking?: boolean }>("POST", `/tasks/${encodeURIComponent(t.task)}/land`).then(
+      (result) => {
+        // A card was raised, or one was already open: take the person to it. Otherwise the checks are running and the card follows.
+        if (result.pending_card) {
+          setRequest({ phase: "idle" });
+          onShowCard(result.pending_card);
+        } else setRequest({ phase: "checking", sinceSeq: since });
+      },
+      (failure: Error) => {
+        setRequest({ phase: "idle" });
+        setProblem({ text: failure.message, key: landRowKey(t) });
+      },
+    );
+  };
   const counts = (["open", "done", "failed", "stopped"] as const).filter((k) => t.workers[k]).map((k) => `${t.workers[k]} ${k}`);
   const about = [t.goal, t.phase, t.nextStep && `next: ${t.nextStep}`].filter(Boolean).join(" · ");
   const link = t.pr && externalLink(t.pr.url);
@@ -407,10 +454,11 @@ function TaskRow({ task: t }: { task: TaskSummary }) {
       <div className="dash-task-main">
         <span className="dash-task-name">
           <strong>{t.task}</strong>
-          <Tag tone={OUTCOME_TONE[t.outcome]}>{OUTCOME_LABEL[t.outcome]}</Tag>
+          <Tag tone={OUTCOME_TONE[t.outcome]} title={outcomeTitle(t)}>{OUTCOME_LABEL[t.outcome]}</Tag>
         </span>
         {about && <p>{about}</p>}
         {error && <p className="error">{error}</p>}
+        {refused && <p className="quiet land-note" role="status">{refused}</p>}
       </div>
       <span className="dash-task-facts">
         <span>{counts.length ? counts.join(" · ") : "no workers"}</span>
@@ -422,6 +470,11 @@ function TaskRow({ task: t }: { task: TaskSummary }) {
         )}
       </span>
       <span className="quiet dash-task-when">{whenLabel(t.lastActivity)}</span>
+      {land.show && (
+        <button className="ghost land-button" disabled={land.disabled} aria-label={land.name} onClick={askToLand}>
+          {land.label}
+        </button>
+      )}
       <button className="ghost" disabled={busy} onClick={() => run(api("POST", `/tasks/${encodeURIComponent(t.task)}/${t.archived ? "unarchive" : "archive"}`))}>
         {t.archived ? "Unarchive" : "Archive"}
       </button>

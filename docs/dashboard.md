@@ -69,7 +69,7 @@ The latest 12 files that workers declared with their `artifact` tool, newest fir
 
 One row per task: its outcome, the phase and next step the conductor recorded, its workers by how they ended, its pull request and checks, and when anything last happened. A task appears even if the conductor never recorded it, built from its workers.
 
-- **Open** shows tasks that are active, waiting on you, not landed, or quiet. **All** shows every task.
+- **Open** shows tasks that are active, waiting on you, not in your branch, or quiet. **All** shows every task.
 - **7 days**, **30 days** (the default) or **All time** limits the list by last activity.
 - **Archive** hides a task from Open and from Needs you. **Show archived** lists archived tasks, under All, where **Unarchive** brings one back.
 
@@ -82,16 +82,20 @@ Each task has exactly one outcome, the first that applies:
 | Archived | You archived it. |
 | Active | At least one of its workers is open. |
 | Waiting on you | It has an open card. |
-| Landed | Its pull request merged, or its work is in your current branch. |
-| Not landed | Its work is still on a branch, and something happened in the last 7 days. |
-| Quiet | Its work is still on a branch, and nothing has happened for 7 days. It also appears in Needs you. |
+| In your branch | Its pull request merged, or its work is in your current branch. |
+| Not in your branch | Its work is still on a branch of its own, and something happened in the last 7 days. |
+| Quiet | Its work is still on a branch of its own, and nothing has happened for 7 days. It also appears in Needs you. |
 | Ended | Nothing is left to land: every worker stopped or failed without changes still on a branch. |
 
-"In your current branch" means the tip of the task's integration branch, `tacet/<task>`, or of each worker branch with changes when there is none, is an ancestor of `HEAD` in your main checkout. Once a worker has been merged into `tacet/<task>`, that branch holds its work, even after the worker's own branch and worktree are removed; so merging `tacet/<task>` into your branch yourself lands the task. A pull request closed without merging does not count as landed.
+The API's outcome values are still `landed` and `unlanded`; "In your branch" and "Not in your branch" are what the Dashboard calls them. A task's row says where its work is: "Its work is on tacet/notes-app, not in master." The branch is the one checked out in your project folder.
 
-Changes left uncommitted in a closed worker's worktree are work that has not landed. Only you change such a worktree, so Tacet looks at it again at most once a minute. An open worker's worktree is never looked at: its task is active whatever it holds.
+**Land in `<branch>`.** A task that is not in your branch and has an integration branch has a button next to Archive. It raises the card "Merge notes-app into master?" that the conductor's `task_land` raises, and nothing changes until you answer it. See [Landing a task in your branch](workers.md#landing-a-task-in-your-branch). A task whose row says "can land" in the API (`canLand`) is one where the button is offered; it does not promise that landing will work, because Tacet checks your folder when you press it and says why if it cannot.
 
-**Known gap:** a squash merge, or a rebase, made outside a pull request leaves new commits in your branch rather than the branch's own, so Tacet cannot see that the work arrived. Such a task shows as Not landed, then Quiet, until you archive it. Work merged through a pull request that Tacet follows counts as landed however it was merged.
+"In your current branch" means the tip of the task's integration branch, `tacet/<task>`, or of each worker branch with changes when there is none, is an ancestor of `HEAD` in your main checkout. Once a worker has been merged into `tacet/<task>`, that branch holds its work, even after the worker's own branch and worktree are removed; so merging `tacet/<task>` into your branch lands the task, whether Tacet does it for you or you do it yourself. A pull request closed without merging does not count as landed.
+
+Changes left uncommitted in a closed worker's worktree are work that is not in your branch. Only you change such a worktree, so Tacet looks at it again at most once a minute. An open worker's worktree is never looked at: its task is active whatever it holds.
+
+**Known gap:** a squash merge, or a rebase, made outside a pull request leaves new commits in your branch rather than the branch's own, so Tacet cannot see that the work arrived. Such a task shows as Not in your branch, then Quiet, until you archive it. Work merged through a pull request that Tacet follows counts as landed however it was merged.
 
 ## How cost is counted
 

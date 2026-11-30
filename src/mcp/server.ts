@@ -293,6 +293,15 @@ if (role === "conductor") {
     (args) => call("pr_open", args),
   );
   server.registerTool(
+    "task_land",
+    {
+      description:
+        "Merge a task's integration branch into the branch the human has checked out in their project folder. The human is asked on a card first, and the folder changes only if they agree. Tacet refuses, in words, when it cannot be done cleanly: the folder is not on a branch, is mid-merge, has uncommitted changes to tracked files, or a worker on the task still holds unmerged changes. It never pushes. You are told when it is done or why it was not.",
+      inputSchema: { task: z.string() },
+    },
+    (args) => call("task_land", args),
+  );
+  server.registerTool(
     "pr_update",
     {
       description: "Push a task's integration branch again, so fixes merged since the pull request was opened appear in it.",
@@ -326,7 +335,7 @@ if (role === "conductor") {
   server.registerTool(
     "task_merge",
     {
-      description: "Commit the changes of an idle worker and merge its branch into the integration branch of its task. Reports conflicting files instead of merging when there is a conflict.",
+      description: "Commit the changes of an idle worker and merge its branch into the integration branch of its task. Reports conflicting files instead of merging when there is a conflict. The result says which branch holds the work and whether it is in the human's branch yet; it is not until task_land or a pull request puts it there.",
       inputSchema: { worker_id: z.string() },
     },
     (args) => call("task_merge", args),

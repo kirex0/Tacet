@@ -28,6 +28,7 @@ The conductor has no special powers of its own. Everything it does to workers go
 | `question_answer`, `question_escalate`, `card_raise`, `card_withdraw` | Answering a worker's question, passing it to you, asking you something itself, or taking back a card that no longer needs you |
 | `rule_set`, `rule_list`, `rule_remove` | Standing rules. A new rule goes to a card. |
 | `task_contract_set`, `task_merge`, `checks_run`, `review_start` | A task's shared contract, merging into its integration branch, running checks, starting a review |
+| `task_land` | Merge a task's integration branch into the human's checked-out branch. Always a card, in every trust mode. |
 | `pr_open`, `pr_update`, `pr_status` | Pull requests. Opening one goes to a card. |
 | `schedule_set`, `schedule_list`, `schedule_runs`, `schedule_pause`, `schedule_resume`, `schedule_remove` | Schedules. A new schedule goes to a card. |
 | `ledger_record`, `ledger_read` | Its own record of each task: goal, phase, next step, notes. This is what lets a task survive a restart or a long conversation. |
