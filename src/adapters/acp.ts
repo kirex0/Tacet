@@ -24,6 +24,86 @@ function touchedBy(update: { locations?: Array<{ path?: unknown }> | null; conte
   return located.length > 0 ? { paths: [...new Set(located)] } : {};
 }
 
+/** How much of a command's output a tool update carries: its tail, for the worker's recent steps. Every update is stored. */
+const OUTPUT_LINES = 40;
+const OUTPUT_CHARS = 4000;
+/** How much of a command line and its description a tool update carries: enough to read, not a whole heredoc. */
+export const COMMAND_CHARS = 4000;
+export const DESCRIPTION_CHARS = 300;
+
+function tailOf(text: string): string | undefined {
+  const lines = text.replace(/\s+$/, "").split("\n");
+  const tail = lines.slice(-OUTPUT_LINES).join("\n");
+  const cut = tail.length > OUTPUT_CHARS ? tail.slice(-OUTPUT_CHARS) : tail;
+  return cut.trim() ? cut : undefined;
+}
+
+/**
+ * What a shell call says about itself: the command line and the agent's description of it from its input,
+ * the tail of its output and its exit code from the result. Agents shape these differently: claude-agent-acp
+ * sends the output as a ```console block in the content to a client without a terminal, others in `rawOutput`.
+ */
+function commandOf(update: {
+  kind?: string | null;
+  status?: string | null;
+  rawInput?: unknown;
+  rawOutput?: unknown;
+  content?: Array<{ type?: unknown; content?: unknown }> | null;
+  _meta?: unknown;
+}): { command?: string; commandTruncated?: true; description?: string; output?: string; exitCode?: number } {
+  const input = (update.rawInput && typeof update.rawInput === "object" ? update.rawInput : {}) as Record<string, unknown>;
+  const raw = input.command;
+  const whole = typeof raw === "string" ? raw : Array.isArray(raw) && raw.every((part) => typeof part === "string") ? raw.join(" ") : undefined;
+  // A result update often carries neither the kind nor the input, so a console block or an exit marks a shell result too.
+  const exit = (update._meta as { terminal_exit?: { exit_code?: unknown } } | undefined)?.terminal_exit?.exit_code;
+  const consoleBlock = (update.content ?? []).some((entry) => entry?.type === "content" && textOf(entry.content).startsWith("```console\n"));
+  if (update.kind !== "execute" && whole === undefined && !consoleBlock && exit === undefined) return {};
+  // Every update is stored as an event, so the command keeps its start and the description is shortened.
+  const command = whole === undefined ? undefined : whole.slice(0, COMMAND_CHARS);
+  const said = typeof input.description === "string" ? input.description : typeof input.command_description === "string" ? input.command_description : undefined;
+  const description = said === undefined || said.length <= DESCRIPTION_CHARS ? said : `${said.slice(0, DESCRIPTION_CHARS - 1)}…`;
+  const finished = update.status === "completed" || update.status === "failed";
+
+  let output: string | undefined;
+  for (const entry of update.content ?? []) {
+    if (entry?.type !== "content") continue;
+    const text = textOf(entry.content);
+    const fenced = /^```[\w-]*\n([\s\S]*?)\n?```\s*$/.exec(text);
+    // Unfenced text before the result is the agent's description, not output.
+    if (fenced) output = fenced[1];
+    else if (finished && text) output = text;
+  }
+  const rawOut = update.rawOutput;
+  let exitCode: number | undefined;
+  if (typeof rawOut === "string") output ??= rawOut;
+  else if (rawOut && typeof rawOut === "object") {
+    const fields = rawOut as Record<string, unknown>;
+    const text = (key: string) => (typeof fields[key] === "string" && fields[key] ? (fields[key] as string) : undefined);
+    // codex's aggregated and formatted output already hold stdout and stderr together: take the first one present.
+    const streams = [text("stdout"), text("stderr")].filter(Boolean).join("\n");
+    output ??= text("aggregated_output") ?? text("formatted_output") ?? text("output") ?? (streams || undefined);
+    const code = fields.exit_code ?? fields.exitCode;
+    if (typeof code === "number") exitCode = code;
+  }
+  if (typeof exit === "number") exitCode = exit;
+  // Claude Code starts the text of a command that exited with a failing code with "Exit code N". In a completed call the same words are real output.
+  if (exitCode === undefined && output && update.status === "failed") {
+    const named = /^Exit code (\d+)(?:\n|$)/.exec(output);
+    if (named) {
+      exitCode = Number(named[1]);
+      output = output.slice(named[0].length);
+    }
+  }
+  const tail = output === undefined ? undefined : tailOf(output);
+  return {
+    ...(command !== undefined ? { command } : {}),
+    ...(whole !== undefined && whole.length > COMMAND_CHARS ? { commandTruncated: true as const } : {}),
+    ...(description ? { description } : {}),
+    ...(tail !== undefined ? { output: tail } : {}),
+    ...(exitCode !== undefined ? { exitCode } : {}),
+  };
+}
+
 /** Reduces an ACP `session/update` to the shapes the gateway stores and front ends render. */
 export function normalizeUpdate(update: SessionNotification["update"]): WorkerUpdate {
   switch (update.sessionUpdate) {
@@ -34,14 +114,20 @@ export function normalizeUpdate(update: SessionNotification["update"]): WorkerUp
     case "tool_call":
     case "tool_call_update": {
       const touched = touchedBy(update);
+      const shell = commandOf(update);
+      // A shell call with no command in its input is shown by its title: when that was cut, the step says so too.
+      const titleCut = typeof update.title === "string" && update.title.length > COMMAND_CHARS && shell.command === undefined && update.kind === "execute";
       return {
         kind: "tool",
         toolCallId: update.toolCallId,
-        title: update.title ?? undefined,
+        // claude-agent-acp titles a shell call with its whole command line, so the title is capped like the command.
+        title: update.title === undefined || update.title === null ? undefined : update.title.slice(0, COMMAND_CHARS),
         toolKind: update.kind ?? undefined,
         status: update.status ?? undefined,
         input: update.rawInput === undefined || update.rawInput === null ? undefined : JSON.stringify(update.rawInput).slice(0, 400),
         ...touched,
+        ...shell,
+        ...(titleCut ? { commandTruncated: true as const } : {}),
       };
     }
     case "usage_update":
