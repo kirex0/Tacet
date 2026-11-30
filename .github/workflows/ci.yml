@@ -4,6 +4,8 @@ on:
   push:
     branches: [main]
   pull_request:
+  # Run by hand to include the GitHub-hosted systems, which use paid minutes.
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -15,7 +17,10 @@ concurrency:
 jobs:
   test:
     name: ${{ matrix.os }} · Node ${{ matrix.node }}
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.runner }}
+    # The Windows jobs run on the self-hosted runner "tacet-pc", which uses no GitHub minutes.
+    # The GitHub-hosted systems do, so they only run when the workflow is started by hand.
+    if: ${{ !matrix.hosted || github.event_name == 'workflow_dispatch' }}
     # Tacet has only been run on Windows so far. The other systems are here to find out what breaks,
     # and do not fail the run until they have passed once.
     continue-on-error: ${{ matrix.experimental }}
@@ -24,22 +29,27 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: windows-latest, node: 22, experimental: false }
-          - { os: windows-latest, node: 24, experimental: false }
-          - { os: ubuntu-latest, node: 22, experimental: true }
-          - { os: macos-latest, node: 22, experimental: true }
+          - { os: windows, runner: [self-hosted, tacet-pc], node: 22, hosted: false, experimental: false }
+          - { os: windows, runner: [self-hosted, tacet-pc], node: 24, hosted: false, experimental: false }
+          - { os: ubuntu-latest, runner: ubuntu-latest, node: 22, hosted: true, experimental: true }
+          - { os: macos-latest, runner: macos-latest, node: 22, hosted: true, experimental: true }
+    # The tests make real git repositories and commits, so git needs an identity. It is given through
+    # the environment, not `git config --global`, because the self-hosted runner is a personal
+    # machine whose own git settings must be left alone.
+    env:
+      GIT_CONFIG_COUNT: 3
+      GIT_CONFIG_KEY_0: user.name
+      GIT_CONFIG_VALUE_0: Tacet CI
+      GIT_CONFIG_KEY_1: user.email
+      GIT_CONFIG_VALUE_1: ci@example.invalid
+      GIT_CONFIG_KEY_2: init.defaultBranch
+      GIT_CONFIG_VALUE_2: main
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
         with:
           node-version: ${{ matrix.node }}
           cache: npm
-      # The tests make real git repositories and commits.
-      - name: Give git an identity
-        run: |
-          git config --global user.name "Tacet CI"
-          git config --global user.email "ci@example.invalid"
-          git config --global init.defaultBranch main
       - run: npm ci
       - run: npm run typecheck
       - run: npm test
