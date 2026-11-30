@@ -1,6 +1,6 @@
 # Troubleshooting
 
-Start with `tacet doctor`. It checks that each agent profile is installed, starts and can open a session, and connects once to each MCP server that is enabled and approved. It sends no prompts.
+Start with `tacet doctor`. It checks that each agent profile is installed, starts and can open a session, and connects once to each MCP server that is enabled and approved. It sends no prompts, so it shows that an agent starts and not that it can answer. `tacet doctor --prompt` (or `tacet doctor --prompt <agent>`) also sends each agent one small prompt and reports whether an answer came back and how long it took, or the error it failed with; it spends one small request per agent.
 
 ## Starting Tacet
 
@@ -18,6 +18,7 @@ Start with `tacet doctor`. It checks that each agent profile is installed, start
 
 | What you see | Why | What to do |
 | --- | --- | --- |
+| Every message fails with "The conductor failed: `<agent>` could not log in", although `tacet doctor` says the agent is fine | `tacet doctor` sends no prompt. The agent starts but cannot answer: not logged in, or its own installation is broken. The message includes the agent's own error. | Run `tacet doctor --prompt <agent>` and read the error. Fix the agent's own CLI (log in, or reinstall it), then send a message to try again. |
 | `tacet doctor` says an agent is not ready | It is not installed, or not logged in | Follow the hint it prints. Each agent is signed in with its own CLI; Tacet holds no credentials. |
 | A card asks which agent to use every time | `worker` is `ask` and several agents are ready | Set `worker` to a profile name, or to `auto` |
 | "several agents are available; name a profile" | The same, when no one can be asked | The same |

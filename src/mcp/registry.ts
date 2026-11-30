@@ -69,7 +69,10 @@ export const BLOCKED_REASONS: Record<NonNullable<McpDeclaration["blocked"]>, str
   not_allowed: "this deployment only runs MCP servers the company set up",
 };
 
-export const RESERVED_MCP_NAMES = ["tacet-worker", "tacet-conductor"];
+/** The names of the servers Tacet gives its own sessions. The gateway registers them and the permission rules recognise them by these. */
+export const CONDUCTOR_SERVER = "tacet-conductor";
+export const WORKER_SERVER = "tacet-worker";
+export const RESERVED_MCP_NAMES = [WORKER_SERVER, CONDUCTOR_SERVER];
 export const MCP_NAME = /^[a-z0-9][a-z0-9-]{0,30}$/;
 
 const FIELDS = ["description", "command", "args", "env", "url", "headers", "runs", "roles", "attach", "tools", "concurrency", "timeoutSeconds", "enabled", "personalSecrets"];

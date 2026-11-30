@@ -61,6 +61,7 @@ const KIND: Record<Card["kind"], { label: string; icon: IconName }> = {
   workflow: { label: "A workflow is waiting", icon: "chat" },
   stuck: { label: "A worker may be stuck", icon: "bell" },
   pull_request: { label: "Publish", icon: "shield" },
+  merge_review: { label: "Merge", icon: "merge" },
   land: { label: "Merge", icon: "merge" },
   schedule: { label: "Schedule", icon: "bell" },
   mcp_server: { label: "MCP server", icon: "shield" },
