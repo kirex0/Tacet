@@ -33,6 +33,7 @@ import typescript from "highlight.js/lib/languages/typescript";
 import xml from "highlight.js/lib/languages/xml";
 import yaml from "highlight.js/lib/languages/yaml";
 import { contentUrl, externalLink, resolveLink, viewerFor } from "./files.ts";
+import { CodeFrame } from "./prose-view.tsx";
 import type { WorkerFile } from "../../src/core/types.ts";
 
 const lowlight = createLowlight({ bash, c, cpp, csharp, css, diff, dockerfile, go, ini, java, javascript, json, kotlin, markdown, php, powershell, python, ruby, rust, scss, sql, swift, typescript, xml, yaml });
@@ -62,8 +63,10 @@ export function highlight(text: string, language: string | undefined): ReactNode
   }
 }
 
-export function CodeBlock({ text, language }: { text: string; language?: string }) {
+/** With `copy`, a fenced block in Markdown or chat: it gets a copy button. Without, a whole file's text. */
+export function CodeBlock({ text, language, copy = false }: { text: string; language?: string; copy?: boolean }) {
   const body = useMemo(() => highlight(text, language), [text, language]);
+  if (copy) return <CodeFrame text={text}>{body}</CodeFrame>;
   return (
     // Focusable so the keyboard can scroll a long line.
     <pre className="code" tabIndex={0}>
@@ -212,7 +215,7 @@ export function Markdown({ text, links, workerId }: { text: string; links?: Link
         const props = isValidElement(child) ? (child.props as { className?: string; children?: ReactNode }) : {};
         const body = (typeof props.children === "string" ? props.children : "").replace(/\n$/, "");
         const language = /language-([\w+-]+)/.exec(props.className ?? "")?.[1];
-        return language?.toLowerCase() === "mermaid" ? <Mermaid source={body} /> : <CodeBlock text={body} language={language} />;
+        return language?.toLowerCase() === "mermaid" ? <Mermaid source={body} /> : <CodeBlock text={body} language={language} copy />;
       },
     };
   }, [links, workerId]);
