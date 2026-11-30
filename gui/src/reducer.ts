@@ -4,6 +4,7 @@
 import type { AppearanceState } from "../../src/theme/appearance.js";
 import { bowsOn } from "../../src/theme/mascot.js";
 import { displayState } from "../../src/theme/states.js";
+import { failedLine } from "../../src/core/verification.js";
 import { refreshesOn, type Refresh } from "./dashboard.js";
 import { foldStep, type Step } from "./steps.js";
 import type { Card, ChatBlock, ConductorState, GatewayEvent, ModelSettings, Rule, ScheduleInfo, ScheduleRun, WorkerInfo, WorkerReport } from "../../src/core/types.js";
@@ -204,12 +205,12 @@ export function reduce(state: State, action: Action): State {
     }
     case "worker.checks": {
       const worker = state.workers[event.workerId];
-      const { status, checks } = event.verification;
+      const { status } = event.verification;
       const line =
         status === "passed"
           ? `Checks passed on worker ${event.workerId}'s branch`
           : status === "failed"
-            ? `Checks failed on worker ${event.workerId}'s branch: ${checks.filter((c) => !c.passed).map((c) => c.name).join(", ")}`
+            ? failedLine(event.workerId, event.verification)
             : status === "running"
               ? `Checking worker ${event.workerId}'s branch`
               : "";
