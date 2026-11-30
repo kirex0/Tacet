@@ -27,9 +27,13 @@ Notable changes to Tacet. The format follows [Keep a Changelog](https://keepacha
 
 - A task's outcome reads "In your branch" and "Not in your branch" instead of "Landed" and "Not landed", on the Dashboard and in its filter and quiet-task sentence. Hovering the label says where the work is: "Its work is on tacet/notes-app, not in master."
 - The conductor now says where merged work is: it is on `tacet/<task>` and not in your branch until it is landed or a pull request is merged, and it offers both ways, rather than saying "merged" with no place.
+- The worker panel says who stopped a worker ("Stopped by you", "by the conductor" or "by Tacet"), in its header and as a "Stopped by" row in Details. The sidebar and the Dashboard keep the one word "Stopped" and give the full phrase on hover and to screen readers. A worker stopped before this was recorded still reads "Stopped".
+- The file viewer and the Schedules screen name a worker by its label, as "Notes API · kiro", not by its agent alone. A run's worker that the page no longer knows keeps the agent the run recorded.
 
 ### Fixed
 
+- A stuck worker's Stop on the Dashboard's "Needs you" list asks first ("Stop?"), as every other Stop does, rather than stopping at once.
+- A message that rules an agent out ("not kiro, please", "anything but kiro", "use codex, never kiro") no longer counts as naming it, so the "Choose an agent" card is not skipped for the agent you refused. Double negation ("don't avoid kiro") is not understood and gets the card.
 - Codex as the conductor can call Tacet's tools. It sends its permission request for an MCP call with no title and as an `execute` request, which Tacet refused, so even read-only tools were cancelled. Tacet now remembers the title of each of the conductor's tool calls for the turn and fills in a missing one; a request whose title names a tool on the conductor's own server or an MCP server it was given is allowed whatever its kind, and a shell command is refused as before. Confirmed with a stand-in agent, not yet with a live Codex conductor.
 - The conductor no longer restarts work you stopped. When you press Stop, the report it receives says on its own line that you stopped the worker yourself and that it should not restart it, replace it or hand its work on unless you ask. Each worker records who stopped it (`stoppedBy`: `human`, `conductor` or `tacet`).
 - The conductor can no longer merge work over a review that asked for changes. In the default `optional` review mode, `task_merge` raises a card, "Merge worker `<id>`'s changes although the review asked for changes?", with **Merge anyway** and **Not now** (focus on **Not now**), and nothing merges until you answer. `required` and `off` behave as before.

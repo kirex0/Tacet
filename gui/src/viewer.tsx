@@ -7,6 +7,7 @@ import type { WorkerFile, WorkerInfo } from "../../src/core/types.ts";
 import { CHANGE_LABEL, contentUrl, extensionOf, fileName, formatSize, isSvg, isVideo, parseDelimited, viewerFor, whenLabel, type Viewer } from "./files.ts";
 import { CodeBlock, highlight, Markdown, Mermaid } from "./markdown.tsx";
 import { Icon } from "./parts.tsx";
+import { nameLine, nameSpoken, workerName } from "./worker-name.ts";
 import { api } from "./store.ts";
 
 type Mode = "rendered" | "source" | "changes";
@@ -159,7 +160,7 @@ function Pretty({ text }: { text: string }) {
 }
 
 /** The details card: for what has no viewer, what is too large to show, and what is gone. */
-function Card({ file, worker, diff, children }: { file: WorkerFile; worker: WorkerInfo; diff: ReactNode; children?: ReactNode }) {
+function Card({ file, worker, workers, diff, children }: { file: WorkerFile; worker: WorkerInfo; workers: Record<string, WorkerInfo>; diff: ReactNode; children?: ReactNode }) {
   const gone = file.change === "deleted" ? "The worker deleted this file." : !file.available ? "This file is no longer on disk." : file.folder ? "This is a folder with too many new files to list one by one." : undefined;
   return (
     <div className="viewer-card">
@@ -177,7 +178,7 @@ function Card({ file, worker, diff, children }: { file: WorkerFile; worker: Work
           <dd>{CHANGE_LABEL[file.change]}</dd>
           <dt>Worker</dt>
           <dd>
-            {worker.agent} · {worker.taskId}
+            {nameLine(workerName(worker, workers))} · {worker.taskId}
           </dd>
           <dt>Changed</dt>
           <dd>{whenLabel(file.updatedAt)}</dd>
@@ -238,7 +239,7 @@ function CopyPath({ path }: { path: string }) {
 }
 
 /** The file itself, in the mode chosen. Remounted for each file, so a mode never carries over. */
-function Content({ worker, file, files, mode, diff }: { worker: WorkerInfo; file: WorkerFile; files: WorkerFile[]; mode: Mode; diff: ReturnType<typeof useDiff> }) {
+function Content({ worker, workers, file, files, mode, diff }: { worker: WorkerInfo; workers: Record<string, WorkerInfo>; file: WorkerFile; files: WorkerFile[]; mode: Mode; diff: ReturnType<typeof useDiff> }) {
   const viewer = viewerFor(file);
   const url = contentUrl(worker.id, file.id);
   const version = `${file.updatedAt}|${file.size}`;
@@ -260,14 +261,14 @@ function Content({ worker, file, files, mode, diff }: { worker: WorkerInfo; file
   if (viewer === "card") {
     const showDiff = (file.change === "deleted" || !file.available) && diff.state === "ready" ? <Diff diff={diff.diff} /> : null;
     return (
-      <Card file={file} worker={worker} diff={showDiff}>
+      <Card file={file} worker={worker} workers={workers} diff={showDiff}>
         <Actions worker={worker} file={file} />
       </Card>
     );
   }
   if (viewer === "pdf") {
     return (
-      <Card file={file} worker={worker} diff={null}>
+      <Card file={file} worker={worker} workers={workers} diff={null}>
         <Actions worker={worker} file={file} open />
       </Card>
     );
@@ -317,7 +318,7 @@ function Content({ worker, file, files, mode, diff }: { worker: WorkerInfo; file
 }
 
 /** One file opened: its header, the ways to read it, and its content. */
-export function Viewer({ worker, file, files, onDetails }: { worker: WorkerInfo; file: WorkerFile; files: WorkerFile[]; onDetails: () => void }) {
+export function Viewer({ worker, workers, file, files, onDetails }: { worker: WorkerInfo; workers: Record<string, WorkerInfo>; file: WorkerFile; files: WorkerFile[]; onDetails: () => void }) {
   const viewer = viewerFor(file);
   const modes = modesFor(viewer, file, worker);
   const [chosen, setChosen] = useState<Mode>(defaultMode(viewer));
@@ -330,8 +331,8 @@ export function Viewer({ worker, file, files, onDetails }: { worker: WorkerInfo;
       <header className="viewer-head">
         <h3 className="mono">{file.path}</h3>
         <div className="viewer-sub">
-          <button className="chip" onClick={onDetails} aria-label={`Show details for worker ${worker.id} on ${worker.taskId}`}>
-            {worker.agent} {worker.id} · {worker.taskId}
+          <button className="chip" onClick={onDetails} aria-label={`Show details for ${nameSpoken(workerName(worker, workers))} worker ${worker.id} on ${worker.taskId}`}>
+            {nameLine(workerName(worker, workers))} {worker.id} · {worker.taskId}
           </button>
           {worker.command && <span className="chip static mono">{worker.command}</span>}
           <span className="quiet">
@@ -352,7 +353,7 @@ export function Viewer({ worker, file, files, onDetails }: { worker: WorkerInfo;
         </div>
       </header>
       <div className="viewer-body">
-        <Content worker={worker} file={file} files={files} mode={mode} diff={diff} />
+        <Content worker={worker} workers={workers} file={file} files={files} mode={mode} diff={diff} />
       </div>
     </article>
   );
