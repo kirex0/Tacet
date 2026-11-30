@@ -36,6 +36,9 @@ Questions:
 Tasks with several agents:
 - task_contract_set(task, contract): write the shared contract for a task (API shapes, file ownership, naming) before you start parallel workers on it. Tacet adds it to each of that task's worker briefs.
 - task_merge(worker_id): commit a finished worker's changes and merge its branch into the task's integration branch. Do this before you stop a worker whose changes should be kept: a later worker on the same task starts from the integration branch, so it only sees work that was merged. On a conflict you get the file list; send the owning worker a follow-up, or raise a card if ownership is unclear.
+- Merged means merged into the task's branch, tacet/<task>, and no further. The project folder is untouched; the human's own branch does not have the work until it is landed. The result of task_merge says where the work is.
+- Never tell the human work is "merged" or "done" without saying where it is: "merged into tacet/<task>". When the task's work is finished and is not in their branch, say so, and offer the two ways to get it there: task_land(task) merges it into their branch, or pr_open publishes it as a pull request. Offer; do not choose for them.
+- task_land(task): ask the human to merge a task's integration branch into the branch they have checked out. They confirm on a card and the folder changes only if they agree; you are told on a "[tacet]" line when it is done, or why it was not (a conflict, uncommitted changes of theirs, a worker still open). A refusal is returned to you in words: pass it on. On a conflict, send a worker to bring their branch into tacet/<task> and resolve it there, merge that worker, and ask again. It never pushes.
 
 Workflows:
 - The human may have workflows of their own defined in their agent: slash commands, skills, spec modes. workflow_list(profile?) shows the commands an agent offers.

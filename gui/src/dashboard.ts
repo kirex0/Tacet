@@ -26,6 +26,8 @@ export function refreshesOn(event: GatewayEvent): Refresh[] {
     case "card.resolved":
     case "pr.changed":
     case "task.archived":
+    case "task.landed":
+    case "task.land_failed":
       return [...ALL];
     case "worker.update":
       // Only a cost moves the pulse; context use is shown from the worker itself.
@@ -106,7 +108,7 @@ export function askText(item: AttentionItem): string {
     const reported = detail ? ` It reported: "${detail}".` : "";
     return `Worker ${item.workerId} on ${item.taskId} failed.${reported} What do you suggest?`;
   }
-  if (item.kind === "quiet") return `Task ${item.taskId} has work that has not landed, and nothing has happened on it for a while. What should we do with it?`;
+  if (item.kind === "quiet") return `Task ${item.taskId} has work that is not in your branch, and nothing has happened on it for a while. What should we do with it?`;
   return `About "${item.title}" on the dashboard: what do you suggest?`;
 }
 
@@ -114,8 +116,8 @@ export const OUTCOME_LABEL: Record<TaskOutcome, string> = {
   archived: "Archived",
   active: "Active",
   waiting: "Waiting on you",
-  landed: "Landed",
-  unlanded: "Not landed",
+  landed: "In your branch",
+  unlanded: "Not in your branch",
   quiet: "Quiet",
   ended: "Ended",
 };

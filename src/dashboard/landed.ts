@@ -37,6 +37,8 @@ export class LandingChecker {
   /** "<tip>..<head>" to whether tip is an ancestor of head, as git answered. Dropped when HEAD moves. */
   private readonly ancestry = new Map<string, boolean>();
   private head?: string;
+  /** What the last round saw of the main checkout: which integration branches exist, and the branch it is on. */
+  private seen: { integration: ReadonlySet<string>; branch?: string } = { integration: new Set() };
   /** Per closed worker: whether its worktree held uncommitted changes, when that was looked at, and the end it was looked at for. */
   private readonly dirty = new Map<string, { dirty: boolean; at: number; endedAt?: string }>();
 
@@ -45,6 +47,11 @@ export class LandingChecker {
     private readonly run: GitRun = runGit,
     private readonly now: () => number = Date.now,
   ) {}
+
+  /** Where a task could be landed, as of the last round. */
+  get landTargets(): { integration: ReadonlySet<string>; branch?: string } {
+    return this.seen;
+  }
 
   /** One round for many tasks. Never throws. */
   async checkAll(tasks: ReadonlyMap<string, LandingWorker[]>): Promise<Map<string, Landing>> {
@@ -61,6 +68,8 @@ export class LandingChecker {
         this.head = headSha;
       }
       const tips = await this.branchTips();
+      const branch = await this.run(this.projectRoot, ["symbolic-ref", "--quiet", "--short", "HEAD"]);
+      this.seen = { integration: new Set(tips.keys()), ...(branch.code === 0 && branch.stdout.trim() ? { branch: branch.stdout.trim() } : {}) };
       for (const [id, workers] of tasks) result.set(id, await this.one(id, workers, tips, headSha));
     } catch {
       for (const id of tasks.keys()) if (!result.has(id)) result.set(id, "nothing");

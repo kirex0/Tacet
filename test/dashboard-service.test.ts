@@ -128,6 +128,7 @@ function countingGit(calls: string[], held?: Promise<void>): GitRun {
     await held;
     if (args[0] === "rev-parse") return { code: 0, stdout: "h1\n" };
     if (args[0] === "for-each-ref") return { code: 0, stdout: "tacet/a\tbbbb\n" };
+    if (args[0] === "symbolic-ref") return { code: 0, stdout: "main\n" };
     if (args[0] === "merge-base") return { code: 1, stdout: "" };
     return { code: 0, stdout: "" };
   };
@@ -143,7 +144,7 @@ test("tasks, what needs you and metrics read at once share one landing round, an
   release();
   const [tasks] = await reads;
   assert.equal(tasks[0]!.landing, "unlanded");
-  assert.deepEqual(calls, ["rev-parse", "for-each-ref", "merge-base"]);
+  assert.deepEqual(calls, ["rev-parse", "for-each-ref", "symbolic-ref", "merge-base"]);
   calls.length = 0;
   await service.tasks();
   await service.attention();

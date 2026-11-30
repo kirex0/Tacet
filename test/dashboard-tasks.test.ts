@@ -97,3 +97,26 @@ test("tasks come newest activity first, and lastActivity takes the latest timest
   assert.equal(all[0]!.lastActivity, ago(3));
   assert.deepEqual(all[0]!.workerIds, ["w1"]);
 });
+
+test("a task can be landed when its work is not in the branch, it has an integration branch and the folder is on a branch", () => {
+  const land = { integration: new Set(["tacet/notes-app"]), branch: "master" };
+  const base = { workers: [worker("w1", "notes-app")], landing: landing("notes-app", "unlanded") };
+  const offered = only(input({ ...base, land }));
+  assert.deepEqual([offered.canLand, offered.landBranch], [true, "master"]);
+
+  const no = (extra: Partial<TaskInput>) => {
+    const s = only(input({ ...base, land, ...extra }));
+    assert.deepEqual([s.canLand, "landBranch" in s], [false, false]);
+  };
+  no({ land: { integration: new Set(), branch: "master" } });
+  no({ land: { integration: new Set(["tacet/notes-app"]) } });
+  no({ landing: landing("notes-app", "landed") });
+  no({ landing: landing("notes-app", "nothing") });
+  no({ pullRequests: [pr("notes-app", { state: "merged" })] });
+  no({ land: undefined });
+});
+
+test("the integration branch is found by the task's branch name, as git sees it", () => {
+  const s = only(input({ workers: [worker("w1", "PAY/12 retry")], landing: landing("PAY/12 retry", "unlanded"), land: { integration: new Set(["tacet/pay-12-retry"]), branch: "main" } }));
+  assert.equal(s.canLand, true);
+});

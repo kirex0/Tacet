@@ -1,6 +1,7 @@
 /** One summary per task: what it has going on, whether its work landed, and how it stands. Pure: no I/O, no clock. */
 import type { SnapshotTask } from "../conductor/snapshot.js";
 import type { Card, Landing, PullRequest, TaskOutcome, TaskSummary, WorkerInfo } from "../core/types.js";
+import { slug } from "../git/worktree.js";
 
 export const QUIET_DAYS = 7;
 const DAY_MS = 86_400_000;
@@ -13,6 +14,8 @@ export interface TaskInput {
   archived: ReadonlySet<string>;
   /** A task missing from this map has landing "nothing". */
   landing: ReadonlyMap<string, Landing>;
+  /** Which integration branches exist and which branch the project folder is on; without it nothing can be landed. */
+  land?: { integration: ReadonlySet<string>; branch?: string };
 }
 
 const OPEN = new Set(["starting", "running", "idle"]);
@@ -72,6 +75,8 @@ export function summariseTasks(input: TaskInput, now: number, quietDays: number 
     else if (landing === "unlanded") outcome = now - at < quietDays * DAY_MS ? "unlanded" : "quiet";
     else outcome = "ended";
 
+    const landBranch = landing === "unlanded" && pr?.state !== "merged" && input.land?.integration.has(`tacet/${slug(task)}`) ? input.land.branch : undefined;
+
     out.push({
       task,
       goal: entry?.goal,
@@ -81,6 +86,8 @@ export function summariseTasks(input: TaskInput, now: number, quietDays: number 
       workerIds: [...workers].sort((a, b) => Date.parse(b.startedAt) - Date.parse(a.startedAt)).map((w) => w.id),
       pr: pr && { number: pr.number, url: pr.url, state: pr.state, checks: pr.checks },
       landing,
+      canLand: landBranch !== undefined,
+      ...(landBranch !== undefined ? { landBranch } : {}),
       outcome,
       archived,
       lastActivity,

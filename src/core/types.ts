@@ -353,13 +353,15 @@ export interface Stuck {
 /** A question or approval put to the human. Cards never block the chat. */
 export interface Card {
   id: string;
-  kind: "question" | "rule" | "permission" | "agent_choice" | "conductor" | "budget" | "workflow" | "stuck" | "pull_request" | "schedule" | "mcp_server" | "mcp_call";
+  kind: "question" | "rule" | "permission" | "agent_choice" | "conductor" | "budget" | "workflow" | "stuck" | "pull_request" | "land" | "schedule" | "mcp_server" | "mcp_call";
   title: string;
   body: string;
   options: CardOption[];
   /** The human may answer in their own words instead of picking an option. */
   allowText: boolean;
   recommendation?: string;
+  /** The id of the option to focus first, when one is the safe choice. A front end may ignore it; it never answers for the human. */
+  defaultOption?: string;
   workerId?: string;
   taskId?: string;
   /** The schedule run this card was raised for, so the run can say it is waiting on the human. */
@@ -453,6 +455,10 @@ export type GatewayEventBody =
   | { type: "session.started"; method: "pass" | "login"; actor: Actor }
   /** A person archived a task, or brought it back. */
   | { type: "task.archived"; task: string; archived: boolean; actor?: Actor }
+  /** A task's integration branch was merged into the branch checked out in the project folder, after the human agreed on a card. */
+  | { type: "task.landed"; task: string; branch: string; sha: string }
+  /** Landing was agreed but did not happen: a conflict, a hook, a file in the way, or the folder changed since the card was raised. Nothing was changed unless `restored` is false. */
+  | { type: "task.land_failed"; task: string; branch?: string; reason: string; files: string[]; restored: boolean }
   /** A person dismissed an item from the Needs you list. Cards are answered, not dismissed. */
   | { type: "attention.dismissed"; id: string; actor?: Actor };
 
@@ -492,6 +498,10 @@ export interface TaskSummary {
   workerIds: string[];
   pr?: Pick<PullRequest, "number" | "url" | "state" | "checks">;
   landing: Landing;
+  /** True when the task's work is not in the human's branch, it has an integration branch, and the folder is on a branch. */
+  canLand: boolean;
+  /** The branch the work would be merged into. Present when canLand is. */
+  landBranch?: string;
   outcome: TaskOutcome;
   archived: boolean;
   lastActivity: string;

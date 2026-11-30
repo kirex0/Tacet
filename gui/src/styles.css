@@ -976,6 +976,12 @@ nav {
 .note span {
   overflow-wrap: anywhere;
 }
+.note[data-error] {
+  color: var(--red);
+}
+.note[data-error]::before {
+  background: var(--red);
+}
 .note time {
   flex: none;
 }
@@ -1439,6 +1445,29 @@ a.block-link:hover {
 .option:hover:not(:disabled) {
   background: var(--accent-tint);
   border-color: var(--accent);
+}
+/* The choice the card leans toward, and (when it has a safe default) the ones to think twice about. */
+.option[data-role="primary"] {
+  background: var(--accent);
+  color: var(--on-accent);
+  border-color: transparent;
+}
+.option[data-role="primary"]:hover:not(:disabled) {
+  background: var(--accent-strong);
+  border-color: transparent;
+}
+.option[data-role="primary"] kbd {
+  background: rgb(255 255 255 / 24%);
+  color: inherit;
+}
+.option[data-role="caution"] {
+  background: var(--amber-tint);
+  color: var(--amber);
+  border-color: color-mix(in srgb, var(--amber) 55%, transparent);
+}
+.option[data-role="caution"]:hover:not(:disabled) {
+  background: var(--amber-tint);
+  border-color: var(--amber);
 }
 .option kbd {
   font-size: 11px;
@@ -2143,6 +2172,33 @@ button.command-line[data-expanded="false"] code {
 .needs .decision {
   margin: 0;
   box-shadow: none;
+}
+/* A card the person was just sent to: it is focused (without a ring until a key is used) and its edge lights, then fades. */
+.needs-card:focus {
+  outline: none;
+}
+.needs-card:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+  border-radius: var(--r-card);
+}
+.needs-card[data-spot] .decision {
+  animation: spot 2.2s ease-out;
+}
+.dash[data-motion="off"] .needs-card[data-spot] .decision {
+  animation: none;
+  box-shadow: 0 0 0 2px var(--accent);
+}
+@keyframes spot {
+  0%,
+  55% {
+    box-shadow: 0 0 0 3px var(--accent);
+  }
+}
+.dash-task .land-note {
+  margin-top: 6px;
+  font-size: 13px;
+  overflow-wrap: anywhere;
 }
 .needs-item {
   display: grid;
