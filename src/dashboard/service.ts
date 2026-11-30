@@ -40,6 +40,8 @@ export class DashboardService {
   private readonly usage: UsageLedger;
   private readonly landing: LandingChecker;
   private round?: Round;
+  /** The latest landing round's git work, settled or not. */
+  private running?: Promise<void>;
   /** Usage reported before the ledger was read: held, so that reading it neither drops nor repeats them. */
   private held?: UsageSample[] = [];
 
@@ -83,14 +85,24 @@ export class DashboardService {
     }
     const round: Round = { key, result: this.landing.checkAll(byTask) };
     const done = () => void (round.done = Date.now());
-    round.result.then(done, done);
     this.round = round;
+    // Kept apart from `round`, which `refreshLanding` forgets while its git may still be running.
+    this.running = round.result.then(done, done);
     return round.result;
   }
 
   /** Forget the last landing round, so the next read looks at git again: used when the main checkout has just changed. */
   refreshLanding(): void {
     this.round = undefined;
+  }
+
+  /**
+   * Resolves once no landing round is running. A round runs git in the project folder and may have been started by a
+   * read that did not wait for it, so shutting down waits here: otherwise a git process can outlive the gateway and
+   * still hold the folder (on Windows it then cannot be removed).
+   */
+  async idle(): Promise<void> {
+    await this.running;
   }
 
   async tasks(options: TaskOptions = {}): Promise<TaskSummary[]> {
