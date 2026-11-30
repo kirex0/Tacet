@@ -76,6 +76,11 @@ export interface Verification {
   /** One result per acceptance condition the worker was started with. Absent when it had none. */
   acceptance?: AcceptResult[];
   note?: string;
+  /**
+   * Project checks whose package.json script differs between the worker's base and its worktree. Information only:
+   * it never fails a verification. Omitted when nothing changed.
+   */
+  changedChecks?: Array<{ name: string; script: string; from?: string; to?: string }>;
   at: string;
 }
 
@@ -135,6 +140,8 @@ export interface WorkerInfo {
   fixRounds?: number;
   /** What the conductor asked this worker to do, shortened. A reviewer is told this. */
   brief?: string;
+  /** A few words for what this worker is for, at most 40 characters. Given by the conductor or derived; absent on older workers. */
+  label?: string;
   /** The latest independent review of this worker's changes. Cleared when the worker changes them again. */
   review?: Review;
   /** Set on a reviewer: the worker whose changes it is reviewing. */
@@ -452,7 +459,7 @@ export type GatewayEventBody =
 export type TaskOutcome = "archived" | "active" | "waiting" | "landed" | "unlanded" | "quiet" | "ended";
 /** Whether a task's work reached the main checkout's HEAD. nothing: there is no work to land. */
 export type Landing = "landed" | "unlanded" | "nothing";
-export type AttentionKind = "card" | "stuck" | "failed" | "checks" | "review" | "overlap" | "pr_checks" | "pr_ready" | "schedule_run" | "mcp" | "budget" | "quiet";
+export type AttentionKind = "card" | "stuck" | "failed" | "checks" | "review" | "overlap" | "pr_checks" | "pr_ready" | "schedule_run" | "mcp" | "budget" | "quiet" | "checks_changed";
 export interface AttentionItem {
   /** Stable for the state that raised it: the same problem again later gets a new id. */
   id: string;

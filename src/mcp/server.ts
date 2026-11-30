@@ -52,6 +52,7 @@ if (role === "conductor") {
         brief: z.string().describe("Complete instructions for the worker"),
         profile: z.string().optional().describe("Agent profile to use; omit to let rules, the human's default or Tacet decide"),
         tags: z.array(z.string()).optional().describe('What kind of work this is, e.g. ["frontend", "angular"]'),
+        label: z.string().optional().describe('A few words for what this worker builds, such as "Notes API" or "Empty-title check"; at most 40 characters. It is how the human tells workers apart. Omit and Tacet takes the first words of the brief.'),
         phase: z.string().optional().describe('"analysis", "implementation" or "review"'),
         command: z
           .string()

@@ -17,6 +17,9 @@ Notable changes to Tacet. The format follows [Keep a Changelog](https://keepacha
 - Chat shows Markdown tables, in a box that scrolls sideways on a narrow screen, and `#` to `####` headings.
 - The Dashboard's and the Files screen's empty states say what to do first and have a button to the Conversation screen.
 - A new conversation says what was kept: workers keep running, and the earlier messages are one click away under Show earlier conversation.
+- Workers are shown by their label, not only by their agent's name: the sidebar, the worker panel, the Dashboard's Workers now, the chat's workers block and mockup card, the Files screen, the Stop controls' accessible names and the terminal's worker list. A worker from before labels gets one worked out from its brief, its workflow or the worker it reviews.
+- Checks say which checks ran and how long each took, and when a worker changed what a check runs in package.json ("test was ..., now ...") the chat, the worker panel and the Dashboard say so. The Dashboard item can be dismissed, and its script text is shown as typed. The terminal shows the same lines.
+- The conductor's turn shows how long it has gone, in the conversation, the sidebar's conductor status and the terminal's status line. After 20 seconds without any activity it says how long it has been quiet, and after 2 minutes the conversation says it is still waiting on the agent and that you can interrupt it.
 
 ### Fixed
 

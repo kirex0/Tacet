@@ -4,7 +4,8 @@
  */
 import { useEffect, useState, type ReactNode } from "react";
 import type { ArtifactEntry, AttentionItem, AttentionKind, ConductorState, DashboardMetrics, FileKind, PullRequest, Review, TaskOutcome, TaskSummary, WorkerInfo } from "../../src/core/types.ts";
-import { askText, contextShare, doingNow, formatMoney, groupWorkers, OPEN_OUTCOMES, OUTCOME_LABEL, turnLabel } from "./dashboard.ts";
+import { askText, contextShare, doingNow, formatMoney, groupWorkers, isPlainDetail, OPEN_OUTCOMES, OUTCOME_LABEL, turnLabel } from "./dashboard.ts";
+import { nameLine, workerName } from "./worker-name.ts";
 import type { DashboardData } from "./dashboard-data.ts";
 import { externalLink, fileName, whenLabel } from "./files.ts";
 import { DecisionCard, EmptyHint, Icon, phaseOf, Prose, StatusDot, StopWorker, Tile, useAction, type IconName, type Tone } from "./parts.tsx";
@@ -107,6 +108,7 @@ const ITEM: Record<Derived, { icon: IconName; tone: Tone }> = {
   mcp: { icon: "shield", tone: "amber" },
   budget: { icon: "gauge", tone: "amber" },
   quiet: { icon: "clock", tone: "amber" },
+  checks_changed: { icon: "shield", tone: "amber" },
 };
 
 /** Always shown: nothing here can be hidden, so nothing can be missed. */
@@ -158,6 +160,7 @@ function NeedsItem({ item, workers, onOpenWorker, onView }: { item: AttentionIte
     stuck: <>{open(workerId)}{workerId && act("Stop", () => api("POST", `/workers/${encodeURIComponent(workerId)}/stop`, {}))}</>,
     failed: <>{open(workerId)}{ask}</>,
     checks: open(workerId),
+    checks_changed: open(workerId),
     review: open(workerId),
     overlap: <>{open(workerId)}{open(otherWorkerId, "Open other")}</>,
     pr_checks: pr,
@@ -177,7 +180,8 @@ function NeedsItem({ item, workers, onOpenWorker, onView }: { item: AttentionIte
           <strong>{item.title}</strong>
           <span className="quiet">{whenLabel(item.at)}</span>
         </div>
-        {item.detail && <Prose text={item.detail} />}
+        {/* Script text is shown as typed: the Markdown renderer would eat its asterisks, underscores and backticks. */}
+        {item.detail && (isPlainDetail(item.kind) ? <p className="needs-script">{item.detail}</p> : <Prose text={item.detail} />)}
         <div className="dash-actions">
           {actions[kind]}
           {act("Dismiss", () => api("POST", `/attention/${encodeURIComponent(item.id)}/dismiss`))}
@@ -222,7 +226,7 @@ function WorkersNow({ state, onOpenWorker, onView, lastKnown }: { state: State; 
             {group.label} <span>{group.workers.length}</span>
           </h3>
           {group.workers.map((worker) => (
-            <WorkerRow key={worker.id} worker={worker} state={state} showTask={by === "phase"} onOpen={() => onOpenWorker(worker.id)} />
+            <WorkerRow key={worker.id} worker={worker} workers={state.workers} state={state} showTask={by === "phase"} onOpen={() => onOpenWorker(worker.id)} />
           ))}
         </section>
       ))}
@@ -239,8 +243,9 @@ const REVIEW: Record<Review["status"], [string, Tone]> = {
 };
 const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? "" : "s"}`;
 
-function WorkerRow({ worker, state, showTask, onOpen }: { worker: WorkerInfo; state: State; showTask: boolean; onOpen: () => void }) {
+function WorkerRow({ worker, workers, state, showTask, onOpen }: { worker: WorkerInfo; workers: Record<string, WorkerInfo>; state: State; showTask: boolean; onOpen: () => void }) {
   const phase = phaseOf(worker);
+  const name = workerName(worker, workers);
   const since = worker.state === "running" ? state.turnStarts[worker.id] : undefined;
   const checks = worker.verification && CHECKS[worker.verification.status];
   const review = worker.review && REVIEW[worker.review.status];
@@ -268,14 +273,14 @@ function WorkerRow({ worker, state, showTask, onOpen }: { worker: WorkerInfo; st
       <button className="card work" data-phase={phase} onClick={onOpen}>
         <span className="work-head">
           <StatusDot phase={phase} />
-          <strong>{showTask ? worker.taskId : worker.agent}</strong>
-          <span className="work-meta">{showTask ? worker.agent + model : worker.model}</span>
+          <strong title={nameLine(name)}>{showTask ? worker.taskId : (name.label ?? worker.agent)}</strong>
+          <span className="work-meta">{showTask ? nameLine(name) + model : [name.label && worker.agent, worker.model].filter(Boolean).join(" · ")}</span>
           {since && <Elapsed since={since} />}
         </span>
         <span className="work-doing">{doingNow(worker, state.plans[worker.id], state.tools[worker.id])}</span>
         {facts.length > 0 && <span className="work-meta dash-facts">{facts}</span>}
       </button>
-      <StopWorker worker={worker} />
+      <StopWorker worker={worker} label={name.label} />
     </div>
   );
 }

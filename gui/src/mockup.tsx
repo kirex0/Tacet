@@ -31,6 +31,7 @@ import {
   type Device,
 } from "./mockup.ts";
 import { Icon, Tile } from "./parts.tsx";
+import { workerName } from "./worker-name.ts";
 import { MotionContext } from "./scene.tsx";
 import type { Step } from "./steps.ts";
 
@@ -487,6 +488,7 @@ export function MockupCard({ block, workers, live, onOpen, onOpenFile }: { block
   const byId = useMemo(() => Object.fromEntries(workers.map((worker) => [worker.id, worker])), [workers]);
   const chain = handoffChain(block.workerId, byId);
   const newest = chain.at(-1);
+  const nameOfNewest = newest ? workerName(newest, byId) : undefined;
   const lists = useFileLists(
     chain.map((worker) => worker.id),
     live.filesSeq,
@@ -570,7 +572,7 @@ export function MockupCard({ block, workers, live, onOpen, onOpenFile }: { block
         </Tile>
         <span className="block-main mockup-titles">
           <strong>{block.title}</strong>
-          <span className="block-about">{newest ? `${newest.agent} ${newest.id}` : block.workerId}</span>
+          <span className="block-about">{newest ? [nameOfNewest?.label, newest.agent, newest.id].filter(Boolean).join(" · ") : block.workerId}</span>
         </span>
         {showTools && (
           <div className="mockup-tools">

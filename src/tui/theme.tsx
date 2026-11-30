@@ -51,13 +51,14 @@ const STATE_ROLE: Record<DisplayState, Role> = {
 const fit = (text: string, width: number) => cells(text).slice(0, Math.max(0, width)).join("").padEnd(Math.max(0, width));
 
 /** One worker row as fixed-width pieces: glyph (theme.workerWidth), task id, state word, the rest. Never wider than width. */
-export function workerRow(theme: ResolvedTheme, worker: WorkerInfo, glyph: string, width: number): { glyph: string; task: string; word: string; rest: string; role: Role } {
+export function workerRow(theme: ResolvedTheme, worker: WorkerInfo, glyph: string, width: number, label?: string): { glyph: string; task: string; word: string; rest: string; role: Role } {
   const state = displayState(worker);
   // The three single spaces between the four pieces are part of the budget.
   let room = Math.max(0, width - theme.workerWidth - 3);
   const wordWidth = Math.min(8, room);
   room -= wordWidth;
-  const restFull = `${worker.agent} ${worker.id}`;
+  // The label first, since it says what the worker is for; the cut takes the agent and id before it.
+  const restFull = `${label ? `${label} · ` : ""}${worker.agent} ${worker.id}`;
   const task = cells(worker.taskId).length;
   const taskWidth = Math.min(task, Math.max(room - cells(restFull).length, Math.floor(room / 2)));
   const restWidth = Math.min(cells(restFull).length, room - taskWidth);

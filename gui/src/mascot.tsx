@@ -5,6 +5,8 @@ import { displayState, isActive } from "../../src/theme/states.ts";
 import { conductorLine, FIGURE_BOW_MS, MascotFigure, mascotIsText } from "./mascot-figure.tsx";
 import { StatusDot } from "./parts.tsx";
 import { MotionContext, useClock } from "./scene.tsx";
+import type { State } from "./reducer.ts";
+import { TurnNote } from "./turn-status.tsx";
 
 /**
  * The Conductor status row of the sidebar footer: the mascot where the status dot was, and beside him words that follow
@@ -13,7 +15,7 @@ import { MotionContext, useClock } from "./scene.tsx";
  * only while it moves. Otherwise the vector figure moves by CSS alone: no clock, so the only timers are the one that
  * lets him fall asleep while he rests awake and the one that ends a bow.
  */
-export function ConductorStatus({ workers, conductor, tool, bowAt, connected, down = false, ready, lines, cards, streaming }: { workers: Record<string, WorkerInfo>; conductor: ConductorState; tool: string | null | undefined; bowAt: number | null; connected: boolean; /** The gateway is not there at all, not just briefly out of reach. */ down?: boolean; ready: boolean; lines: unknown; cards: unknown; streaming: string }) {
+export function ConductorStatus({ workers, conductor, tool, turn, bowAt, connected, down = false, ready, lines, cards, streaming }: { workers: Record<string, WorkerInfo>; conductor: ConductorState; tool: string | null | undefined; /** The conductor's current turn, for the time it has taken. */ turn: State["conductorTurn"]; bowAt: number | null; connected: boolean; /** The gateway is not there at all, not just briefly out of reach. */ down?: boolean; ready: boolean; lines: unknown; cards: unknown; streaming: string }) {
   const live = connected && ready;
   const { theme, motion } = useContext(MotionContext);
   const [, setNudge] = useState(0);
@@ -86,6 +88,7 @@ export function ConductorStatus({ workers, conductor, tool, bowAt, connected, do
       <div>
         <strong>Conductor</strong>
         <span>{words}</span>
+        {live && conductor === "thinking" && turn && <TurnNote turn={turn} />}
       </div>
     </div>
   );

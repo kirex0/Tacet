@@ -21,6 +21,10 @@ The worktree of a stopped worker that changed nothing is removed. Your own check
 
 A worktree keeps workers from overwriting each other. It is not a sandbox: an agent can still run any command it is allowed to. What it may run is decided by the [trust mode](configuration.md#trust-modes).
 
+### Labels
+
+Each worker has a label: a few words, at most 40 characters, saying what it is for, such as "Notes API" or "Empty-title check". The conductor gives it as `label` in `worker_start`. Without one, Tacet derives it: a reviewer is "Review of" and the label (or id) of the worker it reviews; a worker started on a workflow command takes the command's name; any other takes the first words of its brief, without a leading "Please" or "Your task is to". A worker that takes over another's work keeps that worker's label. The label is stored with the worker and shown beside the agent's name; the id stays what every command uses. Workers started before labels existed have none.
+
 A worker shows one of these states:
 
 | State | Meaning |
@@ -50,7 +54,7 @@ Cards are also how Tacet asks you everything else that is yours to decide: confi
 
 When a worker reports that it is done, Tacet runs your project's checks on that worker's branch before anyone is told. The result comes from the commands' exit codes, not from the worker's account.
 
-- **Passed:** the report is delivered, with a line saying which checks passed.
+- **Passed:** the report is delivered, with a line saying which checks passed and how long each took.
 - **Failed:** the failing output is sent back to the worker to fix, once. If it still fails, the conductor is told the work is not done, with the output.
 - **Not checked:** the report says so and why, for example because the worker changed no files.
 
@@ -70,6 +74,8 @@ Checks are listed in `.tacet/config.json`. If you list none, Tacet uses the `typ
 ```
 
 Check runs are done one at a time across workers, since test suites often share ports and caches.
+
+A check such as `npm test` runs a script from `package.json`, in the worker's own worktree, so a worker that edits that script changes what the check proves. When a check's command is `npm test`, `npm run <name>`, `npm run-script <name>`, `pnpm [run] <name>` or `yarn [run] <name>`, Tacet compares that script at the worker's base with the one in its worktree. If it differs, the verification records it as `changedChecks` (check name, script name, old and new text), the conductor is told on a "[Tacet]" line to confirm it is intended, and the Dashboard lists it under Needs you. This is information: it does not fail the checks or stop a merge.
 
 ### Conditions for one task
 

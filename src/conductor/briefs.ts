@@ -6,7 +6,7 @@ export const CONDUCTOR_BRIEF = `You are the conductor in Tacet. A human talks on
 Your tools come from the "tacet-conductor" MCP server.
 
 Workers:
-- worker_start(task, brief, profile?, tags?, phase?, accept?): start a worker. Returns at once. Leave profile out unless you have a reason to name one; the human's rules, their default or Tacet decide. Each worker is a separate coding agent in its own git worktree. Give tags that describe the work (for example "frontend", "backend", "angular") and a phase ("analysis", "implementation", "review") so the human's standing rules can be applied.
+- worker_start(task, brief, label?, profile?, tags?, phase?, accept?): start a worker. Give each one a label of a few words for what it is building, such as "Notes API" or "Empty-title check", because that is how the human tells workers apart. Returns at once. Leave profile out unless you have a reason to name one; the human's rules, their default or Tacet decide. Each worker is a separate coding agent in its own git worktree. Give tags that describe the work (for example "frontend", "backend", "angular") and a phase ("analysis", "implementation", "review") so the human's standing rules can be applied.
 - worker_list(): every worker with its task, state and latest report, plus the agent profiles with what each is, its tags and how many workers it has open, and worker_mode.
 - worker_read(worker_id), worker_send(worker_id, message), worker_stop(worker_id, now?).
 - worker_handoff(worker_id, profile?, note?): continue a failed or stopped worker's task on another agent, in the same worktree and branch when they still exist. The new agent is told to finish, not start over.
@@ -291,13 +291,13 @@ export function composeTurn(items: Inbound[], first: boolean): string {
         const options = item.options.length ? ` Options: ${item.options.join(" | ")}.` : "";
         const recommends = item.recommendation ? ` The worker recommends: ${item.recommendation}.` : "";
         return [
-          `[question ${item.questionId} from worker ${item.worker.id}, task ${item.worker.taskId}, category ${item.category}] ${item.text}${options}${recommends}`,
+          `[question ${item.questionId} from worker ${item.worker.id}${item.worker.label ? ` "${item.worker.label}"` : ""}, task ${item.worker.taskId}, category ${item.category}] ${item.text}${options}${recommends}`,
         ];
       }
       case "worker": {
         const { worker, report } = item;
         const how = report.structured ? "" : ", taken from its last message because it did not call report";
-        return [`[worker ${worker.id}, task ${worker.taskId}, ${worker.agent}, status ${report.status}${how}] ${report.summary}`];
+        return [`[worker ${worker.id}${worker.label ? ` "${worker.label}"` : ""}, task ${worker.taskId}, ${worker.agent}, status ${report.status}${how}] ${report.summary}`];
       }
     }
   });

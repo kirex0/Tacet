@@ -156,3 +156,15 @@ test("checks failing on conditions alone say which conditions", () => {
   const items = attentionItems(input({ workers: [worker("w1", { verification: v })] }));
   assert.equal(items[0]!.detail, "not met: file docs/plan.md exists");
 });
+
+test("a worker that changed what a check runs is an item, and it leaves with a verification that shows no such change", () => {
+  const v = { status: "passed" as const, checks: [], changedChecks: [{ name: "test", script: "test", from: "node --test", to: "node --test test/api.test.js" }], at: "2026-11-24T10:00:00Z" };
+  const items = attentionItems(input({ workers: [worker("w1", { verification: v })] }));
+  assert.deepEqual(items.map((x) => [x.id, x.kind, x.title, x.detail, x.dismissable, x.workerId]), [
+    ["checks-changed:w1:2026-11-24T10:00:00Z", "checks_changed", "Worker w1 changed what the test check runs", 'test was "node --test", now "node --test test/api.test.js"', true, "w1"],
+  ]);
+  assert.deepEqual(ids(input({ workers: [worker("w1", { verification: { ...v, changedChecks: undefined, at: "2026-11-24T11:00:00Z" } })] })), []);
+  assert.deepEqual(ids(input({ workers: [worker("w1", { verification: v })], tasks: [task("T", "archived")] })), []);
+  assert.deepEqual(ids(input({ workers: [worker("w1", { verification: v })], dismissed: new Set(["checks-changed:w1:2026-11-24T10:00:00Z"]) })), []);
+  assert.deepEqual(ids(input({ workers: [worker("w1", { state: "running", verification: v })] })), []);
+});

@@ -326,7 +326,7 @@ test("changes for a worker lists modified, added, uncommitted and binary files w
   const [shown] = blocks();
   assert.ok(shown && shown.type === "changes");
   assert.equal(shown.branch, worker.branch);
-  assert.equal(shown.title, `Changes by alpha worker ${worker.id}`);
+  assert.equal(shown.title, `Changes by alpha worker ${worker.id} (${worker.label})`);
   assert.equal(shown.truncated, false);
   assert.deepEqual(shown.files, [
     { path: "added.txt", added: 3, removed: 0 },
@@ -420,6 +420,13 @@ test("the terminal renders every block as plain lines that fit the pane", () => 
   // The same block, later: rows follow the worker state it is given.
   assert.deepEqual(blockLines(workersBlock, [worker("w1", "stopped")], 60), ["Workers on T-1", "  stopped   alpha w1"]);
   assert.deepEqual(blockLines(workersBlock, others, 60), ["Workers on T-1", "  no workers on this task"]);
+  // A label leads the row, the agent and id follow; a reviewer without one is named after the worker it reviews.
+  assert.deepEqual(
+    blockLines(workersBlock, [worker("w1", "running", { label: "Notes API" }), worker("w2", "running", { reviewOf: "w1" }), worker("w4", "running", { brief: "Please fix the login bug. Then test." })], 60),
+    ["Workers on T-1", "  running   Notes API · alpha w1", "  running   Review of Notes API · alpha w2", "  running   fix the login bug · alpha w4"],
+  );
+  // Narrow: still wrapped to the width.
+  for (const line of blockLines(workersBlock, [worker("w1", "running", { label: "A label of a good many words" })], 24)) assert.ok(line.length <= 24, `"${line}" fits in 24`);
 
   assert.deepEqual(
     blockLines(
