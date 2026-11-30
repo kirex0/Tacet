@@ -4,6 +4,12 @@ Draft for approval, 2026-11-27. Nothing here is built. It builds on [UI mockups 
 
 A prototype of the card was sent to the owner alongside this document. It is kept at [`design/prototypes/2026-11-27-mockup-card.html`](prototypes/2026-11-27-mockup-card.html) as the reference for geometry, keyframes and curves. Where it and this document disagree, this document wins. A builder check read this document cold, and its questions are answered in the sections below.
 
+Revised 2026-11-30 after a review of this document and the prototype against the branch's code. Four things changed, each marked **(review)** where it appears:
+- a worker that takes over a mockup shows as Revising (section 3);
+- the Revising time counts from when the revision began (section 3);
+- a version declared again under the same name is shown, not missed (section 2);
+- HTML artifacts that are not mockups keep their natural width (section 4).
+
 ## Intent
 
 A mockup should feel like one object in the chat, from the moment it is asked for to the last revision. That means one card that:
@@ -98,6 +104,12 @@ A card's versions are the files, across every worker in its chain, that:
 
 They are ordered by `updatedAt`, oldest first, and numbered v1, v2 and so on.
 - A file the gateway can no longer read (`available: false`) keeps its number, so the numbers never shift. Choosing it shows the Can't show notice (section 3).
+- **A file declared again under the same name (review).** A file's id is a hash of its path, so a worker that ignores the brief and reuses the name replaces the file: same id, new content, later `updatedAt`. The card treats that as the same version with new content:
+  - it keeps its number, and no new version button appears;
+  - the frame is keyed on the file id and `updatedAt` together, so it is remounted and shows the new content. Without this the URL is unchanged and the old page stays;
+  - it counts as an arrival, so the reveal runs and the card announces "Version N of <title> is ready" again (sections 5 and 7).
+
+  The earlier content is gone, which is why the brief still asks for a new name (section 9).
 - The card shows the latest version unless the person picked another in this card. If they did, a new version does not take over: its button pulses once instead **(my call)**.
 - The version switch appears once there are two versions. With more than 6 it becomes a native `<select>` **(my call)**.
 
@@ -110,10 +122,12 @@ Each state comes from the worker and the versions, through a pure function in `g
 | Building | no versions; the newest worker is working | the drawing (section 5) | beat dots, `doingNow`, time since the first worker started |
 | Waiting | no versions; the newest worker is waiting on the person | the drawing, held still | "Waiting for your answer", and an **Open worker** button |
 | Ready | at least one version, and no revision under way | the page | none |
-| Revising | at least one version; the newest worker reported after the latest version and is working or waiting again | the page | beat dots, "Revising: " and `doingNow` (or "Waiting for your answer"), time since that report |
+| Revising | at least one version; the newest worker is working or waiting, and it either reported after the latest version or started after it | the page | beat dots, "Revising: " and `doingNow` (or "Waiting for your answer", with an **Open worker** button), time since the revision began |
 | No mockup | no versions; the newest worker has reported, stopped or failed, or is unknown | a short notice: **No mockup came back**, then the worker's last report line or error, then **Open worker** | none |
 | Can't show | the chosen version cannot be read: the gateway refuses it, or it is not available | a short notice: **This mockup can't be shown**, then the gateway's reason as a sentence | none |
 
+- **Revising after a hand-off (review).** A worker that took the mockup over with `worker_handoff` has no report yet, so "reported after the latest version" alone would leave the card at Ready while it works. "Started after it" (`startedAt` later than the latest version's `updatedAt`) covers that. The first worker is not caught by it: it started before its own first version, so the card goes to Ready when v1 lands, as before.
+- **When a revision began (review).** The time in the Revising strip counts from the newest worker's latest `worker.turn_started` event, not from its last report, which may be many minutes older than the request for a change. The reducer keeps that event's `at` for each worker. Events are replayed from the start on connect, so the time survives a reload. If there is no such event for the worker, the strip counts from its `startedAt`.
 - **The strip is drawn over the bottom of the stage**, never below it. There is no footer row in any state, so the card's height does not change between Building, Waiting, Ready, Revising and Can't show **(my call, answering the builder check)**.
 - **The stage's height:** `min(420px, 50vh)`, and `min(340px, 45vh)` at 600 px wide or less, which gives 340 px on a 390 × 844 phone. It keeps that height in every state except No mockup, which is as tall as its text **(my call)**.
 - **The header:** the `.label` "Mockup", a tile with a mockup icon, the title, and the newest worker's agent and id under it. On the right are the version switch, the device switch and **Expand**. The header wraps below 600 px.
@@ -132,11 +146,15 @@ One component, used by the mockup card, by HTML artifact cards and by the full-w
   - desktop and tablet in a card: scale is the stage width over the device width, at most 1. The frame starts top left, and its height is the stage height over the scale, so the page fills the stage and scrolls inside it.
   - phone in a card: scale fits the whole 390 × 844 screen in the stage with 12 px around it, at most 1. It is centred, in a rounded phone outline, on a `--neutral-tint` ground.
   - full-window: desktop and tablet are scaled to the room's width less 48 px, at most 1, and centred, 24 px from the top. Phone is fitted as in a card.
+  - natural, for HTML that is not a mockup: no device and no scaling. In a card the frame is the stage's width and height, as today. Full-window, it is the room's width less 48 px, at most 1280 px, centred, 24 px from the top, and as tall as the room below that.
   - The size is re-measured with a `ResizeObserver`.
 - **Loading.** A shimmer covers the stage until the frame's `load` event. It does not move when motion is Off. In a mockup card's first reveal, the drawing covers it instead (section 5).
 - **Can't show.** Before mounting the frame, the component requests the same URL. If the answer is not OK, it shows the Can't show notice with the gateway's `error` text instead of the frame. The extra request is the cost of never showing raw JSON **(my call)**.
 - **Links.** The first `load` is the page. Any later `load` means the frame went somewhere else, so the frame is put back (remounted), and the card shows "Links in a mockup don't go anywhere." for 3 seconds. The worker is also told to write links as `href="#"`, which does not reload the frame.
-- **HTML artifact cards** use `PageFrame` at the desktop size, and their **Expand** opens the full-window view (section 6) with one version and the device switch. Mockups and other HTML files then behave the same way **(my call)**.
+- **HTML artifact cards** use `PageFrame` in its natural mode, and their **Expand** opens the full-window view (section 6) with one version and no device switch **(review)**.
+  - An HTML artifact is often a report or a document, not a screen. Today it reflows to the card's width and can be read there. Drawn at 1280 px and scaled to fit, it would be at about half size, which the goal of no regressions for other artifacts rules out.
+  - These cards still gain the stage's height, the loading shimmer, the Can't show notice and the link handling.
+  - Device sizes and scaling belong to mockup cards only.
 
 ### 5. Motion: the drawing, the reveal, the grow
 
@@ -161,7 +179,7 @@ By motion setting:
 | New version button | one pulse ring | one pulse ring | none |
 | Full-window open | grows from the card's stage to the window (320 ms), backdrop fades | 200 ms fade | instant |
 
-- The reveal runs only when a version appears while the card is on screen and `state.ready` is true. A page loaded later shows finished mockups as they are, with no reveal.
+- The reveal runs only when a version appears, or the shown version's content is replaced (section 2), while the card is on screen and `state.ready` is true. A page loaded later shows finished mockups as they are, with no reveal.
 - Keyframes live in `gui/src/styles.css`, keyed on a `data-motion` attribute on the card, the same pattern the mascot uses.
 - The prototype's timings and curves are the reference.
 
@@ -236,8 +254,11 @@ It was updated after the builder check so that its strip and its Can't show stat
 - **`test/gui-mockup.test.ts`** (new, added to `npm test`):
   - the version rule;
   - every row of the state table, including revising only after a report newer than the latest version, and the newest worker of a hand-off chain driving the state;
+  - a hand-off worker with no report, started after the latest version, giving Revising while it works, and the first worker still giving Ready when v1 lands;
+  - the Revising time counted from the latest turn start, and from `startedAt` when there is none;
   - versions gathered across a hand-off chain, and an unavailable file keeping its number;
-  - the fit maths for each device and mode, at a few sizes;
+  - a file declared again under the same name keeping its number, and its frame key changing with `updatedAt`;
+  - the fit maths for each device and mode, and for the natural mode, at a few sizes;
   - the time format.
 - **`test/files.test.ts`:** the brief test is updated for the `mockup` entry and the new steps.
 - **A Playwright check against the built GUI, not committed:**
@@ -250,7 +271,9 @@ It was updated after the builder check so that its strip and its Can't show stat
   - a phone viewport, with the stage at 340 px;
   - a refused version with the switch still usable;
   - dark mode;
-  - an HTML artifact card still working.
+  - a revision by a hand-off worker showing the Revising strip, with its time starting near 0:00;
+  - a version declared again under the same name showing the new page;
+  - an HTML artifact card still working, at the card's own width and not scaled.
 
   Screenshots of each go to the owner.
 
