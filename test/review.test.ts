@@ -247,3 +247,19 @@ test("a reviewer that asks to edit a file is refused", async () => {
   await until(() => decision !== undefined, "the permission decision");
   assert.deepEqual(decision, { outcome: "selected", optionId: "no", reason: "a reviewer may not change files" });
 });
+
+test("a worker that brought the task's merged work in is reviewed from there, not from its original base", async () => {
+  await fresh();
+  const id = await finishedWorker("SHOP-9", (me) => report(me, "Verdict: approve\n\nLooked."));
+  const target = gateway.readWorker(id).worker;
+  // Another worker's work lands on the integration branch; this worker brings it into its own branch.
+  const landed = git(repo, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit-tree", `${target.baseCommit}^{tree}`, "-p", target.baseCommit!, "-m", "other worker");
+  git(repo, "branch", "tacet/shop-9", landed);
+  git(target.cwd, "merge", "--ff-only", landed);
+
+  await gateway.handleTool(conductor, "review_start", { worker_id: id });
+  await until(() => gateway.readWorker(id).worker.review?.status === "approved", "the verdict");
+  const brief = world.sessions[1]!.prompts[0]!;
+  assert.match(brief, new RegExp(`on top of commit ${landed}`));
+  assert.doesNotMatch(brief, new RegExp(`on top of commit ${target.baseCommit}`));
+});

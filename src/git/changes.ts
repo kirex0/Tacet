@@ -53,12 +53,50 @@ const NUMSTAT = ["diff", "--numstat", "-z", "--no-renames"];
 type Worker = { cwd: string; branch: string; taskId: string; baseCommit?: string };
 
 /** The commit a worker's branch was created from. */
-async function baseOf(projectRoot: string, worker: Worker): Promise<string> {
+async function storedBase(projectRoot: string, worker: Worker): Promise<string> {
   if (worker.baseCommit) return worker.baseCommit;
   // Workers from before the base commit was stored: where the branch left the line it was started from.
   const integration = `refs/heads/tacet/${slug(worker.taskId)}`;
   const from = (await exists(projectRoot, integration)) ? integration : "HEAD";
   return (await git(projectRoot, ["merge-base", from, `refs/heads/${worker.branch}`])).trim();
+}
+
+/** Most first-parent commits of the integration branch looked at when moving a worker's base forward. */
+const BASE_WALK_LIMIT = 300;
+
+const isAncestor = (cwd: string, ancestor: string, of: string) =>
+  git(cwd, ["merge-base", "--is-ancestor", ancestor, of]).then(
+    () => true,
+    () => false,
+  );
+
+/**
+ * The commit a worker's own changes are measured from: the one place that decides it.
+ * Normally the commit its branch was created from. But a worker may bring the task's integration branch into its own
+ * branch (to build on merged work); what came in is other workers' work, not its own, so the base moves up to the
+ * newest integration commit the worker has. The walk is first-parent so that, once the worker's own branch is merged,
+ * the merge commit (which is not in the worker's history) is passed over and the worker keeps its own changes.
+ * Any git failure leaves the stored base.
+ */
+export async function workerBase(projectRoot: string, worker: Worker): Promise<string> {
+  const stored = await storedBase(projectRoot, worker);
+  try {
+    const integration = `refs/heads/tacet/${slug(worker.taskId)}`;
+    const tip = (await git(projectRoot, ["rev-parse", "--verify", "--quiet", `${integration}^{commit}`]).catch(() => "")).trim();
+    // Nothing to move to without an integration branch, or when it has not gone past the base.
+    if (!tip || tip === stored || (await isAncestor(projectRoot, tip, stored))) return stored;
+    const own = `refs/heads/${worker.branch}`;
+    // The usual case, in one call: the worker never brought the integration branch in, so the two still meet at the base.
+    if ((await git(projectRoot, ["merge-base", own, tip])).trim() === stored) return stored;
+    const chain = (await git(projectRoot, ["rev-list", "--first-parent", "-n", String(BASE_WALK_LIMIT), `${stored}..${tip}`])).split(String.fromCharCode(10)).filter(Boolean);
+    for (const commit of chain) {
+      if (!(await isAncestor(projectRoot, commit, own))) continue;
+      return (await isAncestor(projectRoot, stored, commit)) ? commit : stored;
+    }
+  } catch {
+    // Fall through to the stored base.
+  }
+  return stored;
 }
 
 /**
@@ -93,7 +131,7 @@ async function withStaged<T>(worker: Worker, stage: string[], use: (env: NodeJS.
  * The worktree is staged into a throwaway index, so the worker's own index is left as it is.
  */
 export async function workerChanges(projectRoot: string, worker: Worker): Promise<Changes> {
-  const base = await baseOf(projectRoot, worker);
+  const base = await workerBase(projectRoot, worker);
   return withStaged(worker, [], async (env) => parseNumstat(await git(worker.cwd, [...NUMSTAT, "--cached", base], env), worker.branch));
 }
 
@@ -106,7 +144,7 @@ export interface FileChange extends ChangedFile {
  * for the file list. Stops at `limit` files and says so.
  */
 export async function workerFileChanges(projectRoot: string, worker: Worker, limit: number): Promise<{ files: FileChange[]; truncated: boolean }> {
-  const base = await baseOf(projectRoot, worker);
+  const base = await workerBase(projectRoot, worker);
   return withStaged(worker, [], async (env) => {
     // Both only read the throwaway index, so they run side by side.
     const [numstat, names] = await Promise.all([git(worker.cwd, [...NUMSTAT, "--cached", base], env), git(worker.cwd, ["diff", "--name-status", "-z", "--no-renames", "--cached", base], env)]);
@@ -126,7 +164,7 @@ export async function workerFileChanges(projectRoot: string, worker: Worker, lim
 
 /** The unified diff of one path against the worker's base commit, staged the same way; empty when the path is unchanged or ignored. */
 export async function workerFileDiff(projectRoot: string, worker: Worker, path: string): Promise<string> {
-  const base = await baseOf(projectRoot, worker);
+  const base = await workerBase(projectRoot, worker);
   // Literal, so a path with glob characters in it names that file and nothing else.
   const pathspec = [":(literal)" + path];
   // `git add` refuses an ignored path; an ignored file has no diff, which is the answer.

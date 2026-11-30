@@ -44,7 +44,7 @@ import type {
 import { classifyFailure, TROUBLE_MS, type FailureKind } from "./agents/health.js";
 import { DashboardService } from "./dashboard/service.js";
 import { FileTracker, openLocated, type Located, type TrackedWorker } from "./files/tracker.js";
-import { taskChanges, workerChanges, workerFileChanges } from "./git/changes.js";
+import { taskChanges, workerBase, workerChanges, workerFileChanges } from "./git/changes.js";
 import { commitAll, mergeIntoIntegration } from "./git/merge.js";
 import { holdsOnlyCommitted, prepareWorkspace, removeIfUntouched, slug } from "./git/worktree.js";
 import { GhPullRequests, type PullRequestComment, type PullRequestProvider, type PullRequestStatus } from "./providers/pullrequests.js";
@@ -4039,9 +4039,11 @@ export class Gateway {
     const routed = this.rules.matching({ tags: info.tags ?? [], phase: "review" }, "routing").some((r) => r.agent);
     // Resolved here too, ahead of the brief, so a bad name starts nothing and the brief says what the reviewer is given.
     const mcp = this.resolveMcp(info.tags ?? [], options.mcp ?? []);
+    // The reviewer is told to diff against the same base the file lists use, so it is not shown other workers' merged work as this worker's.
+    const base = info.branch && info.baseCommit ? await workerBase(this.options.projectRoot, { ...info, branch: info.branch }).catch(() => info.baseCommit) : info.baseCommit;
     const outcome = await this.requestWorker({
       taskId: info.taskId,
-      brief: reviewBrief(info, { focus: options.focus, contract: this.ledger.get(info.taskId)?.contract, mcp: mcp.servers, mcpLeft: mcp.left }),
+      brief: reviewBrief({ ...info, baseCommit: base }, { focus: options.focus, contract: this.ledger.get(info.taskId)?.contract, mcp: mcp.servers, mcpLeft: mcp.left }),
       mcp: options.mcp,
       rawBrief: true,
       cwd: info.cwd,
