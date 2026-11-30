@@ -6,7 +6,7 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { Readable } from "node:stream";
 import { promisify } from "node:util";
 import type { WorkerFile } from "../core/types.js";
-import { workerFileChanges, workerFileDiff } from "../git/changes.js";
+import { workerBase, workerFileChanges, workerFileDiff } from "../git/changes.js";
 import { slug } from "../git/worktree.js";
 import type { StorageProvider } from "../providers/storage.js";
 import { fileKind } from "./kinds.js";
@@ -280,7 +280,8 @@ export class FileTracker {
       } else {
         // The worktree is gone; what was committed on its branch can still be compared.
         if (!worker.baseCommit) return undefined;
-        text = await git(this.options.projectRoot, ["--literal-pathspecs", "diff", "--no-color", "--no-ext-diff", "--no-renames", worker.baseCommit, `refs/heads/${worker.branch}`, "--", path]);
+        const base = await this.baseOf(worker);
+        text = await git(this.options.projectRoot, ["--literal-pathspecs", "diff", "--no-color", "--no-ext-diff", "--no-renames", base, `refs/heads/${worker.branch}`, "--", path]);
       }
     } catch {
       return undefined;
@@ -401,11 +402,18 @@ export class FileTracker {
     }
   }
 
+  /** What this worker's own changes are measured from; "HEAD" for a worker with no stored base, as before. */
+  private async baseOf(worker: TrackedWorker): Promise<string> {
+    if (!worker.baseCommit || !worker.branch) return worker.baseCommit ?? "HEAD";
+    return workerBase(this.options.projectRoot, { cwd: worker.cwd, branch: worker.branch, taskId: worker.taskId, baseCommit: worker.baseCommit }).catch(() => worker.baseCommit!);
+  }
+
   /** Asks git whether a file was there at the start, which settles "created" or "modified" for one file. */
   private async decide(worker: TrackedWorker, row: Row): Promise<void> {
     const file = row.file;
     if (row.virtual || file.folder || file.outside || file.change === "deleted" || row.decided) return;
-    const known = await listed(worker.cwd, ["ls-tree", "-r", "--name-only", worker.baseCommit ?? "HEAD"], [file.path]);
+    const base = await this.baseOf(worker);
+    const known = await listed(worker.cwd, ["ls-tree", "-r", "--name-only", base], [file.path]);
     file.change = known.has(file.path) ? "modified" : "created";
   }
 
@@ -501,7 +509,7 @@ export class FileTracker {
     checkpoint();
 
     // What git says about each file settles what the guess from the file's age could not.
-    const base = worker.baseCommit ?? "HEAD";
+    const base = await this.baseOf(worker);
     const unsaid = rows.filter((r) => !r.file.outside && !status.has(r.file.id));
     const inBase = await listed(worker.cwd, ["ls-tree", "-r", "--name-only", base], unsaid.map((r) => r.file.path));
     for (const row of unsaid) {

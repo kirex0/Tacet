@@ -48,7 +48,7 @@ A card leaves when it is answered. Cards are never dismissed.
 
 Every other item is worked out from the state of your workers, pull requests, schedules and tasks, and that state does not reset on its own: a failed worker stays failed. So an item leaves in one of three ways:
 
-1. **It is resolved.** What raised it changes: the worker is handed on, the checks pass, the review is redone, the pull request merges. Overlapping files count only while neither worker's changes are merged and neither task is archived or landed. A task landing clears nothing else: a failed worker on a landed task stays until you archive the task or dismiss it.
+1. **It is resolved.** What raised it changes: the worker is handed on, the checks pass, the review is redone, the worker is merged (which also clears its review), the pull request merges. Overlapping files count only while neither worker's changes are merged and neither task is archived or landed. A task landing clears nothing else: a failed worker on a landed task stays until you archive the task or dismiss it.
 2. **Its task is archived.** Archiving says you are done with a task, whatever state it is in. Its items leave Needs you.
 3. **You dismiss it.** Every item that is not a card has **Dismiss**. A dismissal is kept against the item and the state that raised it, such as the time of the failure or the check run. If the same thing goes wrong again later, the item comes back.
 

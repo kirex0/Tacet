@@ -1,5 +1,6 @@
 /** What needs the human, worked out from the gateway's state. Pure: the same state gives the same items. */
 import { createHash } from "node:crypto";
+import { verificationReason } from "../core/verification.js";
 import type { AttentionItem, Card, McpServerInfo, PullRequest, ScheduleRun, TaskSummary, WorkerInfo } from "../core/types.js";
 
 export const BUDGET_SHARE = 0.8;
@@ -43,10 +44,11 @@ export function attentionItems(input: AttentionInput): AttentionItem[] {
     }
     const v = w.verification;
     if (v?.status === "failed" && w.state !== "starting" && w.state !== "running") {
-      const names = v.checks.filter((c) => !c.passed).map((c) => c.name).join(", ");
-      add({ id: `checks:${w.id}:${v.at}`, kind: "checks", title: `Checks failing on ${w.id}'s branch`, detail: names || undefined, at: v.at, ...base });
+      const reason = verificationReason(v);
+      add({ id: `checks:${w.id}:${v.at}`, kind: "checks", title: `Checks failing on ${w.id}'s branch`, detail: reason || undefined, at: v.at, ...base });
     }
-    if (w.review && (w.review.status === "changes_requested" || w.review.status === "unclear")) {
+    // A merged worker's review no longer holds up anything, the same as its overlaps.
+    if (!w.merged && w.review && (w.review.status === "changes_requested" || w.review.status === "unclear")) {
       const title = w.review.status === "changes_requested" ? `Review of ${w.id} asks for changes` : `Review of ${w.id} was unclear`;
       add({ id: `review:${w.id}:${w.review.at}`, kind: "review", title, detail: w.review.summary, at: w.review.at, ...base });
     }

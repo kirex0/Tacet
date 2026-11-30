@@ -12,6 +12,7 @@ import type { ResolvedScene } from "../theme/resolve.js";
 import { displayState } from "../theme/states.js";
 import type { ThemeEntry } from "../theme/store.js";
 import { complete, parseCommand } from "../core/commands.js";
+import { failedLine } from "../core/verification.js";
 import { blockLines, wrap } from "./blocks.js";
 import { accepted, enterAccepts, fresh, helpText, move, Popup, popupLines, type Pick } from "./complete.js";
 import { GridRows, isIdle } from "./scene.js";
@@ -254,10 +255,10 @@ export function App({ gateway, title, initialMessages = [], openUrl, caps, backg
           if (event.stuck?.reason === "repeating") add({ who: "info", text: `worker ${event.workerId} may be stuck: ${event.stuck.detail}` });
           break;
         case "worker.checks": {
-          const { status, checks } = event.verification;
+          const { status } = event.verification;
           if (status === "passed" && isFresh(event.at, mountedAt.current) && sceneShownRef.current) celebrate.current = true;
           if (status === "passed") add({ who: "info", text: `checks passed on worker ${event.workerId}'s branch` });
-          if (status === "failed") add({ who: "info", text: `checks failed on worker ${event.workerId}'s branch: ${checks.filter((c) => !c.passed).map((c) => c.name).join(", ")}` });
+          if (status === "failed") add({ who: "info", text: failedLine(event.workerId, event.verification).replace(/^[A-Z]/, (first) => first.toLowerCase()) });
           break;
         }
         case "worker.report":
