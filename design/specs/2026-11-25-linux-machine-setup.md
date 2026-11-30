@@ -37,7 +37,7 @@ Each rule has its reason, so you can judge cases this spec did not foresee.
 | The Tacet steps (sections 6, 7A and 8) | Run by the author on 2026-11-25 on Linux with Node 22.23.5, from the commands in this document as written. The outputs shown are from that run. This includes the HTTPS front in section 6. Section 4 (`npm ci`, `npm run build:gui`) was run the same day; the clone itself was not. |
 | Installing Node and the AWS CLI (section 3) | Standard commands, **not run by the author**. Judge them by the checks given. |
 | Installing AWS Emulator (section 5) | Commands copied from AWS's user guide on 2026-11-24. The author ran the download and the signature check, which passed. **Nobody has started the emulator.** |
-| The emulator's Cognito (section 7, step C) | Taken from the emulator's own issue tracker. **Never run.** It may differ; the spec says what to do if it does. |
+| The emulator's Cognito (section 7, step C) | Run on 2026-11-25 against AWS Emulator 1.0.611. The first version of this step failed: the emulator's tokens name an issuer host that its certificate does not cover. The step below is the version that then worked, with no change to Tacet (see the note in 7C). The `make-cognito.sh` text below reads the issuer from the discovery document instead of building it by hand; that one change has not yet been run end to end. |
 
 Where something is not checked, expect that it may differ, and treat a difference as a finding, not as your mistake.
 
@@ -53,6 +53,14 @@ Where something is not checked, expect that it may differ, and treat a differenc
 | HTTPS front (tests group J only) | `https://tacet.lab.test:8443`, on `127.0.0.1`; not started during setup |
 | Hosted gateway, loopback listener | a free port chosen at start; recorded in `~/tacet-lab/project/.tacet/local/gateway.json` |
 | Tacet branch | `ccr-2943a237-ryz650` (pull request 5 of `kirex0/Tacet`), or `main` once that pull request is merged |
+
+**The gateway's port.** The default is `4747`, and the rest of this spec uses it. If something else on the machine already holds 4747 (for example the owner's own Tacet, as on the first run, where the lab used `4748`), pick another free port and change it in the three files that name it, before the gateway first starts:
+
+- `env.sh`: `GATEWAY="http://127.0.0.1:<port>"`.
+- `write-settings.mjs`: both `publicUrl` (`"http://127.0.0.1:<port>"`) and `port: <port>`.
+- `proxy/proxy.mjs`: the `port: <port>` it forwards to, and the port in its first-line comment and its log line.
+
+Read 4747 as your port wherever this spec names it, including in the expected outputs. Say in the report which port you used. Do not stop the other program to free 4747.
 
 ## 2. Record the machine
 
@@ -292,8 +300,9 @@ const settings = {
 if (process.env.LAB_OWNERS) settings.owners = process.env.LAB_OWNERS.split(",");
 const cognitoFile = join(lab, "cognito.json");
 if (existsSync(cognitoFile)) {
-  const { issuer, clientId } = JSON.parse(readFileSync(cognitoFile, "utf8"));
-  settings.auth.issuers = [{ issuer, audience: clientId, require: [{ claim: "cognito:groups", contains: ["tacet"] }] }];
+  const { issuer, clientId, jwksUri } = JSON.parse(readFileSync(cognitoFile, "utf8"));
+  // jwksUri (optional): the emulator's tokens name a host its certificate does not cover, so the keys are fetched from 127.0.0.1.
+  settings.auth.issuers = [{ issuer, audience: clientId, ...(jwksUri ? { jwksUri } : {}), require: [{ claim: "cognito:groups", contains: ["tacet"] }] }];
 }
 writeFileSync(join(lab, "server.json"), `${JSON.stringify(settings, null, 2)}\n`);
 console.log(`wrote ${join(lab, "server.json")} (mcpSources ${sources}${settings.owners ? `, owners ${settings.owners}` : ""}${settings.auth.issuers ? ", with the emulator's Cognito" : ", passes only"})`);
@@ -410,10 +419,12 @@ conductor: mock   workers: mock   project: /home/<you>/tacet-lab/project
 | Log says | Meaning |
 |---|---|
 | `could not use server settings ...` followed by lines | A problem in `server.json`, one line each. `sessionSecretEnv names TACET_SESSION_SECRET, which is not set` means the secret file is empty or missing. |
-| `port 4747 is already in use` | Something else holds the port. Tacet does not pick another. Find and stop it. |
+| `port 4747 is already in use` | Something else holds the port. Tacet does not pick another. If it is a gateway from this lab, stop it; otherwise move the lab to another port as described under "The gateway's port" in section 1. |
 | `Tacet is already running for this project` | A gateway from an earlier attempt is still up. Run `~/tacet-lab/stop-gateway.sh`. |
 
-**C. Add the emulator's Cognito as a sign-in service (not yet run by anyone).** This creates a user pool, an app, a group and two users in the emulator, so the gateway can be tested with tokens from a sign-in service. Do steps A and B first; they do not depend on this.
+**C. Add the emulator's Cognito as a sign-in service.** This creates a user pool, an app, a group and two users in the emulator, so the gateway can be tested with tokens from a sign-in service. Do steps A and B first; they do not depend on this.
+
+Why `cognito.json` holds both an `issuer` and a `jwksUri`: AWS Emulator 1.0.611 puts `https://cognito-idp.<region>.localhost:9297/<poolId>` in its tokens' `iss` and in its discovery document, not `https://127.0.0.1:9297/<poolId>`. Its certificate covers only `localhost`, `127.0.0.1` and `::1`, and the emulator has no setting for either, so Tacet cannot fetch the keys at the address the discovery document gives. Tacet's issuer entries take an optional `jwksUri` (`docs/hosted-mode.md`): with it, Tacet fetches the keys from that address, skips the discovery document, and still checks `iss` against `issuer` exactly. So `issuer` is the name the tokens use, and `jwksUri` is the same keys at `127.0.0.1`. No hosts-file change is needed. `make-cognito.sh` reads the issuer from the discovery document, which it fetches at `127.0.0.1`, rather than building the host name itself.
 
 ```bash
 cat > "$LAB/make-cognito.sh" <<'EOF'
@@ -434,7 +445,13 @@ for U in lab-member lab-outsider; do
   A cognito-idp admin-set-user-password --user-pool-id "$POOL" --username "$U" --password "$PASSWORD" --permanent
 done
 A cognito-idp admin-add-user-to-group --user-pool-id "$POOL" --username lab-member --group-name tacet
-printf '{ "issuer": "%s/%s", "poolId": "%s", "clientId": "%s" }\n' "$AWS_ENDPOINT_URL" "$POOL" "$POOL" "$CLIENT" > "$LAB/cognito.json"
+# The issuer is whatever the emulator's discovery document says; its tokens use the same name. The keys are fetched
+# from 127.0.0.1, because the emulator's certificate does not cover the host the discovery document names.
+ISSUER=$(curl -sf --cacert "$AWS_CA_BUNDLE" "$AWS_ENDPOINT_URL/$POOL/.well-known/openid-configuration" \
+  | node -pe 'JSON.parse(require("fs").readFileSync(0,"utf8")).issuer')
+JWKS="$AWS_ENDPOINT_URL/$POOL/.well-known/jwks.json"
+curl -sf -o /dev/null --cacert "$AWS_CA_BUNDLE" "$JWKS" || { echo "the emulator's keys did not answer at $JWKS" >&2; exit 1; }
+printf '{ "issuer": "%s", "jwksUri": "%s", "poolId": "%s", "clientId": "%s" }\n' "$ISSUER" "$JWKS" "$POOL" "$CLIENT" > "$LAB/cognito.json"
 echo "wrote $LAB/cognito.json for pool $POOL"
 EOF
 
@@ -466,8 +483,21 @@ node "$LAB/write-settings.mjs"       # now says: with the emulator's Cognito
 "$LAB/start-gateway.sh"
 ```
 
+Expected, from the 2026-11-25 run (your pool id and client id will differ):
+
+```
+iss: https://cognito-idp.us-east-1.localhost:9297/us-east-1_<pool>
+aud: <clientId>
+groups: [ 'tacet' ]
+{ "issuer": "https://cognito-idp.us-east-1.localhost:9297/us-east-1_<pool>", "jwksUri": "https://127.0.0.1:9297/us-east-1_<pool>/.well-known/jwks.json", "poolId": "us-east-1_<pool>", "clientId": "<clientId>" }
+wrote /home/<you>/tacet-lab/server.json (mcpSources company-and-project, with the emulator's Cognito)
+gateway is up at http://127.0.0.1:4747
+```
+
 - `iss` must equal the `issuer` in `cognito.json`, character for character. `aud` must equal `clientId`. `groups` must be `[ 'tacet' ]`.
-- **If any `aws` call fails, or the issuer, audience or groups differ:** this is the untested part. Do not change Tacet. Record the exact command, the error or the differing values (these are not secret), delete `$LAB/cognito.json`, re-run `node "$LAB/write-settings.mjs"` and restart the gateway with passes only. Then continue; the tests spec marks which tests need Cognito.
+- `jwksUri` must start with `https://127.0.0.1:9297/`. The gateway trusts the emulator's certificate through `NODE_EXTRA_CA_CERTS`, which `start-gateway.sh` sets.
+- If a later emulator names `https://127.0.0.1:9297/<poolId>` as its issuer, the same script still works: `issuer` and `jwksUri` then share a host.
+- **If any `aws` or `curl` call fails, or the issuer, audience or groups differ:** do not change Tacet. Record the exact command, the error or the differing values (these are not secret), delete `$LAB/cognito.json`, re-run `node "$LAB/write-settings.mjs"` and restart the gateway with passes only. Then continue; the tests spec marks which tests need Cognito.
 - An error naming HTTP 501 means the emulator has not implemented that operation.
 - The emulator forgets everything when it stops. After any emulator restart, run `make-cognito.sh` again, then `write-settings.mjs`, then restart the gateway: the pool id, and with it the issuer, will have changed.
 
@@ -489,7 +519,7 @@ Expected:
 
 ```
 ok
-{"ok":true,"result":{"api":1,"mode":"hosted","signIn":{"tokens":false,"passes":true,"login":false},"frameAncestors":[]}}
+{"ok":true,"result":{"api":1,"mode":"hosted","signIn":{"tokens":true,"passes":true,"login":false},"frameAncestors":[]}}
 200
 401
 Running at http://127.0.0.1:<some port> (pid <n>).
@@ -497,8 +527,8 @@ Running at http://127.0.0.1:<some port> (pid <n>).
   card <id>  Allow the MCP server "project-tool" from this project?
 ```
 
-- `"tokens"` is `true` once step 7C succeeded, `false` with passes only.
-- The address `tacet status` prints is the loopback listener, not 4747. That is correct: commands on the same machine use it.
+- `"tokens"` is `true` once step 7C succeeded (as shown), `false` if you fell back to passes only.
+- The address `tacet status` prints is the loopback listener, not 4747 (or the port you chose). That is correct: commands on the same machine use it.
 - One open card is the gateway asking whether to allow `project-tool`. Leave it.
 
 If all of that matches, setup is complete. Leave the emulator and the gateway running and go on to the tests spec.
