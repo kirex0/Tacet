@@ -13,7 +13,7 @@ import { MotionContext, useClock } from "./scene.tsx";
  * only while it moves. Otherwise the vector figure moves by CSS alone: no clock, so the only timers are the one that
  * lets him fall asleep while he rests awake and the one that ends a bow.
  */
-export function ConductorStatus({ workers, conductor, tool, bowAt, connected, ready, lines, cards, streaming }: { workers: Record<string, WorkerInfo>; conductor: ConductorState; tool: string | null | undefined; bowAt: number | null; connected: boolean; ready: boolean; lines: unknown; cards: unknown; streaming: string }) {
+export function ConductorStatus({ workers, conductor, tool, bowAt, connected, down = false, ready, lines, cards, streaming }: { workers: Record<string, WorkerInfo>; conductor: ConductorState; tool: string | null | undefined; bowAt: number | null; connected: boolean; /** The gateway is not there at all, not just briefly out of reach. */ down?: boolean; ready: boolean; lines: unknown; cards: unknown; streaming: string }) {
   const live = connected && ready;
   const { theme, motion } = useContext(MotionContext);
   const [, setNudge] = useState(0);
@@ -65,7 +65,7 @@ export function ConductorStatus({ workers, conductor, tool, bowAt, connected, re
     return () => clearTimeout(timer);
   }, [bowLeft > 0, bowAt]);
   const running = shown.filter(isActive).length;
-  const words = conductorLine({ live: connected, conductor, tool, state, running });
+  const words = down ? "Gateway not running" : conductorLine({ live: connected, conductor, tool, state, running });
   let figure: ReactNode;
   if (!live || conductor === "failed") figure = <StatusDot phase="failed" />;
   else if (!theme) figure = <StatusDot phase={conductor} />;

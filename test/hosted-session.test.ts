@@ -234,7 +234,7 @@ test("an event stream on the public listener ends when its token expires; one on
 test("the page for a spent sign-in link may be framed only by the sites named", async () => {
   const spent = await raw(port, "GET", `/auth/${"0".repeat(32)}`, h);
   assert.equal(spent.status, 403);
-  assert.equal(spent.headers["content-security-policy"], "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'");
+  assert.equal(spent.headers["content-security-policy"], "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'");
   const framed = await start({ frameAncestors: ["https://portal.example"] });
   try {
     const r = await raw(framed.port, "GET", `/auth/${"0".repeat(32)}`, h);

@@ -5,9 +5,12 @@ import { Block } from "./blocks.tsx";
 import { Dashboard } from "./dashboard.tsx";
 import { useDashboardData } from "./dashboard-data.ts";
 import { FilesScreen, InspectorTabs, useFileLists, WorkerPanels, type InspectorTab, type Reading } from "./files.tsx";
-import { accepted, enterAccepts, helpRows, LIST_ID, OPTION_ID, Suggestions, usageLine, useWorkflows } from "./complete.tsx";
+import { accepted, enterAccepts, helpRows, knownWorkflows, LIST_ID, OPTION_ID, Suggestions, usageLine, useWorkflows } from "./complete.tsx";
+import { DOWN_NOTE } from "./connection.ts";
+import { NavStrip } from "./navstrip.tsx";
+import { unknownCommand, unknownCommandLine } from "./slash.ts";
 import { modelNames, ModelPicker, useCatalogue } from "./modelpick.tsx";
-import { clock, DecisionCard, Icon, PHASE_LABEL, PHASE_TONE, phaseOf, Prose, RestMark, StatusDot, Tile, useAction, type IconName } from "./parts.tsx";
+import { clock, ConfirmButton, DecisionCard, Icon, PHASE_TONE, phaseOf, Prose, RestMark, StatusDot, StopWorker, STATUS_LABEL, Tile, useAction, type IconName } from "./parts.tsx";
 
 const REVIEW_LABEL = { running: "in progress", approved: "approved", changes_requested: "changes requested", unclear: "no clear verdict" } as const;
 import { finishedSince, readSeen, Schedules, writeSeen } from "./schedules.tsx";
@@ -79,6 +82,9 @@ export function App() {
         <p>
           In the Tacet terminal, type <code>/ui</code> and press Enter. It opens a one-time sign-in link for this browser.
         </p>
+        <p>
+          From a terminal in the project, <code>tacet open</code> opens a sign-in link too, and <code>tacet serve</code> prints one when it starts.
+        </p>
       </Gate>
     );
   }
@@ -112,7 +118,7 @@ export function App() {
 
   return (
     <MotionContext.Provider value={motionValue}>
-    <div className={inspecting ? (reading?.workerId === inspecting.id ? "shell inspecting reading" : "shell inspecting") : "shell"}>
+    <div className={inspecting ? (reading?.workerId === inspecting.id ? "shell inspecting reading" : "shell inspecting") : "shell"} data-link={connection}>
       <aside className="side">
         <div className="brand">
           <Tile tone="accent">
@@ -121,7 +127,7 @@ export function App() {
           <span className="wordmark">Tacet</span>
         </div>
 
-        <nav aria-label="Views">
+        <NavStrip current={view} smooth={motion !== "off"}>
           {nav.map(([id, label, icon, count]) => (
             <button key={id} className="nav" aria-current={view === id ? "page" : undefined} onClick={() => go(id)}>
               <Icon name={icon} />
@@ -129,10 +135,11 @@ export function App() {
               {count > 0 && <span className={id === "conversation" || id === "dashboard" ? "count needs" : "count"}>{count}</span>}
             </button>
           ))}
-        </nav>
+        </NavStrip>
 
         <WorkerList
           workers={workers}
+          lastKnown={connection === "down"}
           selected={selected}
           onSelect={(id) => {
             setSelected(id === selected ? null : id);
@@ -141,7 +148,7 @@ export function App() {
         />
 
         <footer className="side-foot">
-          <ConductorStatus workers={state.workers} conductor={state.conductor} tool={state.conductorTool} bowAt={state.bowAt} connected={connection === "live"} ready={state.ready} lines={state.lines} cards={state.cards} streaming={state.streaming} />
+          <ConductorStatus workers={state.workers} conductor={state.conductor} tool={state.conductorTool} bowAt={state.bowAt} connected={connection === "live"} down={connection === "down"} ready={state.ready} lines={state.lines} cards={state.cards} streaming={state.streaming} />
           <button className="icon-button" onClick={switchMode} aria-label={`Switch to ${mode === "dark" ? "light" : "dark"} mode`}>
             <Icon name={mode === "dark" ? "sun" : "moon"} />
           </button>
@@ -149,6 +156,18 @@ export function App() {
       </aside>
 
       <main className="stage">
+        {(connection === "reconnecting" || connection === "down") && (
+          <div className="link-banner" role="status" data-link={connection}>
+            {connection === "down" ? (
+              <>
+                <strong>{DOWN_NOTE}</strong>
+                <span>This page keeps trying and reconnects by itself. To start it again, run <code>tacet</code> in the project.</span>
+              </>
+            ) : (
+              <strong>Reconnecting to the gateway…</strong>
+            )}
+          </div>
+        )}
         {view === "conversation" && <Conversation
             state={state}
             models={state.models ?? settings.models}
@@ -181,10 +200,12 @@ export function App() {
               setReading({ workerId, id: fileId });
             }}
             onView={go}
+            lastKnown={connection === "down"}
           />
         )}
         {view === "files" && (
           <FilesScreen
+            onConversation={() => go("conversation")}
             workers={workers}
             filesSeq={state.filesSeq}
             onOpen={(workerId, file) => {
@@ -244,7 +265,7 @@ function Gate({ title, children }: { title: string; children?: ReactNode }) {
   );
 }
 
-function WorkerList({ workers, selected, onSelect }: { workers: WorkerInfo[]; selected: string | null; onSelect: (id: string) => void }) {
+function WorkerList({ workers, selected, lastKnown, onSelect }: { workers: WorkerInfo[]; selected: string | null; /** The gateway is not running: the states shown are the last it said. */ lastKnown: boolean; onSelect: (id: string) => void }) {
   const tasks = useMemo(() => {
     const byTask = new Map<string, WorkerInfo[]>();
     for (const worker of workers) byTask.set(worker.taskId, [...(byTask.get(worker.taskId) ?? []), worker]);
@@ -254,8 +275,9 @@ function WorkerList({ workers, selected, onSelect }: { workers: WorkerInfo[]; se
   }, [workers]);
 
   return (
-    <section className="tasks" aria-label="Tasks">
+    <section className="tasks" aria-label="Tasks" data-last-known={lastKnown ? "" : undefined}>
       <h2 className="label">Tasks</h2>
+      {lastKnown && <p className="last-known">Last known: the gateway is not running.</p>}
       {tasks.length === 0 && <p className="quiet">Nothing has been started.</p>}
       {tasks.map(([task, list]) => (
         <div key={task} className="task">
@@ -263,14 +285,18 @@ function WorkerList({ workers, selected, onSelect }: { workers: WorkerInfo[]; se
           {list.map((worker) => {
             const phase = phaseOf(worker);
             return (
-              <button key={worker.id} className="worker" aria-pressed={selected === worker.id} data-phase={phase} onClick={() => onSelect(worker.id)}>
-                <StatusDot phase={phase} />
-                <span className="worker-name">
-                  {worker.agent}
-                  <WorkerGlyph worker={worker} />
-                </span>
-                <span className="worker-phase">{worker.stopping ? "Stopping" : worker.stuck ? "Stuck?" : worker.verification?.status === "running" ? "Checking" : PHASE_LABEL[phase]}</span>
-              </button>
+              // The stop control sits beside the row's button, not in it: a button cannot hold a button.
+              <div key={worker.id} className="worker-row">
+                <button className="worker" aria-pressed={selected === worker.id} data-phase={phase} onClick={() => onSelect(worker.id)}>
+                  <StatusDot phase={phase} />
+                  <span className="worker-name">
+                    {worker.agent}
+                    <WorkerGlyph worker={worker} />
+                  </span>
+                  <span className="worker-phase">{worker.stopping ? "Stopping" : worker.stuck ? "Stuck?" : worker.verification?.status === "running" ? "Checking" : STATUS_LABEL[phase]}</span>
+                </button>
+                {!lastKnown && <StopWorker worker={worker} />}
+              </div>
             );
           })}
         </div>
@@ -523,8 +549,16 @@ function Conversation({
     if (!message.trim()) return;
     setText("");
     if (field.current) field.current.style.height = "";
-    if (command(message.trim())) return;
-    run(api("POST", "/chat/messages", { text: message.trim() }));
+    const typed = message.trim();
+    if (command(typed)) return;
+    const chat = () => run(api("POST", "/chat/messages", { text: typed }));
+    // "/" and a word: a command, or a mistyped one. The agent's workflows are read first, since one of them may be the word.
+    if (!/^\/[A-Za-z]/.test(typed)) return chat();
+    void knownWorkflows().then((list) => {
+      const unknown = unknownCommand(typed, list);
+      if (unknown) tell(unknownCommandLine(unknown));
+      else chat();
+    });
   };
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (event.nativeEvent.isComposing) return;
@@ -623,6 +657,13 @@ function Conversation({
               </Tile>
               <h1>What should get done?</h1>
               <p>Tacet hands it to your coding agents and stays quiet until there is a result, or a decision only you can make.</p>
+              {earlierCount > 0 && (
+                // Only after a clear: what that did and did not do. The gateway keeps workers, cards, rules and the ledger,
+                // and gives the new conversation a summary of them, but none of the earlier messages.
+                <p className="welcome-kept">
+                  Your workers keep running, in the sidebar and on the Dashboard. The conductor starts fresh and does not remember the earlier messages, which are one click away under Show earlier conversation.
+                </p>
+              )}
               <div className="starters">
                 {STARTERS.map((starter) => (
                   <button
@@ -840,7 +881,7 @@ function Inspector({
           <Icon name="agent" size={22} />
         </Tile>
         <div>
-          <div className="label">{worker.stopping ? "Stopping · writing its summary" : PHASE_LABEL[phase]}</div>
+          <div className="label">{worker.stopping ? "Stopping · writing its summary" : STATUS_LABEL[phase]}</div>
           <h2>{worker.taskId}</h2>
         </div>
         <button className="icon-button" onClick={onClose} aria-label="Close worker details">
@@ -1059,23 +1100,9 @@ function Inspector({
 }
 
 function Rules({ rules, settings }: { rules: Rule[]; settings: Settings }) {
-  const [text, setText] = useState("");
-  const [scope, setScope] = useState("all");
-  const [agent, setAgent] = useState("");
-  const [model, setModel] = useState("");
-  const { error, run } = useAction();
-  const routing = Boolean(agent || model);
-
-  const add = (event: FormEvent) => {
-    event.preventDefault();
-    run(
-      api("POST", "/rules", { text, scope, kind: routing ? "routing" : "instruction", agent, model }).then(() => {
-        setText("");
-        setAgent("");
-        setModel("");
-      }),
-    );
-  };
+  /** The rule being edited in place, if any. */
+  const [editing, setEditing] = useState<string | null>(null);
+  const { error, busy, run } = useAction();
 
   return (
     <div className="page narrow">
@@ -1089,59 +1116,110 @@ function Rules({ rules, settings }: { rules: Rule[]; settings: Settings }) {
         <div className="card empty">No rules yet. Tell the conductor "from now on…", or write one below.</div>
       ) : (
         <ul className="rows">
-          {rules.map((rule) => (
-            <li key={rule.id} className="card row">
-              <Tile tone={rule.kind === "routing" ? "green" : "accent"}>
-                <Icon name={rule.kind === "routing" ? "agent" : "rules"} size={22} />
-              </Tile>
-              <div className="row-main">
-                <div className="label">{ruleLabel(rule)}</div>
-                <strong>{rule.text}</strong>
-              </div>
-              {canRemoveRule(rule) && (
-                <button className="ghost" onClick={() => run(api("DELETE", `/rules/${rule.id}`))}>
-                  Remove
-                </button>
-              )}
-            </li>
-          ))}
+          {rules.map((rule) =>
+            editing === rule.id ? (
+              // Saved rules come back as a `rule.changed` event, which the list is rebuilt from: nothing to refresh here.
+              <li key={rule.id} className="card">
+                <RuleForm settings={settings} rule={rule} onDone={() => setEditing(null)} />
+              </li>
+            ) : (
+              <li key={rule.id} className="card row">
+                <Tile tone={rule.kind === "routing" ? "green" : "accent"}>
+                  <Icon name={rule.kind === "routing" ? "agent" : "rules"} size={22} />
+                </Tile>
+                <div className="row-main">
+                  <div className="label">{ruleLabel(rule)}</div>
+                  <strong>{rule.text}</strong>
+                </div>
+                {canRemoveRule(rule) && (
+                  <div className="row-actions">
+                    <button type="button" className="ghost" aria-label={`Edit rule: ${rule.text}`} onClick={() => setEditing(rule.id)}>
+                      Edit
+                    </button>
+                    <ConfirmButton label="Remove" ask="Really remove?" name={`rule: ${rule.text}`} busy={busy} onConfirm={() => run(api("DELETE", `/rules/${rule.id}`))} />
+                  </div>
+                )}
+              </li>
+            ),
+          )}
         </ul>
       )}
+      {error && <p className="error">{error}</p>}
 
       <h2 className="label">Write a rule</h2>
-      <form className="card rule-form" onSubmit={add}>
-        <label className="wide">
-          <span>Rule</span>
-          <input value={text} onChange={(e) => setText(e.target.value)} placeholder="Only use Angular Material for UI" required />
-        </label>
-        <label>
-          <span>Applies to</span>
-          <input value={scope} onChange={(e) => setScope(e.target.value)} placeholder="all" required />
-          <small>all · tag:frontend · agent:kiro · phase:analysis</small>
-        </label>
-        <label>
-          <span>Route to agent</span>
-          <select value={agent} onChange={(e) => setAgent(e.target.value)}>
-            <option value="">Don't route</option>
-            {settings.profiles.map((profile) => (
-              <option key={profile.name} value={profile.name}>
-                {profile.name}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label>
-          <span>Route to model</span>
-          <input value={model} onChange={(e) => setModel(e.target.value)} placeholder="Optional model id" />
-        </label>
-        <div className="wide form-end">
-          {error && <span className="error">{error}</span>}
-          <button type="submit" disabled={!text.trim()}>
-            Add rule
-          </button>
-        </div>
-      </form>
+      <RuleForm settings={settings} card />
     </div>
+  );
+}
+
+/** The fields of a rule. Adding clears them on success; with a `rule` it edits that one, saved with PUT. */
+function RuleForm({ settings, rule, card = false, onDone }: { settings: Settings; rule?: Rule; /** Drawn as its own card; inside a list item the item is the card. */ card?: boolean; onDone?: () => void }) {
+  const [text, setText] = useState(rule?.text ?? "");
+  const [scope, setScope] = useState(rule?.scope ?? "all");
+  const [agent, setAgent] = useState(rule?.agent ?? "");
+  const [model, setModel] = useState(rule?.model ?? "");
+  const { error, busy, run } = useAction();
+  const routing = Boolean(agent || model);
+
+  const submit = (event: FormEvent) => {
+    event.preventDefault();
+    const body = { text, scope, kind: routing ? "routing" : "instruction", agent, model };
+    run(
+      (rule ? api("PUT", `/rules/${rule.id}`, body) : api("POST", "/rules", body)).then(() => {
+        if (!rule) {
+          setText("");
+          setAgent("");
+          setModel("");
+        }
+        onDone?.();
+      }),
+    );
+  };
+
+  const form = (
+    <>
+      <label className="wide">
+        <span>Rule</span>
+        <input value={text} onChange={(e) => setText(e.target.value)} placeholder="Only use Angular Material for UI" required autoFocus={Boolean(rule)} />
+      </label>
+      <label>
+        <span>Applies to</span>
+        <input value={scope} onChange={(e) => setScope(e.target.value)} placeholder="all" required />
+        <small>all · tag:frontend · agent:kiro · phase:analysis</small>
+      </label>
+      <label>
+        <span>Route to agent</span>
+        <select value={agent} onChange={(e) => setAgent(e.target.value)}>
+          <option value="">Don't route</option>
+          {settings.profiles.map((profile) => (
+            <option key={profile.name} value={profile.name}>
+              {profile.name}
+            </option>
+          ))}
+        </select>
+      </label>
+      <label>
+        <span>Route to model</span>
+        <input value={model} onChange={(e) => setModel(e.target.value)} placeholder="Optional model id" />
+      </label>
+      <div className="wide form-end">
+        {error && <span className="error">{error}</span>}
+        {rule && (
+          <button type="button" className="ghost" onClick={onDone}>
+            Cancel
+          </button>
+        )}
+        <button type="submit" disabled={busy || !text.trim()}>
+          {rule ? "Save rule" : "Add rule"}
+        </button>
+      </div>
+    </>
+  );
+  // An edit sits inside the list's own card; a new rule is its own.
+  return (
+    <form className={card ? "card rule-form" : "rule-form"} onSubmit={submit} aria-label={rule ? `Edit rule: ${rule.text}` : "Write a rule"}>
+      {form}
+    </form>
   );
 }
 

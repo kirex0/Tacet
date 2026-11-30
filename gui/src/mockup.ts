@@ -158,11 +158,14 @@ export interface Fit {
 const PHONE_MARGIN = 12;
 /** Full-window: the room left either side of a page. */
 const SIDE = 24;
+/** A card stage narrower than this fits a phone to its width rather than showing its whole screen. */
+const NARROW_STAGE = 480;
 /** Where a natural page is drawn at most, in the full-window view. */
 const NATURAL_MAX = 1280;
 
 /**
- * How a page is fitted. A device draws at its own width and is scaled down to fit, never up. A phone shows its whole screen.
+ * How a page is fitted. A device draws at its own width and is scaled down to fit, never up. A phone shows its whole screen,
+ * except in a card on a stage narrower than 480 px, where it is fitted to the width and scrolls.
  * With no device (HTML that is not a mockup) the page is laid out at the stage's own width and not scaled.
  * `scrollbar` is how wide the browser draws a scrollbar. A device's frame is that much wider, so a page that scrolls down
  * still gets the device's full width; without it a page made 1280 px wide would scroll sideways too.
@@ -175,6 +178,12 @@ export function fitFrame(box: Box, device: Device | undefined, mode: "card" | "f
     return { scale: 1, width, height: Math.max(0, room.height - SIDE), x: (room.width - width) / 2, y: SIDE };
   }
   const size = { width: DEVICES[device].width + Math.max(0, scrollbar), height: DEVICES[device].height };
+  if (device === "phone" && mode === "card" && room.width < NARROW_STAGE) {
+    // On a narrow stage the whole screen would be tiny (about 0.37 of its size in a phone window), so the phone is fitted to the
+    // width and anchored at the top, and its page scrolls inside it as a desktop or tablet does.
+    const scale = Math.min(1, Math.max(0, room.width - PHONE_MARGIN * 2) / size.width);
+    return { scale, width: size.width, height: scale > 0 ? (room.height - PHONE_MARGIN) / scale : size.height, x: (room.width - size.width * scale) / 2, y: PHONE_MARGIN };
+  }
   if (device === "phone") {
     const scale = Math.min(1, Math.max(0, room.height - PHONE_MARGIN * 2) / size.height, Math.max(0, room.width - PHONE_MARGIN * 2) / size.width);
     return { scale, width: size.width, height: size.height, x: (room.width - size.width * scale) / 2, y: (room.height - size.height * scale) / 2 };

@@ -1,7 +1,7 @@
 import { createReadStream, existsSync, statSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { extname, join, normalize, sep } from "node:path";
-import type { Actor, ModelChoice } from "../core/types.js";
+import type { Actor, ModelChoice, Rule } from "../core/types.js";
 import { contentTypeOf } from "../files/kinds.js";
 import type { Gateway } from "../gateway.js";
 import type { Principal } from "../providers/auth.js";
@@ -476,20 +476,14 @@ async function route(gateway: Gateway, req: IncomingMessage, res: ServerResponse
       return ok({ removed: true });
 
     case "POST /rules": {
-      const body = await readJson(req);
-      const kind = body.kind === "routing" ? "routing" : "instruction";
-      return ok(
-        await gateway.addRule(
-          {
-            text: text(body.text, "text"),
-            scope: text(body.scope, "scope"),
-            kind,
-            agent: typeof body.agent === "string" && body.agent ? body.agent : undefined,
-            model: typeof body.model === "string" && body.model ? body.model : undefined,
-          },
-          actor,
-        ),
-      );
+      return ok(await gateway.addRule(await ruleBody(req), actor));
+    }
+    case "PUT /rules/:id": {
+      if (gateway.isFixedRule(id)) throw new HttpError(403, COMPANY_RULE_FIXED);
+      const body = await ruleBody(req);
+      const saved = await gateway.updateRule(id, body, actor);
+      if (!saved) throw new HttpError(404, `no rule with id "${id}"`);
+      return ok(saved);
     }
     case "DELETE /rules/:id":
       if (gateway.isFixedRule(id)) throw new HttpError(403, COMPANY_RULE_FIXED);
@@ -497,6 +491,18 @@ async function route(gateway: Gateway, req: IncomingMessage, res: ServerResponse
       return ok();
   }
   throw new HttpError(404, "not found");
+}
+
+/** The body POST and PUT /rules share. */
+async function ruleBody(req: IncomingMessage): Promise<Omit<Rule, "id" | "createdAt">> {
+  const body = await readJson(req);
+  return {
+    text: text(body.text, "text"),
+    scope: text(body.scope, "scope"),
+    kind: body.kind === "routing" ? "routing" : "instruction",
+    agent: typeof body.agent === "string" && body.agent ? body.agent : undefined,
+    model: typeof body.model === "string" && body.model ? body.model : undefined,
+  };
 }
 
 /** A query value that must be a positive whole number; absent is undefined, anything else is a 400 that names it. */
@@ -616,7 +622,7 @@ function serveStatic(staticDir: string, path: string, res: ServerResponse, polic
     "content-type": MIME[extname(file)] ?? "application/octet-stream",
     "cache-control": file.includes(`${sep}assets${sep}`) ? "public, max-age=31536000, immutable" : "no-store",
     "x-content-type-options": "nosniff",
-    "content-security-policy": policy ?? "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'",
+    "content-security-policy": policy ?? "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'",
   });
   createReadStream(file).pipe(res);
   return true;

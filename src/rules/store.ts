@@ -95,6 +95,21 @@ export class RuleStore {
     return saved;
   }
 
+  /** Replaces a rule's content in place: same id, creation time and position. Undefined when no such rule. */
+  async update(id: string, rule: Omit<Rule, "id" | "createdAt">): Promise<Rule | undefined> {
+    if (this.isFixed(id)) throw new Error(COMPANY_RULE_FIXED);
+    const index = this.rules.findIndex((entry) => entry.id === id);
+    const current = this.rules[index];
+    if (!current) return undefined;
+    const { source: _ignored, ...own } = rule;
+    // The edit form knows instructions and routing only. A lesson whose words are edited is still a lesson.
+    const kind = current.kind === "lesson" && own.kind === "instruction" ? "lesson" : own.kind;
+    const saved: Rule = { ...own, kind, id: current.id, createdAt: current.createdAt };
+    this.rules[index] = saved;
+    await this.save();
+    return saved;
+  }
+
   async remove(id: string): Promise<boolean> {
     if (this.isFixed(id)) throw new Error(COMPANY_RULE_FIXED);
     const before = this.rules.length;

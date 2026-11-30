@@ -1256,6 +1256,13 @@ export class Gateway {
     return saved;
   }
 
+  /** Edits a rule in place. Undefined when the id is unknown; a fixed rule throws, as in removeRule. */
+  async updateRule(ruleId: string, rule: Omit<Rule, "id" | "createdAt">, actor?: Actor): Promise<Rule | undefined> {
+    const saved = await this.rules.update(ruleId, { ...rule, scope: parseScope(rule.scope) });
+    if (saved) this.emit({ type: "rule.changed", rules: this.rules.list(), ...by(actor) });
+    return saved;
+  }
+
   private describeRule(rule: Pick<Rule, "text" | "scope" | "kind" | "agent" | "model">): string {
     const applies = rule.scope === "all" ? "every worker" : `workers matching ${rule.scope}`;
     if (rule.kind === "instruction") return `Tell ${applies}: "${rule.text}"`;

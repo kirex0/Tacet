@@ -1,12 +1,13 @@
 import { useState, type ReactNode } from "react";
 import type { Card, WorkerInfo } from "../../src/core/types.ts";
 import { Icon, type IconName } from "./icons.tsx";
+import { Inline, Prose } from "./prose-view.tsx";
 import { api } from "./store.ts";
 import type { Phase, Tone } from "./phase.ts";
 
-export { PHASE_LABEL, PHASE_TONE, phaseOf, type Phase, type Tone } from "./phase.ts";
+export { PHASE_LABEL, PHASE_TONE, phaseOf, STATUS_LABEL, type Phase, type Tone } from "./phase.ts";
 export { Icon, type IconName } from "./icons.tsx";
-export { CodeFrame, CopyButton, Prose } from "./prose-view.tsx";
+export { CodeFrame, CopyButton, Inline, Prose } from "./prose-view.tsx";
 
 /** A whole rest: the notation for a silent bar, and the product's mark. */
 export function RestMark({ size = 18 }: { size?: number }) {
@@ -81,14 +82,26 @@ export function DecisionCard({ card, hotkeys = false }: { card: Card; hotkeys?: 
             Needs you · {KIND[card.kind].label}
             {card.taskId ? ` · ${card.taskId}` : ""}
           </div>
-          <h3>{asks ? card.body : card.title}</h3>
-          <p>{asks ? card.title : card.body}</p>
+          {/* What an agent or the conductor wrote can hold Markdown. A line that sits inside a heading takes only bold and code, which is what the
+              conductor puts in a name; the body takes all of it. */}
+          <h3>
+            <Inline text={asks ? card.body : card.title} />
+          </h3>
+          {asks ? (
+            <p>
+              <Inline text={card.title} />
+            </p>
+          ) : (
+            card.body && <Prose text={card.body} />
+          )}
         </div>
       </div>
       {card.recommendation && (
         <p className="decision-hint">
           <span className="label">Suggested</span>
-          {card.recommendation}
+          <span>
+            <Inline text={card.recommendation} />
+          </span>
         </p>
       )}
       {card.options.length > 0 && (
@@ -117,5 +130,67 @@ export function DecisionCard({ card, hotkeys = false }: { card: Card; hotkeys?: 
       )}
       {error && <p className="error">{error}</p>}
     </section>
+  );
+}
+
+/**
+ * A button that asks again before it acts: the first click shows a second button with the question and a Cancel.
+ * `name` makes the accessible names say what is acted on, since many of these stand on one page.
+ */
+export function ConfirmButton({ label, ask, name, busy, onConfirm }: { label: string; ask: string; name: string; busy?: boolean; onConfirm: () => void }) {
+  const [confirming, setConfirming] = useState(false);
+  return (
+    <span className="confirm-action" data-confirming={confirming ? "" : undefined}>
+      {confirming ? (
+        <>
+          <button
+            type="button"
+            className="danger"
+            disabled={busy}
+            aria-label={`Confirm: ${label.toLowerCase()} ${name}`}
+            onClick={() => {
+              setConfirming(false);
+              onConfirm();
+            }}
+          >
+            {ask}
+          </button>
+          <button type="button" className="ghost" onClick={() => setConfirming(false)}>
+            Cancel
+          </button>
+        </>
+      ) : (
+        <button type="button" className="danger" aria-label={`${label} ${name}`} onClick={() => setConfirming(true)}>
+          {label}
+        </button>
+      )}
+    </span>
+  );
+}
+
+/**
+ * Stop, as the worker's panel does it: the worker is asked for a summary first. Two steps, so it is never one slip.
+ * A worker that is already stopping has the panel's "Stop now"; there is nothing more to ask here.
+ */
+export function StopWorker({ worker }: { worker: Pick<WorkerInfo, "id" | "taskId" | "agent" | "state" | "stopping"> }) {
+  const { error, busy, run } = useAction();
+  if (worker.state === "stopped" || worker.state === "failed" || worker.stopping) return null;
+  return (
+    <>
+      <ConfirmButton label="Stop" ask="Stop?" name={`worker on ${worker.taskId} (${worker.agent})`} busy={busy} onConfirm={() => run(api("POST", `/workers/${worker.id}/stop`, {}))} />
+      {error && <span className="error stop-error">{error}</span>}
+    </>
+  );
+}
+
+/** An empty list that says what to do first, and takes you there. */
+export function EmptyHint({ children, action, onAction }: { children: ReactNode; action: string; onAction: () => void }) {
+  return (
+    <div className="card empty">
+      <p>{children}</p>
+      <button type="button" className="ghost" onClick={onAction}>
+        {action}
+      </button>
+    </div>
   );
 }

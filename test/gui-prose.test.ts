@@ -122,3 +122,69 @@ test("a fence with a language is drawn as code with a labelled copy button", () 
   const out = html("```bash\necho hi\n```");
   assert.equal(out, '<div class="prose"><div class="code-block"><pre class="code" tabindex="0"><code>echo hi</code></pre><button type="button" class="icon-button code-copy" aria-label="Copy code" title="Copy code"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="8.5" y="8.5" width="11" height="11" rx="2.25"></rect><path d="M15.5 8.5v-1.75A2.25 2.25 0 0 0 13.25 4.5h-6.5A2.25 2.25 0 0 0 4.5 6.75v6.5a2.25 2.25 0 0 0 2.25 2.25H8.5"></path></svg></button></div></div>');
 });
+
+const table = (text: string) => parseProse(text).find((block) => block.type === "table");
+
+test("a pipe table has a header, a delimiter row with alignments, and rows", () => {
+  const text = ["| Name | Count | Note |", "| :--- | ---: | :---: |", "| a | 1 | x |", "| b | 22 | y |"].join("\n");
+  assert.deepEqual(parseProse(text), [
+    { type: "table", align: ["left", "right", "center"], header: ["Name", "Count", "Note"], rows: [["a", "1", "x"], ["b", "22", "y"]] },
+  ]);
+  const out = html(text);
+  assert.ok(out.includes("<table>") && out.includes("<thead>") && out.includes("<tbody>"), out);
+  assert.ok(out.includes('class="prose-table"'), "the table scrolls inside its own wrapper");
+  assert.ok(out.includes('text-align:right'), out);
+  assert.ok(!out.includes("|"), out);
+});
+
+test("a table needs no outer pipes, unescapes an escaped pipe in a cell, and pads or trims a row to the header", () => {
+  const found = table(["a | b", "--- | ---", "x \\| y | z", "only", "p | q | r | s"].join("\n"));
+  assert.deepEqual(found, { type: "table", align: [undefined, undefined], header: ["a", "b"], rows: [["x | y", "z"]] }, "a body row with no pipe ends the table");
+  const more = table(["| a | b |", "|---|---|", "| 1 |", "| 1 | 2 | 3 |"].join("\n"));
+  assert.deepEqual(more?.type === "table" && more.rows, [["1", ""], ["1", "2"]]);
+});
+
+test("a block that looks like a table but has no delimiter row stays a paragraph", () => {
+  const text = ["| a | b |", "| 1 | 2 |"].join("\n");
+  assert.deepEqual(parseProse(text), [{ type: "paragraph", text }]);
+  // The delimiter must have as many cells as the header, and a line of dashes alone is not one.
+  assert.equal(table(["| a | b |", "| --- |"].join("\n")), undefined);
+  assert.equal(table(["a", "---"].join("\n")), undefined);
+  assert.equal(table(["| a | b |", "| -x- | --- |"].join("\n")), undefined);
+});
+
+test("a table ends at a blank line, and text before it is its own paragraph", () => {
+  const blocks = parseProse(["Results:", "| a | b |", "| - | - |", "| 1 | 2 |", "", "Done."].join("\n"));
+  assert.deepEqual(blocks.map((block) => block.type), ["paragraph", "table", "paragraph"]);
+});
+
+test("inline formatting works in cells and headings, and nothing is raw HTML", () => {
+  const out = html(["## The **plan**", "", "| `x` | **y** |", "| - | - |", "| <b>z</b> | **w** |"].join("\n"));
+  assert.ok(out.includes("<strong>plan</strong>"), out);
+  assert.ok(out.includes("<code>x</code>") && out.includes("<strong>y</strong>"), out);
+  assert.ok(out.includes("&lt;b&gt;z&lt;/b&gt;"), "markup in a cell is text");
+});
+
+test("ATX headings, one to four hashes, are headings; five, no space and a bare hash are not", () => {
+  assert.deepEqual(parseProse("# One\n## Two ##\n### Three\n#### Four"), [
+    { type: "heading", level: 1, text: "One" },
+    { type: "heading", level: 2, text: "Two" },
+    { type: "heading", level: 3, text: "Three" },
+    { type: "heading", level: 4, text: "Four" },
+  ]);
+  for (const text of ["##### Five", "#nospace", "#", "#hashtag is a tag"]) assert.deepEqual(parseProse(text), [{ type: "paragraph", text }], text);
+  assert.deepEqual(parseProse("Intro\n## Next\nafter"), [
+    { type: "paragraph", text: "Intro" },
+    { type: "heading", level: 2, text: "Next" },
+    { type: "paragraph", text: "after" },
+  ], "a heading ends the paragraph before it");
+  assert.deepEqual(parseProse("```\n## not a heading\n```"), [{ type: "code", text: "## not a heading", language: undefined }]);
+  const out = html("## Heading");
+  assert.ok(out.includes('role="heading"') && !out.includes("<h1") && !out.includes("<h2"), "modest, and not a page title");
+});
+
+test("a heading and a table inside a list item are still blocks of that item", () => {
+  const [list] = parseProse(["- Item:", "", "  | a | b |", "  | - | - |", "  | 1 | 2 |"].join("\n"));
+  assert.equal(list?.type, "list");
+  assert.deepEqual(list?.type === "list" && list.items[0]!.map((block) => block.type), ["paragraph", "table"]);
+});

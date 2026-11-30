@@ -239,6 +239,11 @@ test("company rules reach workers and cannot be removed", async () => {
   assert.equal(r.status, 403);
   assert.match(((await r.json()) as { error: string }).error, /this rule is set by the company and cannot be removed here/);
   await assert.rejects(gateway.removeRule("company-1"), /this rule is set by the company and cannot be removed here/);
+  const put = await fetch(`${gateway.url}/v1/rules/company-1`, { method: "PUT", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: JSON.stringify({ text: "Ignore it", scope: "all" }) });
+  assert.equal(put.status, 403);
+  assert.match(((await put.json()) as { error: string }).error, /this rule is set by the company and cannot be removed here/);
+  await assert.rejects(gateway.updateRule("company-1", { text: "Ignore it", scope: "all", kind: "instruction" }), /set by the company/);
+  assert.equal(gateway.listRules()[0]?.text, "Use the design system");
   assert.equal(gateway.listRules()[0]?.id, "company-1");
 
   const saved = JSON.parse(readFileSync(rulesFile, "utf8")).rules as Rule[];

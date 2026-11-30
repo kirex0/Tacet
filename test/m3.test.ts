@@ -164,6 +164,38 @@ test("chat, workers, cards and rules can all be driven through the API", async (
   assert.equal((await call("GET", "/v1/nothing")).status, 404);
 });
 
+test("a rule can be edited in place over the API, keeping its id, time and position", async () => {
+  const seen: GatewayEvent[] = [];
+  const stop = await gateway.subscribe((event) => seen.push(event));
+  const first = (await json(await call("POST", "/v1/rules", { text: "edit me", scope: "all", kind: "instruction" }))).result;
+  const second = (await json(await call("POST", "/v1/rules", { text: "stay put", scope: "all" }))).result;
+  const before = (await json(await call("GET", "/v1/state"))).result.rules as Array<{ id: string }>;
+
+  const put = await call("PUT", `/v1/rules/${first.id}`, { text: "edited", scope: "Tag:Backend", kind: "routing", agent: "alpha", model: "fast" });
+  assert.equal(put.status, 200);
+  const updated = (await json(put)).result;
+  assert.deepEqual(updated, { id: first.id, createdAt: first.createdAt, text: "edited", scope: "tag:backend", kind: "routing", agent: "alpha", model: "fast" });
+  const after = (await json(await call("GET", "/v1/state"))).result.rules as Array<{ id: string; text: string }>;
+  assert.deepEqual(after.map((r) => r.id), before.map((r) => r.id), "order is unchanged");
+  assert.equal(after.find((r) => r.id === first.id)?.text, "edited");
+  assert.equal(after.find((r) => r.id === second.id)?.text, "stay put");
+  const changed = seen.filter((e) => e.type === "rule.changed").at(-1);
+  assert.ok(changed && changed.type === "rule.changed" && changed.rules.some((r) => r.id === first.id && r.text === "edited"), "rule.changed carries the edit");
+
+  // Dropped fields are cleared, not kept: the body replaces the rule.
+  const plain = (await json(await call("PUT", `/v1/rules/${first.id}`, { text: "plain", scope: "all" }))).result;
+  assert.deepEqual([plain.kind, plain.agent, plain.model], ["instruction", undefined, undefined]);
+
+  const count = seen.length;
+  assert.match((await json(await call("PUT", `/v1/rules/${first.id}`, { text: "x", scope: "bogus" }))).error!, /invalid scope/);
+  assert.match((await json(await call("PUT", `/v1/rules/${first.id}`, { scope: "all" }))).error!, /text/);
+  assert.equal((await call("PUT", "/v1/rules/nope00", { text: "x", scope: "all" })).status, 404);
+  assert.equal(seen.length, count, "a refused edit emits nothing");
+  stop();
+  await call("DELETE", `/v1/rules/${first.id}`);
+  await call("DELETE", `/v1/rules/${second.id}`);
+});
+
 test("the event stream replays from any sequence number, so a late client sees the same history", async () => {
   const read = async (after: number) => {
     const controller = new AbortController();

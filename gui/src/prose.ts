@@ -1,12 +1,16 @@
 /**
- * The block structure of the Markdown agents write in chat, with no DOM: paragraphs, fenced code and lists,
- * where a list item may hold further blocks (a fence, another list) indented under it, as CommonMark has it.
- * Inline formatting is left to the renderer. Headings, quotes, tables and indented code are not recognised:
- * those lines are shown as typed.
+ * The block structure of the Markdown agents write in chat, with no DOM: paragraphs, headings (`#` to `####`),
+ * GitHub-style pipe tables, fenced code and lists, where a list item may hold further blocks (a fence, another list)
+ * indented under it, as CommonMark has it. Inline formatting is left to the renderer. Quotes and indented code are
+ * not recognised: those lines are shown as typed.
  */
+
+export type Align = "left" | "center" | "right" | undefined;
 
 export type ProseBlock =
   | { type: "paragraph"; text: string }
+  | { type: "heading"; level: 1 | 2 | 3 | 4; text: string }
+  | { type: "table"; align: Align[]; header: string[]; rows: string[][] }
   | { type: "code"; text: string; language?: string }
   | { type: "list"; ordered: boolean; start: number; items: ProseBlock[][] };
 
@@ -66,6 +70,64 @@ function itemStart(line: string): ItemStart | undefined {
     contentIndent: indent.length + marker.length + gap,
     first: " ".repeat(spaces.length - gap) + rest,
   };
+}
+
+/** An ATX heading, `#` to `####` (five or more hashes are not one here), with any closing hashes taken off. */
+function headingOf(line: string): Extract<ProseBlock, { type: "heading" }> | undefined {
+  const match = /^ {0,3}(#{1,4})[ 	]+(.*?)(?:[ 	]+#+)?[ 	]*$/.exec(line);
+  if (!match || !match[2]) return undefined;
+  return { type: "heading", level: match[1]!.length as 1 | 2 | 3 | 4, text: match[2] };
+}
+
+/** The cells of one table row: the outer pipes are optional, `\|` is a pipe in the text, and the cells are trimmed. */
+function cellsOf(line: string): string[] {
+  const cells: string[] = [];
+  const text = line.trim().replace(/^\|/, "");
+  let cell = "";
+  let closed = false;
+  for (let i = 0; i < text.length; i++) {
+    closed = false;
+    if (text[i] === "\\" && text[i + 1] === "|") {
+      cell += "|";
+      i++;
+    } else if (text[i] === "|") {
+      cells.push(cell.trim());
+      cell = "";
+      closed = true;
+    } else cell += text[i];
+  }
+  // A closing pipe leaves nothing after it; anything after the last pipe is one more cell.
+  if (!closed) cells.push(cell.trim());
+  return cells;
+}
+
+/** The alignments a delimiter row (`| :--- | ---: |`) gives, or undefined when the line is not one. */
+function delimiterOf(line: string): Align[] | undefined {
+  if (!line.includes("|")) return undefined;
+  const cells = cellsOf(line);
+  if (!cells.length || !cells.every((cell) => /^:?-+:?$/.test(cell))) return undefined;
+  return cells.map((cell) => (cell.startsWith(":") ? (cell.endsWith(":") ? "center" : "left") : cell.endsWith(":") ? "right" : undefined));
+}
+
+/** A table starts at a row with a pipe whose next line is a delimiter row with as many cells. */
+function tableAt(lines: string[], index: number): { block: Extract<ProseBlock, { type: "table" }>; end: number } | undefined {
+  const head = lines[index]!;
+  const next = lines[index + 1];
+  if (next === undefined || !head.includes("|") || indentOf(head) > 3) return undefined;
+  const align = delimiterOf(next);
+  const header = cellsOf(head);
+  if (!align || align.length !== header.length) return undefined;
+  const rows: string[][] = [];
+  let end = index + 2;
+  // Rows run until a blank line, or a line that is not a row (no pipe) or starts another block.
+  for (; end < lines.length; end++) {
+    const line = lines[end]!;
+    if (isBlank(line) || !line.includes("|") || fenceOpen(line) || headingOf(line)) break;
+    const cells = cellsOf(line);
+    // As GitHub does: a short row is padded with empty cells and a long one loses the extras.
+    rows.push(header.map((_, i) => cells[i] ?? ""));
+  }
+  return { block: { type: "table", align, header, rows }, end };
 }
 
 /** Strips up to `count` leading spaces. */
@@ -130,6 +192,20 @@ function parseLines(lines: string[]): ProseBlock[] {
       while (index < lines.length && !fenceCloses(lines[index]!, fence)) body.push(dedent(lines[index++]!, fence.indent));
       index++;
       blocks.push({ type: "code", text: body.join("\n"), language: fence.language });
+      continue;
+    }
+    const heading = headingOf(line);
+    if (heading) {
+      flush();
+      blocks.push(heading);
+      index++;
+      continue;
+    }
+    const table = tableAt(lines, index);
+    if (table) {
+      flush();
+      blocks.push(table.block);
+      index = table.end;
       continue;
     }
     const first = itemStart(line);

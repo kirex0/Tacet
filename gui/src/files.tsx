@@ -5,7 +5,7 @@
 import { lazy, Suspense, useEffect, useRef, useState, type KeyboardEvent } from "react";
 import type { WorkerFile, WorkerInfo, WorkerReport } from "../../src/core/types.ts";
 import { CHANGE_LABEL, FILTERS, fileName, filterFiles, folderOf, groupByTask, groupForInspector, whenLabel, type Filter } from "./files.ts";
-import { Icon, PHASE_LABEL, phaseOf, StatusDot } from "./parts.tsx";
+import { EmptyHint, Icon, phaseOf, StatusDot, STATUS_LABEL } from "./parts.tsx";
 import { api } from "./store.ts";
 
 // Markdown, highlighting and the reader are fetched when something first needs them, so the page itself stays small.
@@ -253,7 +253,7 @@ export function WorkerPanels({
 }
 
 /** Files across all workers: by task, then worker. */
-export function FilesScreen({ workers, filesSeq, onOpen, onOpenWorker }: { workers: WorkerInfo[]; filesSeq: Record<string, number>; onOpen: (workerId: string, file: WorkerFile) => void; onOpenWorker: (workerId: string) => void }) {
+export function FilesScreen({ workers, filesSeq, onOpen, onOpenWorker, onConversation }: { workers: WorkerInfo[]; filesSeq: Record<string, number>; onOpen: (workerId: string, file: WorkerFile) => void; onOpenWorker: (workerId: string) => void; onConversation: () => void }) {
   const [filter, setFilter] = useState<Filter>("all");
   const [name, setName] = useState("");
   const lists = useFileLists(
@@ -274,6 +274,11 @@ export function FilesScreen({ workers, filesSeq, onOpen, onOpenWorker }: { worke
         <h1>Files</h1>
         <p>{!loaded ? "Reading the file lists…" : total === 0 ? "No worker has created or changed a file yet." : `${total} file${total === 1 ? "" : "s"} from your workers. Open one to read it.`}</p>
       </header>
+      {loaded && total === 0 && (
+        <EmptyHint action="Go to the conversation" onAction={onConversation}>
+          Ask the conductor to start a task. Files its workers create or change are listed here, ready to read.
+        </EmptyHint>
+      )}
       <div className="files-tools">
         <div className="segmented" role="group" aria-label="Show">
           {FILTERS.map(([id, label]) => (
@@ -294,7 +299,7 @@ export function FilesScreen({ workers, filesSeq, onOpen, onOpenWorker }: { worke
                 <StatusDot phase={phaseOf(worker)} />
                 <strong>{worker.agent}</strong>
                 {worker.command && <span className="mono quiet">{worker.command}</span>}
-                <span className="quiet">{PHASE_LABEL[phaseOf(worker)]}</span>
+                <span className="quiet">{STATUS_LABEL[phaseOf(worker)]}</span>
               </button>
               <div className="card file-list">
                 {[...files]

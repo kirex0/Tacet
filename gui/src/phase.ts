@@ -42,3 +42,9 @@ export const PHASE_TONE: Record<Phase, Tone> = {
   stopped: "neutral",
   failed: "red",
 };
+
+/**
+ * What one worker's own status says. The same as PHASE_LABEL, except a stopped worker is "Stopped": "Closed" is the name of
+ * the Board's lane for stopped and failed workers together, and read beside one worker it sounds like a state of the task.
+ */
+export const STATUS_LABEL: Record<Phase, string> = { ...PHASE_LABEL, stopped: "Stopped" };

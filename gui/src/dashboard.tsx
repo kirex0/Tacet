@@ -7,7 +7,7 @@ import type { ArtifactEntry, AttentionItem, AttentionKind, ConductorState, Dashb
 import { askText, contextShare, doingNow, formatMoney, groupWorkers, OPEN_OUTCOMES, OUTCOME_LABEL, turnLabel } from "./dashboard.ts";
 import type { DashboardData } from "./dashboard-data.ts";
 import { externalLink, fileName, whenLabel } from "./files.ts";
-import { DecisionCard, Icon, phaseOf, StatusDot, Tile, useAction, type IconName, type Tone } from "./parts.tsx";
+import { DecisionCard, EmptyHint, Icon, phaseOf, Prose, StatusDot, StopWorker, Tile, useAction, type IconName, type Tone } from "./parts.tsx";
 import { api, type State } from "./store.ts";
 
 type Place = "conversation" | "schedules" | "settings";
@@ -21,6 +21,7 @@ export function Dashboard({
   onOpenWorker,
   onOpenFile,
   onView,
+  lastKnown,
 }: {
   state: State;
   data: DashboardData;
@@ -29,6 +30,8 @@ export function Dashboard({
   onOpenWorker: (workerId: string) => void;
   onOpenFile: (workerId: string, fileId: string) => void;
   onView: OnView;
+  /** The gateway is not running: what is shown for workers is the last it said. */
+  lastKnown: boolean;
 }) {
   return (
     <div className="page dash">
@@ -39,9 +42,9 @@ export function Dashboard({
       </header>
       <div className="dash-split">
         <NeedsYou items={data.attention} problem={data.failed.attention} state={state} onOpenWorker={onOpenWorker} onView={onView} />
-        <WorkersNow state={state} onOpenWorker={onOpenWorker} />
+        <WorkersNow state={state} onOpenWorker={onOpenWorker} onView={onView} lastKnown={lastKnown} />
       </div>
-      <Artifacts artifacts={data.artifacts} onOpenFile={onOpenFile} />
+      <Artifacts artifacts={data.artifacts} onOpenFile={onOpenFile} onView={onView} />
       <Tasks tasks={data.tasks} showArchived={showArchived} onShowArchived={onShowArchived} />
     </div>
   );
@@ -174,7 +177,7 @@ function NeedsItem({ item, workers, onOpenWorker, onView }: { item: AttentionIte
           <strong>{item.title}</strong>
           <span className="quiet">{whenLabel(item.at)}</span>
         </div>
-        {item.detail && <p>{item.detail}</p>}
+        {item.detail && <Prose text={item.detail} />}
         <div className="dash-actions">
           {actions[kind]}
           {act("Dismiss", () => api("POST", `/attention/${encodeURIComponent(item.id)}/dismiss`))}
@@ -187,7 +190,7 @@ function NeedsItem({ item, workers, onOpenWorker, onView }: { item: AttentionIte
 
 const isOpen = (w: WorkerInfo) => w.state !== "stopped" && w.state !== "failed";
 
-function WorkersNow({ state, onOpenWorker }: { state: State; onOpenWorker: (workerId: string) => void }) {
+function WorkersNow({ state, onOpenWorker, onView, lastKnown }: { state: State; onOpenWorker: (workerId: string) => void; onView: OnView; lastKnown: boolean }) {
   const [by, setBy] = useState<"task" | "phase">("task");
   const all = Object.values(state.workers);
   // By task: the open workers. By phase: every worker, newest first in each lane, as the Board had them.
@@ -195,6 +198,7 @@ function WorkersNow({ state, onOpenWorker }: { state: State; onOpenWorker: (work
   return (
     <section className="dash-section" aria-labelledby="dash-workers">
       <Head id="dash-workers" title="Workers now">
+        {lastKnown && <span className="quiet">Last known: the gateway is not running</span>}
         <div className="segmented" role="group" aria-label="Group workers by">
           <button aria-pressed={by === "task"} onClick={() => setBy("task")}>
             Task
@@ -204,7 +208,14 @@ function WorkersNow({ state, onOpenWorker }: { state: State; onOpenWorker: (work
           </button>
         </div>
       </Head>
-      {groups.length === 0 && <div className="card empty">{all.length ? "No worker is open." : "No work has been started."}</div>}
+      {groups.length === 0 &&
+        (all.length ? (
+          <div className="card empty">No worker is open.</div>
+        ) : (
+          <EmptyHint action="Go to the conversation" onAction={() => onView("conversation")}>
+            No work has been started. Tell the conductor what you want done; the workers it starts show up here.
+          </EmptyHint>
+        ))}
       {groups.map((group) => (
         <section key={group.key} className="lane">
           <h3 className="label">
@@ -250,17 +261,22 @@ function WorkerRow({ worker, state, showTask, onOpen }: { worker: WorkerInfo; st
       </span>
     ),
   ].filter(Boolean);
+  const stoppable = isOpen(worker) && !worker.stopping;
   return (
-    <button className="card work" data-phase={phase} onClick={onOpen}>
-      <span className="work-head">
-        <StatusDot phase={phase} />
-        <strong>{showTask ? worker.taskId : worker.agent}</strong>
-        <span className="work-meta">{showTask ? worker.agent + model : worker.model}</span>
-        {since && <Elapsed since={since} />}
-      </span>
-      <span className="work-doing">{doingNow(worker, state.plans[worker.id], state.tools[worker.id])}</span>
-      {facts.length > 0 && <span className="work-meta dash-facts">{facts}</span>}
-    </button>
+    // The stop control is beside the card, not inside it: a button cannot hold a button.
+    <div className="work-item" data-stoppable={stoppable ? "" : undefined}>
+      <button className="card work" data-phase={phase} onClick={onOpen}>
+        <span className="work-head">
+          <StatusDot phase={phase} />
+          <strong>{showTask ? worker.taskId : worker.agent}</strong>
+          <span className="work-meta">{showTask ? worker.agent + model : worker.model}</span>
+          {since && <Elapsed since={since} />}
+        </span>
+        <span className="work-doing">{doingNow(worker, state.plans[worker.id], state.tools[worker.id])}</span>
+        {facts.length > 0 && <span className="work-meta dash-facts">{facts}</span>}
+      </button>
+      <StopWorker worker={worker} />
+    </div>
   );
 }
 
@@ -282,14 +298,16 @@ function Elapsed({ since }: { since: string }) {
 
 const KIND_ICON: Record<FileKind, IconName> = { document: "file", diagram: "board", image: "spark", code: "rules", data: "rules", media: "file", other: "file" };
 
-function Artifacts({ artifacts, onOpenFile }: { artifacts?: ArtifactEntry[]; onOpenFile: (workerId: string, fileId: string) => void }) {
+function Artifacts({ artifacts, onOpenFile, onView }: { artifacts?: ArtifactEntry[]; onOpenFile: (workerId: string, fileId: string) => void; onView: OnView }) {
   return (
     <section className="dash-section" aria-labelledby="dash-artifacts">
       <Head id="dash-artifacts" title="Artifacts" />
       {!artifacts ? (
         <p className="quiet">Reading the artifacts…</p>
       ) : artifacts.length === 0 ? (
-        <div className="card empty">No worker has handed over an artifact yet.</div>
+        <EmptyHint action="Go to the conversation" onAction={() => onView("conversation")}>
+          No worker has handed over an artifact yet. Ask the conductor for something to read or look at, such as a plan, a diagram or a mockup.
+        </EmptyHint>
       ) : (
         <div className="card dash-artifacts">
           {artifacts.slice(0, 12).map(({ workerId, taskId, file }) => (
