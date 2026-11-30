@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { ScheduleInfo, ScheduleRun, WorkerInfo } from "../../src/core/types.ts";
-import { clock, Icon, phaseOf, Prose, StatusDot, Tile, useAction, type Phase } from "./parts.tsx";
+import { clock, ConfirmButton, Icon, phaseOf, Prose, StatusDot, Tile, useAction, type Phase } from "./parts.tsx";
 import { api } from "./store.ts";
 
 const RUN_PHASE: Record<ScheduleRun["status"], Phase> = { running: "working", needs_you: "waiting", done: "ready", failed: "failed" };
@@ -96,7 +96,6 @@ function ScheduleCard({ schedule, runs, workers, now, expanded, onOpenWorker }: 
   useEffect(() => {
     if (expanded) card.current?.scrollIntoView({ block: "nearest" });
   }, [expanded]);
-  const [confirming, setConfirming] = useState(false);
   const { error, busy, run } = useAction();
   const base = `/schedules/${encodeURIComponent(schedule.name)}`;
   const last = schedule.lastRunStatus;
@@ -130,20 +129,7 @@ function ScheduleCard({ schedule, runs, workers, now, expanded, onOpenWorker }: 
         <button className="ghost" disabled={busy} onClick={() => run(api("POST", `${base}/${schedule.paused ? "resume" : "pause"}`))}>
           {schedule.paused ? "Resume" : "Pause"}
         </button>
-        {confirming ? (
-          <>
-            <button className="danger" disabled={busy} onClick={() => run(api("DELETE", base))}>
-              Really remove?
-            </button>
-            <button className="ghost" onClick={() => setConfirming(false)}>
-              Cancel
-            </button>
-          </>
-        ) : (
-          <button className="danger" onClick={() => setConfirming(true)}>
-            Remove
-          </button>
-        )}
+        <ConfirmButton label="Remove" ask="Really remove?" name={`schedule ${schedule.name}`} busy={busy} onConfirm={() => run(api("DELETE", base))} />
         <button className="ghost sched-toggle" aria-expanded={open} onClick={() => setOpen((shown) => !shown)}>
           {open ? "Hide runs" : `Runs · ${schedule.runs}`}
         </button>
@@ -212,7 +198,11 @@ function RunEntry({ run, workers, now, onOpenWorker }: { run: ScheduleRun; worke
                   ) : (
                     <div className="run-worker">{line}</div>
                   )}
-                  {worker.report?.summary && <p className="quiet run-summary">{worker.report.summary}</p>}
+                  {worker.report?.summary && (
+                    <div className="quiet run-summary">
+                      <Prose text={worker.report.summary} />
+                    </div>
+                  )}
                 </div>
               </li>
             );

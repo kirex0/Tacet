@@ -13,7 +13,7 @@
  *   tacet theme list|check|new|preview   tools for writing your own themes
  *   tacet status             what the last run left: workers and open cards
  *
- * Flags: --conductor <profile>  --worker <profile|ask>  --trust <ask|standard|trust>
+ * Flags: --conductor <profile>  --worker <profile|ask|auto>  --trust <ask|standard|trust>
  *        --conductor-model <name>
  *        --cwd <project>  --port <n>  --memory (keep nothing on disk)
  *        --server-config <file>  hosted mode for serve and start (or TACET_SERVER_CONFIG)
@@ -88,7 +88,10 @@ Usage: tacet [command] [flags]
   tacet stop       stop the background gateway
   tacet open       open the web GUI of the running gateway
   tacet status     what is running, and what the last run left
-  tacet init       detect agents and write .tacet/config.json
+  tacet init [--force]
+                   detect agents and write .tacet/config.json; --force overwrites
+  tacet help, version
+                   this summary, and the installed version
   tacet doctor     check that each agent starts, and each MCP server
   tacet mcp list   MCP servers and where they are declared
   tacet mcp test <name>
@@ -96,7 +99,7 @@ Usage: tacet [command] [flags]
   tacet theme list|check <file>|new <id>|preview <id|file>
                    list themes, or help write your own
 
-Flags: --conductor <profile>  --worker <profile|ask>  --trust <ask|standard|trust>
+Flags: --conductor <profile>  --worker <profile|ask|auto>  --trust <ask|standard|trust>
        --conductor-model <name>
        --cwd <project>  --port <n>  --memory
        --server-config <file>  hosted mode for serve and start (or TACET_SERVER_CONFIG)`);

@@ -3,7 +3,7 @@
  * are grouped, and how money, turns and context are written.
  */
 import type { AttentionItem, GatewayEvent, Money, TaskOutcome, WorkerInfo, WorkerUsage } from "../../src/core/types.js";
-import { PHASE_LABEL, phaseOf, type Phase } from "./phase.js";
+import { phaseOf, STATUS_LABEL, type Phase } from "./phase.js";
 
 export type Refresh = "tasks" | "attention" | "metrics" | "artifacts";
 
@@ -57,7 +57,7 @@ export function doingNow(worker: WorkerInfo, plan?: Array<{ content: string; sta
   }
   const first = worker.lastReport?.summary.split("\n")[0]?.trim();
   if (first) return first.length > 120 ? `${first.slice(0, 120)}…` : first;
-  return worker.error || PHASE_LABEL[phaseOf(worker)];
+  return worker.error || STATUS_LABEL[phaseOf(worker)];
 }
 
 /** The Board's lanes, in order. */

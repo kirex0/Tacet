@@ -165,3 +165,14 @@ test("the conductor can record a lesson the human states, and remove one", async
   assert.equal(await gateway.removeRule(rule!.id), true);
   assert.doesNotMatch((await worker("API-6")).brief, /Docker/);
 });
+
+test("editing a lesson's words leaves it a lesson", async () => {
+  const lesson = await gateway.addRule({ text: "The dev server needs port 4000 free.", scope: "all", kind: "lesson" });
+  const saved = await gateway.updateRule(lesson.id, { text: "The dev server needs port 4000 free; stop anything on it first.", scope: "all", kind: "instruction" });
+  assert.equal(saved?.kind, "lesson");
+  assert.equal(saved?.id, lesson.id);
+  assert.match(saved!.text, /stop anything on it first/);
+  // Turning it into a routing rule is a real change of kind, and is kept.
+  const routed = await gateway.updateRule(lesson.id, { text: "Use the fast agent", scope: "all", kind: "routing", agent: "alpha" });
+  assert.equal(routed?.kind, "routing");
+});

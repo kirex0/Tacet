@@ -79,6 +79,7 @@ Two events are new: `task.archived` (`task`, `archived`, `actor`) and `attention
 | Route | Body | What it does |
 | --- | --- | --- |
 | `POST /v1/rules` | `{ "text", "scope", "kind", "agent", "model" }` | Adds a rule. `kind` is `instruction` (default) or `routing`; `agent` and `model` are for routing rules. |
+| `PUT /v1/rules/<id>` | `{ "text", "scope", "kind", "agent", "model" }` | Edits a rule in place, with the same body and checks as `POST`. The rule keeps its id, creation time and place in the list, and the updated rule comes back. A field left out is cleared. A company rule is refused with 403, an unknown id with 404. |
 | `DELETE /v1/rules/<id>` | | Removes a rule or a lesson |
 
 Rules are read from `GET /v1/state`. A rule added here is active at once, because the request comes from you; a rule the conductor proposes still goes to a card. See [Rules and lessons](rules-and-lessons.md).

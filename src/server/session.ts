@@ -30,7 +30,7 @@ export function sessionCookie(settings: ServerSettings, token: string, maxAge: n
 /** The content-security-policy of the public listener's pages: only the sites in frameAncestors may frame them. */
 export function pagePolicy(settings: Pick<ServerSettings, "frameAncestors">): string {
   const ancestors = settings.frameAncestors.length > 0 ? settings.frameAncestors.join(" ") : "'none'";
-  return `default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors ${ancestors}`;
+  return `default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; frame-ancestors ${ancestors}`;
 }
 
 /** Whether `key` is one of the server keys, by comparing hashes in constant time against every one, so neither the key nor which one matched shows in the timing. */

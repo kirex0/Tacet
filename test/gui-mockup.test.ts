@@ -243,10 +243,40 @@ test("a phone shows its whole screen, centred, with 12 px around it", () => {
   assert.equal(card.height, 844);
   assert.equal(card.x, (600 - 390 * card.scale) / 2);
   assert.equal(card.y, 12);
-  const narrow = fitFrame({ width: 200, height: 2000 }, "phone", "card");
+  const short = fitFrame({ width: 500, height: 300 }, "phone", "full");
+  assert.equal(short.scale, (300 - 24) / 844, "the height can limit it, in a wide enough stage");
+  const narrow = fitFrame({ width: 200, height: 2000 }, "phone", "full");
   assert.equal(narrow.scale, (200 - 24) / 390, "the width can be the limit too");
   assert.equal(fitFrame({ width: 2000, height: 2000 }, "phone", "card").scale, 1);
   assert.deepEqual(fitFrame({ width: 800, height: 700 }, "phone", "full"), fitFrame({ width: 800, height: 700 }, "phone", "card"), "the same fit in the full window");
+});
+
+test("a phone in a card on a stage narrower than 480 is fitted to the width and scrolls inside its frame", () => {
+  const phone = fitFrame({ width: 340, height: 340 }, "phone", "card");
+  assert.equal(phone.scale, (340 - 24) / 390, "12 px of margin each side");
+  assert.equal(phone.x, 12);
+  assert.equal(phone.y, 12, "anchored at the top with the usual margin");
+  assert.equal(phone.width, 390);
+  assert.equal(phone.height, (340 - 12) / phone.scale, "as tall as the stage allows, so the page scrolls inside it");
+  assert.ok(phone.scale > 0.8, "readable, not 0.37");
+  // A phone window's own stage, which is what showed the problem.
+  assert.ok(fitFrame({ width: 340, height: 340 }, "phone", "card").scale > 2 * ((340 - 24) / 844));
+  // The device frame is still one scrollbar wider than the device, and the fit counts it.
+  const bar = fitFrame({ width: 340, height: 340 }, "phone", "card", 16);
+  assert.equal(bar.width, 406);
+  assert.equal(bar.scale, (340 - 24) / 406);
+  assert.equal(bar.x, 12);
+  // Never scaled up: a stage just under the limit that has room to spare is centred at full size.
+  const roomy = fitFrame({ width: 479, height: 400 }, "phone", "card");
+  assert.equal(roomy.scale, 1);
+  assert.equal(roomy.x, (479 - 390) / 2);
+  assert.equal(roomy.y, 12);
+  // From 480 up, and in the full window, the whole screen is shown as before.
+  assert.equal(fitFrame({ width: 480, height: 420 }, "phone", "card").height, 844);
+  assert.equal(fitFrame({ width: 340, height: 2000 }, "phone", "full").height, 844);
+  assert.equal(fitFrame({ width: 340, height: 2000 }, "phone", "full").scale, (340 - 24) / 390);
+  const zero = fitFrame({ width: 0, height: 0 }, "phone", "card");
+  assert.ok(Number.isFinite(zero.scale) && Number.isFinite(zero.height), "an unmeasured stage gives numbers, not NaN");
 });
 
 test("in the full window a desktop or tablet is scaled to the width less 48, centred, 24 from the top", () => {

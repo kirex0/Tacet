@@ -12,9 +12,23 @@ Notable changes to Tacet. The format follows [Keep a Changelog](https://keepacha
 - An `artifact` tool that lets a worker name a file, or a piece of text, as something it wants you to see.
 - Themes for the terminal UI and the web GUI, with `tacet theme` commands.
 - Hosted mode, switched on by a server settings file (`--server-config` or `TACET_SERVER_CONFIG`) and described in [Hosted mode](docs/hosted-mode.md): a public listener with its own sign-in by site token, pass or redirect, who-did-what on events, and a company layer of MCP servers and rules.
+- Rules can be edited. The Rules screen has an Edit button on each rule that can be removed, with the same fields as adding one, saved with `PUT /rules/:id`. A rule the company fixed has neither Edit nor Remove.
+- Stop on the sidebar's worker rows (on hover and keyboard focus, always shown on a phone) and on each open worker in the Dashboard's Workers now. It asks first ("Stop?") and then does what the worker panel's Stop worker does: the worker writes a summary before it stops.
+- Chat shows Markdown tables, in a box that scrolls sideways on a narrow screen, and `#` to `####` headings.
+- The Dashboard's and the Files screen's empty states say what to do first and have a button to the Conversation screen.
+- A new conversation says what was kept: workers keep running, and the earlier messages are one click away under Show earlier conversation.
 
 ### Fixed
 
+- The page no longer reconnects forever when the gateway stops or its sign-in is gone. It asks the gateway once the stream fails: a refused sign-in goes to the signed-out screen, and no answer shows a banner that the gateway is not running, with worker states dimmed and marked last known. It keeps asking with a gentle backoff and recovers by itself. The signed-out screen also says that `tacet open` and `tacet serve` give a sign-in link.
+- Removing a rule asks "Really remove?" first, as removing a schedule does.
+- A mistyped slash command such as `/frobnicate` is no longer sent to the conductor as chat; the message box says "Unknown command". Text like `/src/app.ts is broken` is still sent.
+- Decision cards (and schedule runs and dashboard items) draw Markdown in their text instead of showing `**name**`.
+- A phone mockup in a narrow chat card is fitted to the card's width and scrolls inside its frame, instead of shrinking the whole screen to about a third of its size.
+- On a phone, the navigation strip fades at the edge that has more to scroll to, and scrolls the current screen's tab into view.
+- A stopped worker's own status reads "Stopped" rather than "Closed". The Dashboard's lane keeps the name Closed.
+- The dropdown arrow image was blocked by the content security policy, so selects showed no arrow.
+- `tacet help` now lists `--worker auto`.
 - A worker that brought the task's merged work into its own branch was shown other workers' files as its changes: in its file list, in the viewer's Changes tab (which then had nothing recorded), in overlap detection and to its reviewer, who reported them as a file ownership violation. What a worker changed is now measured from the newest integration commit it has, and the reviewer is told the same commit.
 - A review that asked for changes kept its item in Needs you after the worker was merged. It now leaves with the merge.
 - "Checks failed on worker X's branch:" ended in nothing when the checks passed but an acceptance condition was not met. It now names the unmet conditions, in the web GUI, the terminal and Needs you.

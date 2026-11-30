@@ -1,6 +1,7 @@
 import { useEffect, useReducer, useState } from "react";
 import type { Appearance, AppearanceState } from "../../src/theme/appearance.ts";
 import type { ThemeFile, ThemeProblem } from "../../src/theme/schema.ts";
+import { decide, probeOf, type Decision, type Link } from "./connection.ts";
 import { clearLegacyChoice, legacyChange, readLegacyChoice } from "./theme.ts";
 import type { Card, ChatBlock, ConductorState, GatewayEvent, ModelSettings, Rule, ScheduleInfo, ScheduleRun, WorkerInfo } from "../../src/core/types.ts";
 
@@ -53,7 +54,7 @@ export async function api<T = unknown>(method: string, path: string, body?: unkn
   return parsed.result as T;
 }
 
-export type Connection = "loading" | "signed-out" | "live" | "reconnecting";
+export type Connection = "loading" | Link;
 
 export function useGateway() {
   const [state, dispatch] = useReducer(reduce, initial);
@@ -64,6 +65,12 @@ export function useGateway() {
   useEffect(() => {
     let source: EventSource | undefined;
     let closed = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    /** Probes in a row since the stream last worked. */
+    let attempt = 0;
+    /** The newest event the stream gave, so a stream opened again asks only for what is after it. */
+    let lastId = 0;
+    let first = true;
     const loadThemes = () => {
       api<ThemeEntry[]>("GET", "/themes")
         .then((list) => {
@@ -72,51 +79,89 @@ export function useGateway() {
         })
         .catch(() => {});
     };
-    api<Settings>("GET", "/state")
-      .then((snapshot) => {
-        if (closed) return;
-        setSettings(snapshot);
-        dispatch({ type: "snapshot", rules: snapshot.rules, models: snapshot.models, schedules: snapshot.schedules });
-        dispatch({ type: "appearance", appearance: snapshot.appearance });
+    const apply = (snapshot: Settings) => {
+      setSettings(snapshot);
+      dispatch({ type: "snapshot", rules: snapshot.rules, models: snapshot.models, schedules: snapshot.schedules });
+      dispatch({ type: "appearance", appearance: snapshot.appearance });
+      loadThemes();
+    };
+    const openStream = () => {
+      source?.close();
+      // EventSource resends the last event id on its own reconnects, so nothing is missed or repeated.
+      source = new EventSource(`/v1/events?after=${lastId}`);
+      source.onopen = () => {
+        attempt = 0;
+        clearTimeout(timer);
+        setConnection("live");
+      };
+      source.onerror = () => {
+        // A reconnect replays what was missed; that is history too, until the stream says it is done.
+        dispatch({ type: "ready", ready: false });
+        // The browser does not say why. Ask a signed-in route, once now and then on a backoff, until the stream is back.
+        clearTimeout(timer);
+        probe();
+      };
+      // Appearance is a named event with no id: it is sent on connect and on every change, and does not come through onmessage.
+      source.addEventListener("appearance", (message) => {
+        const { note, ...next } = JSON.parse((message as MessageEvent<string>).data) as AppearanceState & { note?: string };
+        dispatch({ type: "appearance", appearance: next });
+        if (note) dispatch({ type: "note", text: note, at: new Date().toISOString() });
+        // Theme files are added, changed and removed while the page is open, and the gateway tells us every time: read the list again.
         loadThemes();
-        // Choices made in this browser before themes moved to the gateway are sent once and then forgotten.
-        // Only fields the gateway still has at their defaults, so a stale browser never overwrites a later choice.
-        const change = legacyChange(readLegacyChoice(), snapshot.appearance.appearance);
-        if (!change) clearLegacyChoice();
-        else api("PUT", "/appearance", change).then(clearLegacyChoice, () => {});
-        // Runs are not in the snapshot: load each schedule's history once; events keep it current after that.
-        for (const schedule of snapshot.schedules) {
-          api<ScheduleRun[]>("GET", `/schedules/${encodeURIComponent(schedule.name)}/runs`)
-            .then((runs) => !closed && dispatch({ type: "runs", name: schedule.name, runs }))
-            .catch(() => {});
-        }
-        // EventSource resends the last event id on reconnect, so nothing is missed or repeated.
-        source = new EventSource("/v1/events?after=0");
-        source.onopen = () => setConnection("live");
-        source.onerror = () => {
-          setConnection("reconnecting");
-          // A reconnect replays what was missed; that is history too, until the stream says it is done.
-          dispatch({ type: "ready", ready: false });
-        };
-        // Appearance is a named event with no id: it is sent on connect and on every change, and does not come through onmessage.
-        source.addEventListener("appearance", (message) => {
-          const { note, ...next } = JSON.parse((message as MessageEvent<string>).data) as AppearanceState & { note?: string };
-          dispatch({ type: "appearance", appearance: next });
-          if (note) dispatch({ type: "note", text: note, at: new Date().toISOString() });
-          // Theme files are added, changed and removed while the page is open, and the gateway tells us every time: read the list again.
-          loadThemes();
-        });
-        // Sent once the stored events have all been replayed; it is not an event and has no id.
-        source.addEventListener("ready", () => dispatch({ type: "ready", ready: true }));
-        source.onmessage = (message) => {
-          const event = JSON.parse(message.data) as GatewayEvent;
-          dispatch({ type: "event", event });
-          if (event.type === "card.raised") notify(event);
-        };
-      })
-      .catch((error: { status?: number }) => setConnection(error.status === 401 ? "signed-out" : "reconnecting"));
+      });
+      // Sent once the stored events have all been replayed; it is not an event and has no id.
+      source.addEventListener("ready", () => dispatch({ type: "ready", ready: true }));
+      source.onmessage = (message) => {
+        const event = JSON.parse(message.data) as GatewayEvent;
+        lastId = Math.max(lastId, event.seq);
+        dispatch({ type: "event", event });
+        if (event.type === "card.raised") notify(event);
+      };
+    };
+    /** Asks the gateway one thing the page already asks at load, and acts on what the answer says. */
+    const probe = () => {
+      attempt++;
+      api<Settings>("GET", "/state").then(
+        (snapshot) => {
+          // The stream came back while this was in flight: nothing to decide.
+          if (closed || source?.readyState === EventSource.OPEN) return;
+          if (first) return start(snapshot);
+          apply(snapshot);
+          settle(decide("ok", attempt, source?.readyState === EventSource.CLOSED));
+        },
+        (failure: { status?: number }) => {
+          if (closed || source?.readyState === EventSource.OPEN) return;
+          settle(decide(probeOf(failure), attempt, false));
+        },
+      );
+    };
+    const settle = (decision: Decision) => {
+      setConnection(decision.link);
+      if (decision.reopen) openStream();
+      clearTimeout(timer);
+      if (decision.retryMs !== null) timer = setTimeout(probe, decision.retryMs);
+    };
+    const start = (snapshot: Settings) => {
+      first = false;
+      apply(snapshot);
+      // Choices made in this browser before themes moved to the gateway are sent once and then forgotten.
+      // Only fields the gateway still has at their defaults, so a stale browser never overwrites a later choice.
+      const change = legacyChange(readLegacyChoice(), snapshot.appearance.appearance);
+      if (!change) clearLegacyChoice();
+      else api("PUT", "/appearance", change).then(clearLegacyChoice, () => {});
+      // Runs are not in the snapshot: load each schedule's history once; events keep it current after that.
+      for (const schedule of snapshot.schedules) {
+        api<ScheduleRun[]>("GET", `/schedules/${encodeURIComponent(schedule.name)}/runs`)
+          .then((runs) => !closed && dispatch({ type: "runs", name: schedule.name, runs }))
+          .catch(() => {});
+      }
+      attempt = 0;
+      openStream();
+    };
+    probe();
     return () => {
       closed = true;
+      clearTimeout(timer);
       source?.close();
     };
   }, []);

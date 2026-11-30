@@ -17,6 +17,11 @@ function inline(text: string): ReactNode[] {
   });
 }
 
+/** Bold and inline code, for a line that sits inside something else (a card's heading, a table cell). */
+export function Inline({ text }: { text: string }) {
+  return <>{inline(text)}</>;
+}
+
 /** Copies `text` and says so for a moment. */
 export function CopyButton({ text, label = "Copy code" }: { text: string; label?: string }) {
   const [copied, setCopied] = useState(false);
@@ -65,6 +70,37 @@ export function CodeFrame({ text, children }: { text: string; children?: ReactNo
 
 function proseBlock(block: ProseBlock, key: number): ReactNode {
   if (block.type === "paragraph") return <p key={key}>{inline(block.text)}</p>;
+  // Modest on purpose: a heading in a reply is a label for what follows, not the title of the page.
+  if (block.type === "heading") return <div key={key} className="prose-heading" role="heading" aria-level={block.level + 2} data-level={block.level}>{inline(block.text)}</div>;
+  if (block.type === "table") {
+    return (
+      // Scrolls inside its own box on a narrow screen, and is focusable so the keyboard can scroll it.
+      <div key={key} className="prose-table" role="region" aria-label="Table" tabIndex={0}>
+        <table>
+          <thead>
+            <tr>
+              {block.header.map((cell, c) => (
+                <th key={c} scope="col" style={block.align[c] ? { textAlign: block.align[c] } : undefined}>
+                  {inline(cell)}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {block.rows.map((row, r) => (
+              <tr key={r}>
+                {row.map((cell, c) => (
+                  <td key={c} style={block.align[c] ? { textAlign: block.align[c] } : undefined}>
+                    {inline(cell)}
+                  </td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    );
+  }
   if (block.type === "code") return <CodeFrame key={key} text={block.text} />;
   const items = block.items.map((item, index) => (
     // An item that is one paragraph is drawn as its text, so a plain list stays tight.
@@ -79,7 +115,7 @@ function proseBlock(block: ProseBlock, key: number): ReactNode {
   );
 }
 
-/** The Markdown agents actually use in chat: paragraphs, lists, fenced code, bold and inline code. */
+/** The Markdown agents actually use in chat: paragraphs, headings, tables, lists, fenced code, bold and inline code. */
 export function Prose({ text }: { text: string }) {
   const blocks = useMemo(() => parseProse(text), [text]);
   return <div className="prose">{blocks.map(proseBlock)}</div>;

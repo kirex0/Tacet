@@ -18,6 +18,13 @@ function loadWorkflows(): Promise<Workflows> {
   return asked;
 }
 
+/** The workflows once they are read, or undefined when they cannot be: the caller then cannot tell a mistyped command from one of them. */
+export const knownWorkflows = (): Promise<Workflows["workflows"] | undefined> =>
+  loadWorkflows().then(
+    (loaded) => loaded.workflows,
+    () => undefined,
+  );
+
 /** Empty until they arrive; Tacet's own commands are listed without them in the meantime. */
 export function useWorkflows(wanted: boolean): Workflows {
   const [read, setRead] = useState<Workflows>({ workflows: [], agent: null });

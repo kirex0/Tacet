@@ -53,7 +53,7 @@ test("doingNow shows the report's first line once a worker has stopped", () => {
   const long = { ...report, summary: "a".repeat(200) };
   assert.equal(doingNow(worker({ state: "stopped", lastReport: long })), `${"a".repeat(120)}…`);
   assert.equal(doingNow(worker({ state: "failed", error: "boom" })), "boom");
-  assert.equal(doingNow(worker({ state: "stopped" })), "Closed");
+  assert.equal(doingNow(worker({ state: "stopped" })), "Stopped");
   assert.equal(doingNow(worker({ state: "failed" })), "Failed");
 });
 

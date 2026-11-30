@@ -1328,6 +1328,10 @@ a.block-link:hover {
 .decision-head p {
   white-space: pre-wrap;
 }
+.decision-head .prose {
+  color: var(--text-2);
+  margin-top: 3px;
+}
 .decision-head p:empty {
   display: none;
 }
@@ -2099,6 +2103,11 @@ button.command-line[data-expanded="false"] code {
   overflow: hidden;
   overflow-wrap: anywhere;
 }
+.needs-main .prose {
+  margin-top: 2px;
+  font-size: 13.5px;
+  color: var(--text-2);
+}
 .needs-main .error {
   margin-top: 8px;
 }
@@ -2255,6 +2264,179 @@ button.command-line[data-expanded="false"] code {
 .gate p {
   color: var(--text-2);
 }
+.gate p + p {
+  margin-top: 10px;
+}
+
+/* ---- the link to the gateway -------------------------------------------- */
+
+/* Across the top of the stage while the page cannot reach the gateway: a plain sentence, not a small word in a corner. */
+.link-banner {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 12px;
+  padding: 10px 20px;
+  font-size: 13.5px;
+  color: var(--text-2);
+  background: var(--neutral-tint);
+  border-bottom: 1px solid var(--border);
+}
+.link-banner strong {
+  color: var(--text);
+  font-weight: 600;
+}
+.link-banner[data-link="down"] {
+  background: var(--red-tint);
+  border-left: 3px solid var(--red);
+}
+/* What is shown for workers then is the last the gateway said: the status is dimmed and says so. */
+.last-known {
+  margin-top: -6px;
+  font-size: 12px;
+  color: var(--text-3);
+}
+.shell[data-link="down"] .worker .dot,
+.shell[data-link="down"] .worker .glyph,
+.shell[data-link="down"] .worker-phase,
+.shell[data-link="down"] .work .dot,
+.shell[data-link="down"] .work-doing {
+  opacity: 0.45;
+}
+
+/* ---- stopping a worker where it is listed -------------------------------- */
+
+/* A question and its Cancel: used for Remove too. */
+.confirm-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.stop-error {
+  font-size: 12px;
+}
+.worker-row {
+  position: relative;
+}
+.worker-row .confirm-action button,
+.work-item .confirm-action button {
+  padding: 3px 10px;
+  font-size: 12.5px;
+}
+/* In the sidebar: over the row's right end while it is hovered or holds focus, so it never moves the list. */
+.worker-row > .confirm-action:not([data-confirming]) {
+  position: absolute;
+  right: -2px;
+  top: 50%;
+  transform: translateY(-50%);
+  opacity: 0;
+  background: var(--hover);
+  border-radius: 10px;
+}
+.worker-row:hover > .confirm-action:not([data-confirming]),
+.worker-row:focus-within > .confirm-action:not([data-confirming]) {
+  opacity: 1;
+}
+.worker-row > .confirm-action[data-confirming] {
+  display: flex;
+  justify-content: flex-end;
+  padding: 2px 0 6px;
+}
+.worker-row > .stop-error {
+  display: block;
+  padding: 0 0 6px;
+}
+/* On the Dashboard's worker cards: in the card's top right, and its question below the card. */
+.work-item {
+  position: relative;
+  margin-bottom: 10px;
+}
+.work-item .work {
+  margin-bottom: 0;
+}
+.work-item > .confirm-action:not([data-confirming]) {
+  position: absolute;
+  top: 9px;
+  right: 12px;
+}
+.work-item[data-stoppable] .work-head {
+  padding-right: 68px;
+}
+.work-item > .confirm-action[data-confirming] {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 6px;
+}
+.row-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.card.empty p + .ghost {
+  margin-top: 12px;
+}
+
+/* ---- headings and tables in chat ---------------------------------------- */
+
+/* A heading in a reply labels what follows; it is not a page title. */
+.prose .prose-heading {
+  font-weight: 650;
+  line-height: 1.35;
+  letter-spacing: -0.005em;
+}
+.prose .prose-heading[data-level="1"] {
+  font-size: 1.14em;
+}
+.prose .prose-heading[data-level="2"] {
+  font-size: 1.07em;
+}
+.prose .prose-heading[data-level="3"] {
+  font-size: 1em;
+}
+.prose .prose-heading[data-level="4"] {
+  font-size: 0.95em;
+  color: var(--text-2);
+}
+.prose > .prose-heading:not(:first-child) {
+  margin-top: 1em;
+}
+.prose-table {
+  overflow-x: auto;
+  max-width: 100%;
+  border: 1px solid var(--border);
+  border-radius: var(--r-control);
+}
+.prose-table table {
+  border-collapse: collapse;
+  font-size: 0.93em;
+  min-width: 100%;
+}
+.prose-table th,
+.prose-table td {
+  text-align: left;
+  vertical-align: top;
+  padding: 7px 12px;
+  /* Cells keep their words on one line until they must wrap, so a wide table scrolls rather than folds into a column of fragments. */
+  min-width: 72px;
+  overflow-wrap: normal;
+}
+.prose-table th {
+  font-weight: 600;
+  font-size: 0.9em;
+  color: var(--text-2);
+  background: var(--neutral-tint);
+  white-space: nowrap;
+}
+.prose-table td {
+  border-top: 1px solid var(--border);
+}
+.welcome .welcome-kept {
+  margin-top: 10px;
+  font-size: 13.5px;
+  color: var(--text-3);
+}
 
 /* ---- narrow screens ----------------------------------------------------- */
 
@@ -2304,12 +2486,42 @@ button.command-line[data-expanded="false"] code {
   .conductor-status strong {
     display: none;
   }
+  .nav-wrap {
+    order: 3;
+    width: 100%;
+  }
   nav {
     flex-direction: row;
-    order: 3;
     width: 100%;
     overflow-x: auto;
     gap: 4px;
+  }
+  /* The strip has no scrollbar, so each side with more to reach fades out, and it shows where there is more. */
+  .nav-wrap {
+    position: relative;
+  }
+  .nav-wrap::before,
+  .nav-wrap::after {
+    content: "";
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    width: 36px;
+    z-index: 1;
+    pointer-events: none;
+    opacity: 0;
+  }
+  .nav-wrap::before {
+    left: 0;
+    background: linear-gradient(to right, var(--bg), transparent);
+  }
+  .nav-wrap::after {
+    right: 0;
+    background: linear-gradient(to left, var(--bg), transparent);
+  }
+  .nav-wrap[data-more-start]::before,
+  .nav-wrap[data-more-end]::after {
+    opacity: 1;
   }
   .nav {
     width: auto;
@@ -2332,6 +2544,30 @@ button.command-line[data-expanded="false"] code {
   .worker {
     width: 100%;
     margin-left: 0;
+  }
+  /* No hover on a phone: the stop control is always there, beside the row, and its question takes a line of its own. */
+  .worker-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+  }
+  .worker-row > .worker {
+    flex: 1 1 0;
+    width: auto;
+    min-width: 0;
+  }
+  .worker-row > .confirm-action:not([data-confirming]) {
+    position: static;
+    transform: none;
+    opacity: 1;
+    background: none;
+  }
+  .worker-row > .confirm-action[data-confirming],
+  .worker-row > .stop-error {
+    flex-basis: 100%;
+  }
+  .link-banner {
+    padding: 10px 16px;
   }
   .column {
     padding: 20px 16px 14px;

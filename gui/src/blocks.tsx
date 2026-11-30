@@ -3,7 +3,7 @@ import type { ChatBlock, WorkerInfo } from "../../src/core/types.ts";
 import { contentUrl, fileName, previewKind } from "./files.ts";
 import { FullView, MockupCard, PageFrame, useExpand, type MockupLive } from "./mockup.tsx";
 import { frameKey } from "./mockup.ts";
-import { Icon, PHASE_LABEL, phaseOf, StatusDot, Tile } from "./parts.tsx";
+import { Icon, phaseOf, STATUS_LABEL, StatusDot, Tile } from "./parts.tsx";
 
 const Mermaid = lazy(() => import("./markdown.tsx").then((module) => ({ default: module.Mermaid })));
 
@@ -39,7 +39,7 @@ function Workers({ block, workers, onOpen }: { block: BlockOf<"workers">; worker
               <li key={worker.id} className="block-worker" data-phase={phase}>
                 <StatusDot phase={phase} />
                 <span className="block-main">{worker.agent}</span>
-                <span className="worker-phase">{PHASE_LABEL[phase]}</span>
+                <span className="worker-phase">{STATUS_LABEL[phase]}</span>
                 <button className="ghost" onClick={() => onOpen(worker.id)} aria-label={`Open ${worker.agent} worker on ${worker.taskId}`}>
                   Open
                 </button>
