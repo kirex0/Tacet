@@ -94,6 +94,11 @@ export function contextShare(usage?: WorkerUsage): number | undefined {
   return Math.round((usage.contextUsed / usage.contextSize) * 100);
 }
 
+/** Attention items whose detail is quoted text, not prose: shown as it is, never through the Markdown renderer. */
+export function isPlainDetail(kind: AttentionItem["kind"]): boolean {
+  return kind === "checks_changed";
+}
+
 /** What the "Ask the conductor" button sends for an item. It goes as the human's message, so the worker's words are quoted as its own. */
 export function askText(item: AttentionItem): string {
   if (item.kind === "failed") {

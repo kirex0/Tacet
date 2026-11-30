@@ -172,12 +172,12 @@ export function ConfirmButton({ label, ask, name, busy, onConfirm }: { label: st
  * Stop, as the worker's panel does it: the worker is asked for a summary first. Two steps, so it is never one slip.
  * A worker that is already stopping has the panel's "Stop now"; there is nothing more to ask here.
  */
-export function StopWorker({ worker }: { worker: Pick<WorkerInfo, "id" | "taskId" | "agent" | "state" | "stopping"> }) {
+export function StopWorker({ worker, label }: { worker: Pick<WorkerInfo, "id" | "taskId" | "agent" | "state" | "stopping">; /** The worker's label, so the control says which of several workers on one task it stops. */ label?: string }) {
   const { error, busy, run } = useAction();
   if (worker.state === "stopped" || worker.state === "failed" || worker.stopping) return null;
   return (
     <>
-      <ConfirmButton label="Stop" ask="Stop?" name={`worker on ${worker.taskId} (${worker.agent})`} busy={busy} onConfirm={() => run(api("POST", `/workers/${worker.id}/stop`, {}))} />
+      <ConfirmButton label="Stop" ask="Stop?" name={`worker${label ? ` ${label}` : ""} on ${worker.taskId} (${worker.agent})`} busy={busy} onConfirm={() => run(api("POST", `/workers/${worker.id}/stop`, {}))} />
       {error && <span className="error stop-error">{error}</span>}
     </>
   );

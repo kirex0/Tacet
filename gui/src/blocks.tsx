@@ -4,6 +4,7 @@ import { contentUrl, fileName, previewKind } from "./files.ts";
 import { FullView, MockupCard, PageFrame, useExpand, type MockupLive } from "./mockup.tsx";
 import { frameKey } from "./mockup.ts";
 import { Icon, phaseOf, STATUS_LABEL, StatusDot, Tile } from "./parts.tsx";
+import { nameSpoken, workerName } from "./worker-name.ts";
 
 const Mermaid = lazy(() => import("./markdown.tsx").then((module) => ({ default: module.Mermaid })));
 
@@ -35,12 +36,16 @@ function Workers({ block, workers, onOpen }: { block: BlockOf<"workers">; worker
         <ul className="block-rows">
           {rows.map((worker) => {
             const phase = phaseOf(worker);
+            const name = workerName(worker, workers);
             return (
               <li key={worker.id} className="block-worker" data-phase={phase}>
                 <StatusDot phase={phase} />
-                <span className="block-main">{worker.agent}</span>
+                <span className="block-main">
+                  {name.label ?? name.agent}
+                  {name.label && <span className="quiet"> · {name.agent}</span>}
+                </span>
                 <span className="worker-phase">{STATUS_LABEL[phase]}</span>
-                <button className="ghost" onClick={() => onOpen(worker.id)} aria-label={`Open ${worker.agent} worker on ${worker.taskId}`}>
+                <button className="ghost" onClick={() => onOpen(worker.id)} aria-label={`Open ${nameSpoken(name)} worker on ${worker.taskId}`}>
                   Open
                 </button>
               </li>

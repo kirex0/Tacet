@@ -30,6 +30,7 @@ One list, oldest first. It cannot be hidden. Each row has its own actions.
 | A worker that may be stuck | Open it, or stop it |
 | A worker that failed and was not handed on to another agent | Open it, or ask the conductor what it suggests |
 | Checks still failing on a worker's branch | Open the worker |
+| A worker that changed what a check runs, such as the `test` script in `package.json` (the checks may still pass) | Open the worker |
 | A review that asked for changes or gave no clear verdict | Open the worker |
 | Two workers that changed the same files | Open either |
 | A pull request whose checks fail, or that is ready to merge | Open the pull request |
@@ -48,7 +49,7 @@ A card leaves when it is answered. Cards are never dismissed.
 
 Every other item is worked out from the state of your workers, pull requests, schedules and tasks, and that state does not reset on its own: a failed worker stays failed. So an item leaves in one of three ways:
 
-1. **It is resolved.** What raised it changes: the worker is handed on, the checks pass, the review is redone, the worker is merged (which also clears its review), the pull request merges. Overlapping files count only while neither worker's changes are merged and neither task is archived or landed. A task landing clears nothing else: a failed worker on a landed task stays until you archive the task or dismiss it.
+1. **It is resolved.** What raised it changes: the worker is handed on, the checks pass (a later check run that shows no such change also clears the item about a changed check), the review is redone, the worker is merged (which also clears its review), the pull request merges. Overlapping files count only while neither worker's changes are merged and neither task is archived or landed. A task landing clears nothing else: a failed worker on a landed task stays until you archive the task or dismiss it.
 2. **Its task is archived.** Archiving says you are done with a task, whatever state it is in. Its items leave Needs you.
 3. **You dismiss it.** Every item that is not a card has **Dismiss**. A dismissal is kept against the item and the state that raised it, such as the time of the failure or the check run. If the same thing goes wrong again later, the item comes back.
 

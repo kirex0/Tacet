@@ -19,6 +19,9 @@ import { canRemoveRule, ruleLabel } from "./rules.ts";
 import { api, useGateway, type Line, type Settings, type State, type ThemeEntry } from "./store.ts";
 import { AppearanceSection, brokenNote, NO_PREVIEW, useAppearance, type Preview } from "./appearance.tsx";
 import { ConductorStatus } from "./mascot.tsx";
+import { nameLine, workerName } from "./worker-name.ts";
+import { TurnLine } from "./turn-status.tsx";
+import { changedCheckPhrase } from "../../src/core/verification.ts";
 import { MotionContext, SceneBand, WorkerGlyph } from "./scene.tsx";
 import type { AppearanceState, Appearance } from "../../src/theme/appearance.ts";
 import { calmActive } from "../../src/theme/motion.ts";
@@ -148,7 +151,7 @@ export function App() {
         />
 
         <footer className="side-foot">
-          <ConductorStatus workers={state.workers} conductor={state.conductor} tool={state.conductorTool} bowAt={state.bowAt} connected={connection === "live"} down={connection === "down"} ready={state.ready} lines={state.lines} cards={state.cards} streaming={state.streaming} />
+          <ConductorStatus workers={state.workers} conductor={state.conductor} tool={state.conductorTool} turn={state.conductorTurn} bowAt={state.bowAt} connected={connection === "live"} down={connection === "down"} ready={state.ready} lines={state.lines} cards={state.cards} streaming={state.streaming} />
           <button className="icon-button" onClick={switchMode} aria-label={`Switch to ${mode === "dark" ? "light" : "dark"} mode`}>
             <Icon name={mode === "dark" ? "sun" : "moon"} />
           </button>
@@ -170,6 +173,7 @@ export function App() {
         )}
         {view === "conversation" && <Conversation
             state={state}
+            linked={connection === "live"}
             models={state.models ?? settings.models}
             workers={workers}
             schedules={state.schedules}
@@ -266,6 +270,7 @@ function Gate({ title, children }: { title: string; children?: ReactNode }) {
 }
 
 function WorkerList({ workers, selected, lastKnown, onSelect }: { workers: WorkerInfo[]; selected: string | null; /** The gateway is not running: the states shown are the last it said. */ lastKnown: boolean; onSelect: (id: string) => void }) {
+  const byId = useMemo(() => Object.fromEntries(workers.map((worker) => [worker.id, worker])), [workers]);
   const tasks = useMemo(() => {
     const byTask = new Map<string, WorkerInfo[]>();
     for (const worker of workers) byTask.set(worker.taskId, [...(byTask.get(worker.taskId) ?? []), worker]);
@@ -284,18 +289,22 @@ function WorkerList({ workers, selected, lastKnown, onSelect }: { workers: Worke
           <div className="task-name">{task}</div>
           {list.map((worker) => {
             const phase = phaseOf(worker);
+            const name = workerName(worker, byId);
             return (
               // The stop control sits beside the row's button, not in it: a button cannot hold a button.
               <div key={worker.id} className="worker-row">
                 <button className="worker" aria-pressed={selected === worker.id} data-phase={phase} onClick={() => onSelect(worker.id)}>
                   <StatusDot phase={phase} />
-                  <span className="worker-name">
-                    {worker.agent}
+                  <span className="worker-name" title={nameLine(name)}>
+                    <span className="worker-text">
+                      <span className="worker-label">{name.label ?? name.agent}</span>
+                      {name.label && <span className="worker-agent">{name.agent}</span>}
+                    </span>
                     <WorkerGlyph worker={worker} />
                   </span>
                   <span className="worker-phase">{worker.stopping ? "Stopping" : worker.stuck ? "Stuck?" : worker.verification?.status === "running" ? "Checking" : STATUS_LABEL[phase]}</span>
                 </button>
-                {!lastKnown && <StopWorker worker={worker} />}
+                {!lastKnown && <StopWorker worker={worker} label={name.label} />}
               </div>
             );
           })}
@@ -321,8 +330,11 @@ function Conversation({
   onView,
   onOpenWorker,
   onOpenFile,
+  linked,
 }: {
   state: State;
+  /** The page is in touch with the gateway: only then does a turn's clock mean anything. */
+  linked: boolean;
   models: ModelSettings;
   workers: WorkerInfo[];
   schedules: ScheduleInfo[];
@@ -377,6 +389,8 @@ function Conversation({
   }, [first]);
 
   const thinking = state.conductor === "thinking" || state.conductor === "starting";
+  // Nothing counts as live until the stream has replayed everything stored, and not while the gateway is out of reach.
+  const turn = linked && state.ready && state.conductor === "thinking" ? state.conductorTurn : null;
   const slash = text.startsWith("/");
   const flows = useWorkflows(slash);
   const conductorProfile = models.conductor.profile;
@@ -752,6 +766,11 @@ function Conversation({
                       <strong>Conductor</strong>
                     </div>
                     <Prose text={state.streaming} />
+                    {turn && (
+                      <div className="typing turn-line">
+                        <TurnLine turn={turn} />
+                      </div>
+                    )}
                   </div>
                 </li>
               ) : thinking ? (
@@ -764,6 +783,7 @@ function Conversation({
                     <span />
                     <span />
                     {state.conductorTool && <em>{state.conductorTool.replace(/_/g, " ")}</em>}
+                    {turn && <TurnLine turn={turn} />}
                   </div>
                 </li>
               ) : null}
@@ -852,6 +872,7 @@ function Inspector({
   const [text, setText] = useState("");
   const { error, run } = useAction();
   const phase = phaseOf(worker);
+  const name = workerName(worker, state.workers);
   // From the gateway state, not the phase: a worker stopped after reporting done reads as reported but takes no more messages.
   const open = worker.state !== "stopped" && worker.state !== "failed";
 
@@ -875,14 +896,19 @@ function Inspector({
 
   const usage = worker.usage;
   return (
-    <aside className="inspector" aria-label={`Worker on ${worker.taskId}`}>
+    <aside className="inspector" aria-label={`Worker${name.label ? ` ${name.label}` : ""} on ${worker.taskId}`}>
       <header>
         <Tile tone={PHASE_TONE[phase]}>
           <Icon name="agent" size={22} />
         </Tile>
         <div>
           <div className="label">{worker.stopping ? "Stopping · writing its summary" : STATUS_LABEL[phase]}</div>
-          <h2>{worker.taskId}</h2>
+          <h2>{name.label ?? worker.taskId}</h2>
+          {name.label && (
+            <div className="quiet inspector-sub">
+              {worker.taskId} · {name.agent}
+            </div>
+          )}
         </div>
         <button className="icon-button" onClick={onClose} aria-label="Close worker details">
           <Icon name="close" />
@@ -916,6 +942,12 @@ function Inspector({
         {worker.error && <p className="error block">{worker.error}</p>}
 
         <dl className="card facts">
+          {name.label && (
+            <>
+              <dt>Label</dt>
+              <dd>{name.label}</dd>
+            </>
+          )}
           <dt>Agent</dt>
           <dd>
             {worker.agent}
@@ -1027,6 +1059,19 @@ function Inspector({
                 </li>
               )}
             </ul>
+            {worker.verification.changedChecks && worker.verification.changedChecks.length > 0 && (
+              // Information, not a failure: the checks may pass while running less than they did. Script text is shown as typed.
+              <div className="card checks-changed" role="note">
+                <strong>This worker changed what {worker.verification.changedChecks.length === 1 ? "a check runs" : "some checks run"}</strong>
+                <ul>
+                  {worker.verification.changedChecks.map((c) => (
+                    <li key={c.name}>
+                      <span className="mono">{changedCheckPhrase(c)}</span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
             {worker.verification.checks
               .filter((check) => !check.passed)
               .map((check) => (

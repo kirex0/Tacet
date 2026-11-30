@@ -3,6 +3,7 @@
  * fitted into its stage, and what the card has seen arrive. See design/2026-11-27-mockup-card.md.
  */
 import type { WorkerFile, WorkerInfo } from "../../src/core/types.js";
+import { formatClock } from "../../src/tui/clock.js";
 import { previewKind } from "./files.js";
 import { phaseOf } from "./phase.js";
 
@@ -129,13 +130,8 @@ export function stripSince(kind: CardKind, chain: readonly WorkerInfo[], turnSta
   return newest ? (turnStarts[newest.id] ?? newest.startedAt) : undefined;
 }
 
-/** `m:ss`, and `h:mm:ss` from an hour. */
-export function formatClock(seconds: number): string {
-  const total = Number.isFinite(seconds) ? Math.max(0, Math.floor(seconds)) : 0;
-  const s = String(total % 60).padStart(2, "0");
-  if (total < 3600) return `${Math.floor(total / 60)}:${s}`;
-  return `${Math.floor(total / 3600)}:${String(Math.floor((total % 3600) / 60)).padStart(2, "0")}:${s}`;
-}
+// `m:ss`, and `h:mm:ss` from an hour. It lives beside the terminal UI's code, which uses it too.
+export { formatClock };
 
 /** The time since `since` (an ISO time), as the strip shows it. */
 export const elapsed = (since: string | undefined, now: number): string => formatClock(since ? (now - Date.parse(since)) / 1000 : 0);

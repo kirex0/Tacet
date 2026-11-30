@@ -127,7 +127,7 @@ test("two running workers that change the same file are reported to the conducto
   writeFileSync(join(b.cwd, "api.ts"), "export const api = 3;\n");
   await until(() => /have both changed/.test(told()), "the conductor to be told");
   const [first, second] = [a.id, b.id].sort();
-  assert.match(told(), new RegExp(`\\[tacet\\] Workers (${a.id} and ${b.id}|${b.id} and ${a.id}) on task APP-1 have both changed the same file: api\\.ts\\. Merging both will conflict`));
+  assert.match(told(), new RegExp(`\\[tacet\\] Workers (${a.id}( \\(.+?\\))? and ${b.id}( \\(.+?\\))?|${b.id}( \\(.+?\\))? and ${a.id}( \\(.+?\\))?) on task APP-1 have both changed the same file: api\\.ts\\. Merging both will conflict`));
   assert.deepEqual(overlapsOf(a.id), [{ with: b.id, files: ["api.ts"] }]);
   assert.deepEqual(overlapsOf(b.id), [{ with: a.id, files: ["api.ts"] }]);
   assert.ok(first && second);
@@ -184,7 +184,7 @@ test("workers on different tasks in the same file are reported as a conflict bet
   writeFileSync(join(a.cwd, "api.ts"), "export const api = 2;\n");
   writeFileSync(join(b.cwd, "api.ts"), "export const api = 3;\n");
   await until(() => /have both changed/.test(told()), "the conductor to be told");
-  assert.match(told(), /\(task (APP-4|WEB-9)\) and worker \w+ \(task (APP-4|WEB-9)\) have both changed the same file: api\.ts\. The two tasks will conflict/);
+  assert.match(told(), /\(task (APP-4|WEB-9)\) and worker \w+( \(.+?\))? \(task (APP-4|WEB-9)\) have both changed the same file: api\.ts\. The two tasks will conflict/);
 });
 
 test("a stopped worker whose work is kept still counts; one with nothing left does not", async () => {

@@ -4,7 +4,7 @@
 import type { AppearanceState } from "../../src/theme/appearance.js";
 import { bowsOn } from "../../src/theme/mascot.js";
 import { displayState } from "../../src/theme/states.js";
-import { failedLine } from "../../src/core/verification.js";
+import { changedChecksLine, failedLine, passedLine } from "../../src/core/verification.js";
 import { refreshesOn, type Refresh } from "./dashboard.js";
 import { foldStep, type Step } from "./steps.js";
 import type { Card, ChatBlock, ConductorState, GatewayEvent, ModelSettings, Rule, ScheduleInfo, ScheduleRun, WorkerInfo, WorkerReport } from "../../src/core/types.js";
@@ -21,6 +21,13 @@ export interface State {
   streaming: string;
   conductor: ConductorState;
   conductorTool: string;
+  /**
+   * The conductor's current turn: when it began (the `conductor.state` event that moved it to thinking) and when it last showed
+   * any sign of life (a state change, a tool, or text). Null while it is not thinking. Replayed with the rest, so a reload rebuilds it.
+   */
+  conductorTurn: { startedAt: string; lastActivityAt: string } | null;
+  /** The `at` of the verification whose changed-checks line each worker already has in the chat, so a re-sent one adds nothing. */
+  changedNoted: Record<string, string>;
   workers: Record<string, WorkerInfo>;
   tools: Record<string, Step[]>;
   cards: Card[];
@@ -67,6 +74,8 @@ export const initial: State = {
   streaming: "",
   conductor: "idle",
   conductorTool: "",
+  conductorTurn: null,
+  changedNoted: {},
   workers: {},
   tools: {},
   cards: [],
@@ -119,6 +128,8 @@ export function reduce(state: State, action: Action): State {
   const next = { ...state, lastSeq: event.seq, refresh };
   const info = (text: string): Line[] => [...state.lines, { seq: event.seq, at: event.at, who: "info" as const, text }].slice(-1000);
   const put = (worker: WorkerInfo) => ({ ...state.workers, [worker.id]: worker });
+  /** The turn, given a sign of life now. Nothing is added to a turn that is not running. */
+  const alive = (): State["conductorTurn"] => (state.conductorTurn ? { ...state.conductorTurn, lastActivityAt: event.at } : null);
   // A worker that reaches done or failed after the page is live gets a short flourish; history never does.
   const finished = (worker: WorkerInfo) => {
     const before = state.workers[worker.id];
@@ -144,18 +155,25 @@ export function reduce(state: State, action: Action): State {
         ...next,
         streaming: event.from === "conductor" ? "" : state.streaming,
         conductorTool: "",
+        conductorTurn: event.from === "conductor" ? alive() : state.conductorTurn,
         lines: [...state.lines, { seq: event.seq, at: event.at, who: event.from === "human" ? ("you" as const) : ("conductor" as const), text: event.text }].slice(-1000),
       };
     case "chat.delta":
-      return { ...next, streaming: state.streaming + event.text };
+      return { ...next, streaming: state.streaming + event.text, conductorTurn: alive() };
     case "chat.block":
       return { ...next, lines: [...state.lines, { seq: event.seq, at: event.at, who: "block" as const, block: event.block }].slice(-1000) };
     case "chat.cleared":
       return { ...next, streaming: "", conductorTool: "", lines: [...state.lines, { seq: event.seq, at: event.at, who: "divider" as const }].slice(-1000) };
     case "conductor.state":
-      return { ...next, conductor: event.state, conductorTool: event.state === "thinking" ? state.conductorTool : "" };
+      return {
+        ...next,
+        conductor: event.state,
+        conductorTool: event.state === "thinking" ? state.conductorTool : "",
+        // A turn begins when the conductor moves into thinking from anything else; thinking again is more of the same turn.
+        conductorTurn: event.state !== "thinking" ? null : state.conductorTurn && state.conductor === "thinking" ? alive() : { startedAt: event.at, lastActivityAt: event.at },
+      };
     case "conductor.tool":
-      return { ...next, conductorTool: event.title.replace(/^@tacet-conductor\//, "") };
+      return { ...next, conductorTool: event.title.replace(/^@tacet-conductor\//, ""), conductorTurn: alive() };
     case "worker.started":
       return { ...next, workers: put(event.worker), lines: info(`Worker ${event.worker.id} started on ${event.worker.taskId} (${event.worker.agent}${event.worker.model ? `, ${event.worker.model}` : ""})`) };
     case "worker.turn_started":
@@ -205,16 +223,29 @@ export function reduce(state: State, action: Action): State {
     }
     case "worker.checks": {
       const worker = state.workers[event.workerId];
-      const { status } = event.verification;
+      const v = event.verification;
       const line =
-        status === "passed"
-          ? `Checks passed on worker ${event.workerId}'s branch`
-          : status === "failed"
-            ? failedLine(event.workerId, event.verification)
-            : status === "running"
+        v.status === "passed"
+          ? passedLine(event.workerId, v)
+          : v.status === "failed"
+            ? failedLine(event.workerId, v)
+            : v.status === "running"
               ? `Checking worker ${event.workerId}'s branch`
               : "";
-      return { ...next, celebrations: state.celebrations + (status === "passed" && isFresh(event.at) ? 1 : 0), workers: worker ? put({ ...worker, verification: event.verification }) : state.workers, lines: line ? info(line) : state.lines };
+      // Information beside the result, never part of it. A verification sent again, or replayed, says it once.
+      const changed = v.status === "passed" || v.status === "failed" ? changedChecksLine(event.workerId, v) : undefined;
+      const say = Boolean(changed) && state.changedNoted[event.workerId] !== v.at;
+      const added: Line[] = [
+        ...(line ? [{ seq: event.seq, at: event.at, who: "info" as const, text: line }] : []),
+        ...(say && changed ? [{ seq: event.seq + 0.5, at: event.at, who: "info" as const, text: changed }] : []),
+      ];
+      return {
+        ...next,
+        celebrations: state.celebrations + (v.status === "passed" && isFresh(event.at) ? 1 : 0),
+        workers: worker ? put({ ...worker, verification: v }) : state.workers,
+        changedNoted: say ? { ...state.changedNoted, [event.workerId]: v.at } : state.changedNoted,
+        lines: added.length ? [...state.lines, ...added].slice(-1000) : state.lines,
+      };
     }
     case "worker.recovered":
       return { ...next, workers: put(event.worker), lines: info(`Worker ${event.worker.id} was ${event.how} after a restart`) };

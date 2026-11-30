@@ -44,7 +44,9 @@ import type {
 import { classifyFailure, TROUBLE_MS, type FailureKind } from "./agents/health.js";
 import { DashboardService } from "./dashboard/service.js";
 import { FileTracker, openLocated, type Located, type TrackedWorker } from "./files/tracker.js";
-import { taskChanges, workerBase, workerChanges, workerFileChanges } from "./git/changes.js";
+import { deriveLabel, normalizeLabel } from "./core/label.js";
+import { changedCheckPhrase, changedChecks } from "./core/verification.js";
+import { fileAtBase, taskChanges, workerBase, workerChanges, workerFileChanges } from "./git/changes.js";
 import { commitAll, mergeIntoIntegration } from "./git/merge.js";
 import { holdsOnlyCommitted, prepareWorkspace, removeIfUntouched, slug } from "./git/worktree.js";
 import { GhPullRequests, type PullRequestComment, type PullRequestProvider, type PullRequestStatus } from "./providers/pullrequests.js";
@@ -204,6 +206,8 @@ export interface StartWorkerRequest {
   brief: string;
   profile?: string;
   tags?: string[];
+  /** A few words naming what the worker is for; derived when absent. */
+  label?: string;
   phase?: string;
   /** Run here instead of in a new worktree. */
   cwd?: string;
@@ -227,6 +231,9 @@ export interface StartWorkerRequest {
   /** What "done" means for this worker. Checked by the gateway when it reports done. */
   accept?: AcceptCondition[];
 }
+
+/** A worker's id, with its label when it has one, for a sentence a person or the conductor reads. */
+const named = (info: Pick<WorkerInfo, "id" | "label">): string => (info.label ? `${info.id} (${info.label})` : info.id);
 
 /** The servers a worker gets, and what the brief says about them. */
 interface McpResolution {
@@ -1324,6 +1331,19 @@ export class Gateway {
     return outcome.worker;
   }
 
+  /**
+   * The label a new worker gets: the conductor's, else the one of the worker it takes over, else one derived from what it was
+   * started for. Absent when nothing names the work.
+   */
+  private labelFor(request: StartWorkerRequest, command: string | undefined): { label?: string } {
+    const reviewed = request.reviewOf ? this.live.get(request.reviewOf)?.info : undefined;
+    const label =
+      normalizeLabel(request.label) ??
+      normalizeLabel(request.continueOf ? this.live.get(request.continueOf.workerId)?.info.label : undefined) ??
+      deriveLabel({ brief: request.brief, command, reviewOf: request.reviewOf ? { id: request.reviewOf, label: reviewed?.label } : undefined });
+    return label ? { label } : {};
+  }
+
   /** Starts a worker, or raises a card when the human must choose which agent runs it. */
   async requestWorker(request: StartWorkerRequest): Promise<{ worker: WorkerInfo } | { card: Card }> {
     // Before a card is raised or anything is created: a bad condition starts nothing.
@@ -1421,6 +1441,7 @@ export class Gateway {
       ...(mcp.names.length > 0 ? { mcp: mcp.names } : {}),
       scheduleRun: request.scheduleRun,
       command,
+      ...this.labelFor(request, command),
       brief: request.reviewOf ? undefined : request.brief.slice(0, 3000),
       reviewOf: request.reviewOf,
       ...(request.continueOf ? { continues: request.continueOf.workerId } : {}),
@@ -1599,7 +1620,7 @@ export class Gateway {
     }
     this.emit({ type: "worker.message", workerId, text: message, ...by(actor) });
     this.enqueue(worker, `Message from the human:\n${message}`);
-    this.toConductor({ from: "system", text: `The human sent worker ${workerId} (task ${worker.info.taskId}) a message directly: ${message}` });
+    this.toConductor({ from: "system", text: `The human sent worker ${workerId}${worker.info.label ? ` (${worker.info.label})` : ""} (task ${worker.info.taskId}) a message directly: ${message}` });
   }
 
   private enqueue(worker: LiveWorker, message: string): void {
@@ -2290,6 +2311,7 @@ export class Gateway {
           brief: asString(args.brief, "brief"),
           profile: optionalString(args.profile),
           tags: stringList(args.tags),
+          label: optionalString(args.label),
           phase: optionalString(args.phase)?.toLowerCase(),
           command: optionalString(args.command),
           model: optionalString(args.model),
@@ -2301,7 +2323,7 @@ export class Gateway {
           return { pending_card: outcome.card.id, message: "The human is being asked which agent to use. The worker starts when they answer." };
         }
         const { worker } = outcome;
-        return { worker_id: worker.id, state: worker.state, agent: worker.agent, model: worker.model ?? null, branch: worker.branch ?? null, workflow: worker.command ?? null, mcp: worker.mcp ?? [], ...(worker.accept ? { accept: worker.accept } : {}) };
+        return { worker_id: worker.id, label: worker.label ?? null, state: worker.state, agent: worker.agent, model: worker.model ?? null, branch: worker.branch ?? null, workflow: worker.command ?? null, mcp: worker.mcp ?? [], ...(worker.accept ? { accept: worker.accept } : {}) };
       }
       case "mcp_list":
         // Never the tool schemas: this is for choosing, and the worker carries the tools.
@@ -2345,7 +2367,7 @@ export class Gateway {
       }
       case "worker_handoff": {
         const worker = await this.handoffWorker(asString(args.worker_id, "worker_id"), { profile: optionalString(args.profile), note: optionalString(args.note) });
-        return { worker_id: worker.id, agent: worker.agent, branch: worker.branch ?? null };
+        return { worker_id: worker.id, label: worker.label ?? null, agent: worker.agent, branch: worker.branch ?? null };
       }
       case "worker_send":
         await this.sendToWorker(asString(args.worker_id, "worker_id"), asString(args.message, "message"));
@@ -2386,6 +2408,7 @@ export class Gateway {
           turns_today: this.turnsToday(),
           workers: (await this.listWorkers()).map((w) => ({
             worker_id: w.id,
+            label: w.label ?? null,
             task: w.taskId,
             agent: w.agent,
             model: w.model ?? null,
@@ -2623,6 +2646,7 @@ export class Gateway {
         }
         return {
           reviewer_id: outcome.worker.id,
+          label: outcome.worker.label ?? null,
           agent: outcome.worker.agent,
           model: outcome.worker.model ?? null,
           mcp: outcome.worker.mcp ?? [],
@@ -2640,6 +2664,7 @@ export class Gateway {
           note: verification.note ?? null,
           checks: verification.checks.map((c) => ({ name: c.name, command: c.command, passed: c.passed, exit_code: c.exitCode, seconds: c.seconds, output: c.passed ? "" : c.output.slice(-1500) })),
           ...(verification.acceptance ? { acceptance: verification.acceptance } : {}),
+          ...(verification.changedChecks ? { changed_checks: verification.changedChecks.map((c) => ({ check: c.name, script: c.script, was: c.from ?? null, now: c.to ?? null })) } : {}),
         };
       }
       case "task_merge": {
@@ -2733,7 +2758,7 @@ export class Gateway {
         throw new Error(`"worker_id": the worktree of worker ${info.id} was removed${info.workspaceRemoved ? " because it held no changes" : ""}`);
       }
       const changes = await workerChanges(this.options.projectRoot, { ...info, branch: info.branch });
-      return { type: "changes", title: `Changes by ${info.agent} worker ${info.id}`, ...changes, workerId: info.id };
+      return { type: "changes", title: `Changes by ${info.agent} worker ${info.id}${info.label ? ` (${info.label})` : ""}`, ...changes, workerId: info.id };
     }
     const changes = await taskChanges(this.options.projectRoot, request.task!);
     if (!changes) {
@@ -3087,8 +3112,8 @@ export class Gateway {
         from: "system",
         text:
           info.taskId === other.info.taskId
-            ? `Workers ${info.id} and ${other.info.id} on task ${info.taskId} have both changed ${files}: ${names}. Merging both will conflict, or one will undo the other. Deal with it now: merge one with task_merge and tell the other to bring its branch up to date, or tell one of them with worker_send to leave ${fresh.length === 1 ? "that file" : "those files"} to the other.`
-            : `Worker ${info.id} (task ${info.taskId}) and worker ${other.info.id} (task ${other.info.taskId}) have both changed ${files}: ${names}. The two tasks will conflict when both are brought into the main branch. Tell the human, and decide which task owns ${fresh.length === 1 ? "that file" : "those files"}.`,
+            ? `Workers ${named(info)} and ${named(other.info)} on task ${info.taskId} have both changed ${files}: ${names}. Merging both will conflict, or one will undo the other. Deal with it now: merge one with task_merge and tell the other to bring its branch up to date, or tell one of them with worker_send to leave ${fresh.length === 1 ? "that file" : "those files"} to the other.`
+            : `Worker ${named(info)} (task ${info.taskId}) and worker ${named(other.info)} (task ${other.info.taskId}) have both changed ${files}: ${names}. The two tasks will conflict when both are brought into the main branch. Tell the human, and decide which task owns ${fresh.length === 1 ? "that file" : "those files"}.`,
       });
     }
   }
@@ -4145,6 +4170,7 @@ export class Gateway {
     const changes = await workerChanges(this.options.projectRoot, { ...info, branch: info.branch }).catch(() => undefined);
     if (changes && changes.files.length === 0) return { status: "skipped", checks: [], note: "it changed no files", at: now() };
 
+    const changedScripts = await this.changedCheckScripts(worker, checks);
     this.setVerification(worker, { status: "running", checks: [], at: now() });
     const abort = new AbortController();
     worker.abortChecks = abort;
@@ -4160,8 +4186,24 @@ export class Gateway {
     this.checkChain = run.catch(() => {});
     const results = await run;
     worker.abortChecks = undefined;
-    if (abort.signal.aborted) return { status: "skipped", checks: results, note: "the check was stopped before it finished", at: now() };
-    return { status: results.every((r) => r.passed) ? "passed" : "failed", checks: results, at: now() };
+    if (abort.signal.aborted) return { status: "skipped", checks: results, note: "the check was stopped before it finished", ...changedScripts, at: now() };
+    return { status: results.every((r) => r.passed) ? "passed" : "failed", checks: results, ...changedScripts, at: now() };
+  }
+
+  /**
+   * Which project checks run a package script the worker edited. A worker that narrows `test` makes a green check mean less,
+   * and nothing else would say so. Read from git and the worktree, never from the agent; any failure finds nothing.
+   */
+  private async changedCheckScripts(worker: LiveWorker, checks: ReadonlyArray<{ name: string; command: string }>): Promise<Pick<Verification, "changedChecks">> {
+    const { info } = worker;
+    try {
+      const before = await fileAtBase(this.options.projectRoot, { ...info, branch: info.branch! }, "package.json");
+      const after = await readFile(join(info.cwd, "package.json"), "utf8").catch(() => undefined);
+      const changed = changedChecks(checks, before, after);
+      return changed.length > 0 ? { changedChecks: changed } : {};
+    } catch {
+      return {};
+    }
   }
 
   /**
@@ -4213,6 +4255,12 @@ export class Gateway {
           : `${report.summary}\n\n[Tacet] ${verification.note ? `${verification.note[0]!.toUpperCase()}${verification.note.slice(1)}. ` : ""}${conditions}`;
     } else {
       verified.summary = `${report.summary}\n\n[Tacet] Not checked: ${verification.note}.`;
+    }
+    // Information for the conductor: a check that still passes may be running less than it did.
+    for (const c of verification.changedChecks ?? []) {
+      verified.summary += `
+
+[Tacet] This worker changed what a check runs: ${changedCheckPhrase(c)}. Confirm that is intended before merging.`;
     }
     info.fixRounds = 0;
     if (isOpen(info) || info.lastReport === report) this.deliverReport(worker, verified);
@@ -4359,6 +4407,7 @@ export class Gateway {
         brief: info.brief ?? `Continue task ${info.taskId}.`,
         profile: target,
         tags: info.tags,
+        label: info.label,
         phase: info.phase,
         // A workflow the first agent was started on is offered to the next only when it is the same agent, or the command was the
         // user's own and not the old profile's standing entry, which the next profile has its own version of.

@@ -1,4 +1,5 @@
 import type { ChatBlock, WorkerInfo } from "../core/types.js";
+import { workerName } from "./worker-name.js";
 
 export function wrap(text: string, width: number): string[] {
   const lines: string[] = [];
@@ -47,11 +48,15 @@ const PLAIN_PLAN: PlanGlyphs = { planDone: "[x]", planDoing: "[~]", planTodo: "[
 export function blockLines(block: ChatBlock, workers: Iterable<WorkerInfo>, width: number, glyphs: PlanGlyphs = PLAIN_PLAN): string[] {
   switch (block.type) {
     case "workers": {
-      const rows = [...workers].filter((worker) => worker.taskId === block.task);
+      const all = [...workers];
+      const rows = all.filter((worker) => worker.taskId === block.task);
       if (rows.length === 0) return [...wrap(block.title, width), "  no workers on this task"];
       return [
         ...wrap(block.title, width),
-        ...rows.flatMap((worker) => hang(`  ${(worker.waitingOn ? "waiting" : worker.state).padEnd(8)}  `, `${worker.agent} ${worker.id}`, width)),
+        ...rows.flatMap((worker) => {
+          const name = workerName(worker, all);
+          return hang(`  ${(worker.waitingOn ? "waiting" : worker.state).padEnd(8)}  `, `${name.label ? `${name.label} · ` : ""}${worker.agent} ${worker.id}`, width);
+        }),
       ];
     }
     case "changes": {

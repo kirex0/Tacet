@@ -99,6 +99,16 @@ export async function workerBase(projectRoot: string, worker: Worker): Promise<s
   return stored;
 }
 
+/** A file as it was at the commit a worker's own changes are measured from; undefined when it did not exist or git failed. */
+export async function fileAtBase(projectRoot: string, worker: Worker, path: string): Promise<string | undefined> {
+  try {
+    const base = await workerBase(projectRoot, worker);
+    return await git(projectRoot, ["show", `${base}:${path}`]);
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * Runs `use` with the worker's worktree staged into a throwaway index, so the worker's own index is left as it is.
  * `stage` limits what is staged; by default it is everything.

@@ -12,7 +12,9 @@ import type { ResolvedScene } from "../theme/resolve.js";
 import { displayState } from "../theme/states.js";
 import type { ThemeEntry } from "../theme/store.js";
 import { complete, parseCommand } from "../core/commands.js";
-import { failedLine } from "../core/verification.js";
+import { changedChecksLine, failedLine, passedLine } from "../core/verification.js";
+import { workerName } from "./worker-name.js";
+import { turnClock } from "./turn-clock.js";
 import { blockLines, wrap } from "./blocks.js";
 import { accepted, enterAccepts, fresh, helpText, move, Popup, popupLines, type Pick } from "./complete.js";
 import { GridRows, isIdle } from "./scene.js";
@@ -63,6 +65,9 @@ export interface AppProps {
 }
 
 const WORKER_PANE = 34;
+
+/** A sentence from the shared wording, in this screen's lower-case-first style. Only the first letter changes: the rest holds paths and script text. */
+const lowerFirst = (text: string) => text.replace(/^[A-Z]/, (first) => first.toLowerCase());
 /** How long a worker's finish flourish may play. */
 const FINISH_MS = 1200;
 
@@ -120,6 +125,10 @@ export function App({ gateway, title, initialMessages = [], openUrl, caps, backg
   const mountedAt = useRef(Date.now());
   const lastShown = useRef(new Map<string, DisplayState>());
   const conductorSeen = useRef<{ state: ConductorState; since: number }>({ state: "idle", since: 0 });
+  /** When the conductor last showed a sign of life in this turn: a state change, a tool or text. Read in render, so it needs no state. */
+  const turnActivity = useRef(0);
+  /** The `at` of each worker's verification whose changed-checks line is already shown. */
+  const changedNoted = useRef(new Map<string, string>());
   /** Set by a merged pull request or passing checks; the next scene tick celebrates once. */
   const celebrate = useRef(false);
   /** Whether a scene is on screen; a celebration asked for while none is would only play later, out of place. */
@@ -187,6 +196,7 @@ export function App({ gateway, title, initialMessages = [], openUrl, caps, backg
     };
     const handle = (event: GatewayEvent) => {
       if (event.type.startsWith("chat.") || event.type === "card.raised" || (event.type === "worker.ended" && event.worker.state === "failed")) setLastActivity(Date.now());
+      if (event.type === "chat.delta" || event.type === "conductor.tool" || event.type === "conductor.state") turnActivity.current = Date.parse(event.at) || Date.now();
       switch (event.type) {
         case "chat.message":
           setStreaming("");
@@ -257,8 +267,14 @@ export function App({ gateway, title, initialMessages = [], openUrl, caps, backg
         case "worker.checks": {
           const { status } = event.verification;
           if (status === "passed" && isFresh(event.at, mountedAt.current) && sceneShownRef.current) celebrate.current = true;
-          if (status === "passed") add({ who: "info", text: `checks passed on worker ${event.workerId}'s branch` });
-          if (status === "failed") add({ who: "info", text: failedLine(event.workerId, event.verification).replace(/^[A-Z]/, (first) => first.toLowerCase()) });
+          if (status === "passed") add({ who: "info", text: lowerFirst(passedLine(event.workerId, event.verification)) });
+          if (status === "failed") add({ who: "info", text: lowerFirst(failedLine(event.workerId, event.verification)) });
+          // Information beside the result. A verification sent again says it once.
+          const changed = status === "passed" || status === "failed" ? changedChecksLine(event.workerId, event.verification) : undefined;
+          if (changed && changedNoted.current.get(event.workerId) !== event.verification.at) {
+            changedNoted.current.set(event.workerId, event.verification.at);
+            add({ who: "info", text: lowerFirst(changed) });
+          }
           break;
         }
         case "worker.report":
@@ -315,7 +331,8 @@ export function App({ gateway, title, initialMessages = [], openUrl, caps, backg
   /** /files lists every worker's files, or one worker's. Artifacts come first; the viewer itself is in the web GUI. */
   const listFiles = (args: string, tell: (text: string) => void) => {
     const target = args.trim();
-    const chosen = [...workers.values()].filter((w) => !target || w.id.toLowerCase() === target.toLowerCase());
+    const everyone = [...workers.values()];
+    const chosen = everyone.filter((w) => !target || w.id.toLowerCase() === target.toLowerCase());
     if (target && !chosen.length) return tell(`no worker "${target}"`);
     const sections = chosen.flatMap((worker) => {
       let list: { files: WorkerFile[]; truncated: boolean };
@@ -325,10 +342,11 @@ export function App({ gateway, title, initialMessages = [], openUrl, caps, backg
         return [`${worker.id}: could not read its files: ${(error as Error).message}`];
       }
       if (!list.files.length) return target ? [`worker ${worker.id} has no files yet`] : [];
+      const label = workerName(worker, everyone).label;
       const ordered = [...list.files].sort((a, b) => Number(Boolean(b.artifact)) - Number(Boolean(a.artifact)) || a.path.localeCompare(b.path));
       return [
         [
-          `${worker.id} ${theme.glyphs.separator} ${worker.taskId} ${theme.glyphs.separator} ${worker.agent} ${theme.glyphs.separator} ${list.files.length} file${list.files.length === 1 ? "" : "s"}`,
+          `${worker.id} ${theme.glyphs.separator} ${worker.taskId} ${theme.glyphs.separator} ${label ? `${label} ${theme.glyphs.separator} ` : ""}${worker.agent} ${theme.glyphs.separator} ${list.files.length} file${list.files.length === 1 ? "" : "s"}`,
           ...ordered.map((f) => `  ${f.kind.padEnd(8)} ${f.change.padEnd(8)} ${f.path}${f.artifact ? ` ${theme.glyphs.separator} artifact: ${f.artifact.title}` : ""}`),
           ...(list.truncated ? ["  and more not listed"] : []),
         ].join("\n"),
@@ -608,7 +626,9 @@ export function App({ gateway, title, initialMessages = [], openUrl, caps, backg
   }, [resting, quietSince, sleepAfterMs]);
   // The longest line that fits beside what is typed. The README lists everything either way; the shorter ones drop the status and with it the mascot.
   const dot = ` ${theme.glyphs.separator} `;
-  const conductorText = thinking ? `conductor ${conductor} ${Math.max(0, Math.floor((now - thinkingSince) / 1000))}s` : `conductor ${conductor}`;
+  // The same rule as the web GUI: the turn's age, and from 20 quiet seconds how long it has been quiet.
+  const turn = thinking && thinkingSince > 0 ? turnClock(new Date(thinkingSince).toISOString(), new Date(Math.max(turnActivity.current, thinkingSince)).toISOString(), now) : undefined;
+  const conductorText = turn ? `conductor ${conductor} ${turn.elapsed}${turn.quiet ? ` ${theme.glyphs.separator} ${turn.quiet}` : ""}` : `conductor ${conductor}`;
   const status = `${conductorText}${dot}${running} running${dot}${cards.length} card${cards.length === 1 ? "" : "s"}`;
   const hints = [
     { mascot: true, text: [status, "/ lists commands, Tab completes", "Ctrl+C quits"].join(dot) },
@@ -698,7 +718,7 @@ export function App({ gateway, title, initialMessages = [], openUrl, caps, backg
               {list.length === 0 ? <Text {...paint(theme, "textFaint")}>none yet</Text> : null}
               {list.slice(-(Math.max(4, size.rows - 7 - stripRows))).map((worker) => {
                 const shown = displayState(worker);
-                const row = workerRow(theme, worker, workerGlyph(theme, shown, now, motion, finishes.get(worker.id)), WORKER_PANE - 4);
+                const row = workerRow(theme, worker, workerGlyph(theme, shown, now, motion, finishes.get(worker.id)), WORKER_PANE - 4, workerName(worker, list).label);
                 const mark = paint(theme, row.role);
                 return (
                   <Text key={worker.id} wrap="truncate">

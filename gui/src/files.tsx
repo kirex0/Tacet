@@ -7,6 +7,7 @@ import type { WorkerFile, WorkerInfo, WorkerReport } from "../../src/core/types.
 import { CHANGE_LABEL, FILTERS, fileName, filterFiles, folderOf, groupByTask, groupForInspector, whenLabel, type Filter } from "./files.ts";
 import { EmptyHint, Icon, phaseOf, StatusDot, STATUS_LABEL } from "./parts.tsx";
 import { api } from "./store.ts";
+import { nameLine, nameSpoken, workerName } from "./worker-name.ts";
 
 // Markdown, highlighting and the reader are fetched when something first needs them, so the page itself stays small.
 const Viewer = lazy(() => import("./viewer.tsx").then((module) => ({ default: module.Viewer })));
@@ -293,11 +294,14 @@ export function FilesScreen({ workers, filesSeq, onOpen, onOpenWorker, onConvers
       {groups.map((group) => (
         <section key={group.task} className="files-task">
           <h2 className="label">{group.task}</h2>
-          {group.workers.map(({ worker, files }) => (
+          {group.workers.map(({ worker, files }) => {
+            const who = workerName(worker, workers);
+            return (
             <div key={worker.id} className="files-worker">
-              <button className="files-worker-head" onClick={() => onOpenWorker(worker.id)} aria-label={`Open ${worker.agent} worker on ${worker.taskId}`}>
+              <button className="files-worker-head" onClick={() => onOpenWorker(worker.id)} aria-label={`Open ${nameSpoken(who)} worker on ${worker.taskId}`} title={nameLine(who)}>
                 <StatusDot phase={phaseOf(worker)} />
-                <strong>{worker.agent}</strong>
+                <strong>{who.label ?? who.agent}</strong>
+                {who.label && <span className="quiet">{who.agent}</span>}
                 {worker.command && <span className="mono quiet">{worker.command}</span>}
                 <span className="quiet">{STATUS_LABEL[phaseOf(worker)]}</span>
               </button>
@@ -309,7 +313,8 @@ export function FilesScreen({ workers, filesSeq, onOpen, onOpenWorker, onConvers
                   ))}
               </div>
             </div>
-          ))}
+            );
+          })}
         </section>
       ))}
     </div>

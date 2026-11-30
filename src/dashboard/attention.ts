@@ -1,6 +1,6 @@
 /** What needs the human, worked out from the gateway's state. Pure: the same state gives the same items. */
 import { createHash } from "node:crypto";
-import { verificationReason } from "../core/verification.js";
+import { changedCheckPhrase, verificationReason } from "../core/verification.js";
 import type { AttentionItem, Card, McpServerInfo, PullRequest, ScheduleRun, TaskSummary, WorkerInfo } from "../core/types.js";
 
 export const BUDGET_SHARE = 0.8;
@@ -46,6 +46,14 @@ export function attentionItems(input: AttentionInput): AttentionItem[] {
     if (v?.status === "failed" && w.state !== "starting" && w.state !== "running") {
       const reason = verificationReason(v);
       add({ id: `checks:${w.id}:${v.at}`, kind: "checks", title: `Checks failing on ${w.id}'s branch`, detail: reason || undefined, at: v.at, ...base });
+    }
+    // Information, not a failure: the checks may pass while running less than they did. It leaves with the verification that found it.
+    if (v?.changedChecks?.length && w.state !== "starting" && w.state !== "running") {
+      const names = v.changedChecks.map((c) => c.name);
+      add({
+        id: `checks-changed:${w.id}:${v.at}`, kind: "checks_changed", title: `Worker ${w.id} changed what the ${names.join(", ")} check${names.length === 1 ? "" : "s"} run${names.length === 1 ? "s" : ""}`,
+        detail: v.changedChecks.map(changedCheckPhrase).join("; "), at: v.at, ...base,
+      });
     }
     // A merged worker's review no longer holds up anything, the same as its overlaps.
     if (!w.merged && w.review && (w.review.status === "changes_requested" || w.review.status === "unclear")) {

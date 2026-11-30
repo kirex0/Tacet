@@ -43,6 +43,18 @@ test("a worker row keeps its glyph column", () => {
   assert.equal(row.word.trim(), "running");
 });
 
+test("a worker row leads its rest with the label and still fits", () => {
+  const theme = make();
+  const plain = workerRow(theme, worker({ taskId: "T-1", agent: "kiro", id: "ab12" }), " ", 40);
+  assert.equal(plain.rest.trim(), "kiro ab12");
+  const named = workerRow(theme, worker({ taskId: "T-1", agent: "kiro", id: "ab12" }), " ", 40, "Notes API");
+  assert.ok(named.rest.startsWith("Notes API"), named.rest);
+  for (const width of [12, 20, 30, 40]) {
+    const row = workerRow(theme, worker({ taskId: "T-1" }), theme.worker.running.frames[0]!, width, "A long label for a worker");
+    assert.ok([...joined(row)].length <= width, `${joined(row)} in ${width}`);
+  }
+});
+
 test("state roles follow the spec", () => {
   const theme = make();
   const role = (w: Partial<WorkerInfo>) => workerRow(theme, worker(w), " ", 40).role;
