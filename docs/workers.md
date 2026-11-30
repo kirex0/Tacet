@@ -144,7 +144,9 @@ Every file a worker creates, changes or deletes is listed against that worker, w
 
 A worker can also point you at something on purpose with its `artifact` tool: a plan, a spec, a diagram, or a piece of text that has no file behind it (at most 1 MB). An artifact gets a title and is shown first.
 
-When the conductor shows an HTML artifact in the chat, such as a UI mockup, the web GUI draws it in place, in the same sandbox with scripts off; Expand opens it full size.
+When the conductor shows an HTML artifact in the chat, the web GUI draws it in place, in a sandbox with scripts off; Expand opens it full size.
+
+A UI mockup is one card, posted when the conductor starts the worker with a `mockup` block (`worker_id`, `title`, and `device`: desktop, tablet or phone). While the worker builds, the card draws a wireframe of the page. When the worker declares its HTML file, the card reveals it, drawn at the device's width (1280, 834 or 390 px) and scaled to fit. Each revision the worker declares under a new name is a new version, picked from the card, and the card says when a worker is revising or waiting on you. If a worker is handed off, the card follows it. Expand opens the page in a full-window view. Links inside a mockup do nothing.
 
 In the web GUI:
 

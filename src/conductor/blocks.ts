@@ -11,8 +11,10 @@ export type BlockBody = Without<ChatBlock, "id">;
  */
 export type BlockRequest = Exclude<BlockBody, { type: "changes" | "artifact" }> | { type: "changes"; workerId?: string; task?: string } | { type: "artifact"; workerId: string; fileId: string };
 
-export const BLOCK_TYPES = ["workers", "plan", "changes", "link", "table", "artifact"] as const;
+export const BLOCK_TYPES = ["workers", "plan", "changes", "link", "table", "artifact", "mockup"] as const;
 export const MAX_BLOCKS_PER_TURN = 4;
+
+const MOCKUP_DEVICES = ["desktop", "tablet", "phone"] as const;
 
 const PLAN_STATUSES = ["done", "doing", "todo"] as const;
 
@@ -63,6 +65,18 @@ export function parseBlock(type: unknown, data: unknown): BlockRequest {
     case "artifact":
       // The title, path and kind are the gateway's to fill in from the worker's file list.
       return { type: "artifact", workerId: required(data.worker_id, "worker_id"), fileId: required(data.file_id, "file_id") };
+    case "mockup": {
+      const device = data.device === undefined || data.device === null ? "desktop" : data.device;
+      if (typeof device !== "string" || !(MOCKUP_DEVICES as readonly string[]).includes(device)) {
+        throw new Error('"device" must be one of "desktop", "tablet", "phone"');
+      }
+      return {
+        type: "mockup",
+        workerId: required(data.worker_id, "worker_id"),
+        title: required(data.title, "title", 80),
+        device: device as (typeof MOCKUP_DEVICES)[number],
+      };
+    }
     case "plan": {
       const title = optional(data.title, "title", 80) ?? "Plan";
       const items = list(data.items, "items", 1, 12, "entries").map((item, index) => {

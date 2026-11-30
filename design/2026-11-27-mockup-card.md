@@ -147,6 +147,7 @@ One component, used by the mockup card, by HTML artifact cards and by the full-w
   - phone in a card: scale fits the whole 390 × 844 screen in the stage with 12 px around it, at most 1. It is centred, in a rounded phone outline, on a `--neutral-tint` ground.
   - full-window: desktop and tablet are scaled to the room's width less 48 px, at most 1, and centred, 24 px from the top. Phone is fitted as in a card.
   - natural, for HTML that is not a mockup: no device and no scaling. In a card the frame is the stage's width and height, as today. Full-window, it is the room's width less 48 px, at most 1280 px, centred, 24 px from the top, and as tall as the room below that.
+  - a device's frame is one scrollbar wider than the device, as wide as this browser draws one **(found in the first real run)**. A page that scrolls down then still gets the device's full width. Without it, a page made exactly 1280 px wide scrolls sideways as well.
   - The size is re-measured with a `ResizeObserver`.
 - **Loading.** A shimmer covers the stage until the frame's `load` event. It does not move when motion is Off. In a mockup card's first reveal, the drawing covers it instead (section 5).
 - **Can't show.** Before mounting the frame, the component requests the same URL. If the answer is not OK, it shows the Can't show notice with the gateway's `error` text instead of the frame. The extra request is the cost of never showing raw JSON **(my call)**.
@@ -221,10 +222,12 @@ The brief's Blocks list gains the `mockup` entry. The Mockups section becomes:
   - use inline CSS, with images as inline SVG or `data:` URIs;
   - use no scripts, web fonts, stylesheets or linked files;
   - write links as `href="#"`;
+  - let the page fill the width it is given, not fix it to a pixel width. A page fixed at 1280 px scrolls sideways once the frame's own scrollbar takes its share **(found in the first real run)**;
   - match the project's look if it has a UI.
 
   The worker no longer needs to report a `file_id`.
 - When the report arrives, say in a line what the human might react to.
+- Give the mockup worker no `accept` conditions **(found in the first real run)**. The mockup is handed over as content and is not written into the project, so a `file` or `changed` condition can never be met. The gateway would send the worker back to fix nothing, and the card would show Revising straight after v1.
 - Revisions, keeping the worker open, and no merge or review stay as they are on the branch. One addition: if the mockup worker has been stopped and the human asks for a change, continue it with `worker_handoff` and a note saying what to change, so the change lands in the same card.
 
 `src/gateway.ts:2710` stops telling the conductor to look in a file list it cannot see. It says instead to ask the worker for the `file_id` its artifact call returned.

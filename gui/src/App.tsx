@@ -30,8 +30,6 @@ export function App() {
   const [selected, setSelected] = useState<string | null>(null);
   /** A file asked to be opened in the inspector, from a list, a chat row or a chat card. */
   const [reading, setReading] = useState<Reading | undefined>();
-  /** Counts Expand requests from chat cards, so each one reopens the viewer on Preview. */
-  const expands = useRef(0);
   /** A schedule to show open when the Schedules screen is reached through a /schedules command. */
   const [expand, setExpand] = useState<string | undefined>();
   /** Set once /motion is typed here: an explicit choice beats the device's reduced-motion setting. */
@@ -165,7 +163,7 @@ export function App() {
             onOpenWorker={setSelected}
             onOpenFile={(workerId, file) => {
               setSelected(workerId);
-              setReading({ workerId, ...file, ...(file.preview ? { expanded: ++expands.current } : {}) });
+              setReading({ workerId, ...file });
             }}
           />}
         {view === "dashboard" && (
@@ -311,7 +309,7 @@ function Conversation({
   onPreviewTheme: (themeId: string | null) => void;
   onView: (view: View, schedule?: string) => void;
   onOpenWorker: (workerId: string) => void;
-  onOpenFile: (workerId: string, file: { id?: string; path?: string; preview?: boolean }) => void;
+  onOpenFile: (workerId: string, file: { id?: string; path?: string }) => void;
 }) {
   const [text, setText] = useState("");
   const [local, setLocal] = useState<Local[]>([]);
@@ -327,6 +325,10 @@ function Conversation({
   const end = useRef<HTMLDivElement>(null);
   const field = useRef<HTMLTextAreaElement>(null);
   const first = state.cards[0];
+  const live = useMemo(
+    () => ({ plans: state.plans, tools: state.tools, filesSeq: state.filesSeq, turnStarts: state.turnStarts, ready: state.ready }),
+    [state.plans, state.tools, state.filesSeq, state.turnStarts, state.ready],
+  );
 
   // Braces matter: newer browsers return a promise from scrollIntoView, and React would treat a returned value as a cleanup function.
   useEffect(() => {
@@ -665,7 +667,7 @@ function Conversation({
                 }
                 const { line, index } = entry;
                 return index < hidden ? null : line.who === "block" ? (
-                  <Block key={line.seq} block={line.block} workers={workers} onOpen={onOpenWorker} onOpenFile={onOpenFile} />
+                  <Block key={line.seq} block={line.block} workers={workers} live={live} onOpen={onOpenWorker} onOpenFile={onOpenFile} />
                 ) : line.who === "divider" ? (
                   <li key={line.seq} className="divider">
                     <div className="divider-rule">

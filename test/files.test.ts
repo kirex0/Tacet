@@ -721,7 +721,8 @@ test("the plain worker brief says the tool exists and that it is optional", () =
 test("the conductor brief says how to show an artifact and how to have a mockup made", () => {
   assert.match(CONDUCTOR_BRIEF, /"artifact", data \{ worker_id, file_id \}/);
   assert.match(CONDUCTOR_BRIEF, /\nMockups:\n/);
-  for (const phrase of [/self-contained HTML file/, /a name ending in "\.html"/, /No scripts/, /put the file_id that artifact returned in its report/, /worker_send/, /"settings-v2\.html"/, /Do not call task_merge or review_start/, /Keep a mockup worker open after its report/]) {
+  assert.match(CONDUCTOR_BRIEF, /"mockup", data \{ worker_id, title, device\? \}/);
+  for (const phrase of [/chat_block\("mockup"/, /In the same turn/, /Do not also show it with an "artifact" block/, /pending card, there is no worker yet/, /1280, 834 or 390/, /not fixed to a pixel width/, /give it no accept conditions/, /href="#"/, /does not need to report a file_id/, /self-contained HTML file/, /a name ending in "\.html"/, /No scripts/, /worker_handoff and a note/, /worker_send/, /"settings-v2\.html"/, /Do not call task_merge or review_start/, /Keep a mockup worker open after its report/]) {
     assert.match(CONDUCTOR_BRIEF, phrase);
   }
 });

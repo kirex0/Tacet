@@ -3163,16 +3163,465 @@ button.chip:hover:not(:disabled) {
 .block-card .diagram {
   margin-top: 12px;
 }
-.artifact-frame {
+/* ---- the mockup card, HTML pages in the chat, and the full-window view ---- */
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.mockup {
+  --beat: 600ms;
+}
+.mockup-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 12px;
+}
+.mockup-titles {
+  flex: 1 1 160px;
+}
+.mockup-titles strong {
   display: block;
-  width: 100%;
-  height: 420px;
+}
+.mockup-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.mockup-tools > button,
+.mockup-full button.ghost {
+  padding: 5px 12px;
+  font-size: 13px;
+}
+.segmented button svg {
+  display: block;
+}
+.segmented button.mockup-new {
+  animation: mockup-pulse 1.6s ease-out 1;
+}
+[data-motion="off"] .segmented button.mockup-new {
+  animation: none;
+}
+@keyframes mockup-pulse {
+  from {
+    box-shadow: 0 0 0 0 var(--accent);
+  }
+  to {
+    box-shadow: 0 0 0 8px transparent;
+  }
+}
+select.mockup-select {
+  width: auto;
+  padding: 5px 34px 5px 12px;
+  font-size: 13px;
+}
+
+/* The stage keeps one height in every state but No mockup, so the chat does not move while someone reads it. */
+.mockup-stage {
+  position: relative;
   margin-top: 12px;
-  border: 1px solid var(--border);
+  height: min(420px, 50vh);
   border-radius: 12px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  background: var(--field);
+}
+.mockup-stage[data-device="phone"] {
+  background: var(--neutral-tint);
+}
+.mockup-stage[data-kind="none"] {
+  height: auto;
+  min-height: 150px;
+}
+@media (max-width: 600px) {
+  .mockup-stage:not([data-kind="none"]) {
+    height: min(340px, 45vh);
+  }
+}
+
+/* The page, drawn at its device's width and scaled to fit by the component. */
+.mockup-page {
+  position: absolute;
+  inset: 0;
+}
+.mockup-page[data-device="phone"] {
+  background: var(--neutral-tint);
+}
+.mockup-frame {
+  position: absolute;
+  max-width: none;
+  transform-origin: 0 0;
+  border: 0;
   /* A page from a file is drawn as a page: light, whatever the theme. Canvas is the system colour for that. */
   color-scheme: light;
   background: Canvas;
+}
+.mockup-page[data-device="phone"] .mockup-frame {
+  border-radius: 28px;
+  /* The phone's bezel, with a hairline so it reads against the dark theme too. */
+  box-shadow: 0 0 0 6px #1d1d22, 0 0 0 7px var(--border-strong);
+}
+.mockup-page[data-mode="full"]:not([data-device="phone"]) .mockup-frame {
+  box-shadow: 0 14px 40px -18px var(--text-3);
+}
+
+.mockup-notice {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  text-align: center;
+  gap: 6px;
+  padding: 24px;
+  color: var(--text-2);
+}
+.mockup-notice strong {
+  color: var(--text);
+}
+.mockup-stage[data-kind="none"] .mockup-notice {
+  position: relative;
+  min-height: 150px;
+}
+.mockup-note {
+  position: absolute;
+  z-index: 3;
+  top: 10px;
+  left: 50%;
+  transform: translateX(-50%);
+  max-width: calc(100% - 20px);
+  padding: 6px 12px;
+  border-radius: var(--r-control);
+  background: var(--card);
+  border: 1px solid var(--border-strong);
+  color: var(--text-2);
+  font-size: 13px;
+  text-align: center;
+}
+
+/* Loading: a shimmer until the frame says it has loaded. It holds still when motion is off. */
+.mockup-shimmer {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(100deg, transparent 30%, var(--neutral-tint) 50%, transparent 70%) var(--field);
+  background-size: 300% 100%;
+}
+[data-motion="full"] .mockup-shimmer,
+[data-motion="calm"] .mockup-shimmer {
+  animation: mockup-shimmer 1.4s linear infinite;
+}
+@keyframes mockup-shimmer {
+  from {
+    background-position: 100% 0;
+  }
+  to {
+    background-position: -50% 0;
+  }
+}
+
+/* Building: the wireframe drawing itself, a region per beat. */
+.mockup-sketch,
+.mockup-cover {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  pointer-events: none;
+}
+.mockup-cover {
+  z-index: 1;
+}
+.mockup-cover .mockup-sketch {
+  position: static;
+  width: 100%;
+  height: 100%;
+}
+.mockup-sketch svg {
+  width: 100%;
+  height: 100%;
+}
+.mockup-sketch .r {
+  fill: none;
+  stroke: var(--border-strong);
+  stroke-width: 2;
+  vector-effect: non-scaling-stroke;
+}
+.mockup-sketch .f {
+  fill: var(--neutral-tint);
+  stroke: none;
+}
+.mockup-sketch .a {
+  fill: var(--accent-tint);
+  stroke: var(--accent);
+  stroke-width: 2;
+  vector-effect: non-scaling-stroke;
+}
+/* The strokes and fills are faint on the dark ground, so there they step up to the muted text colour. */
+:root[data-theme="dark"] .mockup-sketch .r {
+  stroke: var(--text-3);
+}
+:root[data-theme="dark"] .mockup-sketch .f {
+  fill: color-mix(in srgb, var(--text-3) 24%, transparent);
+}
+.mockup-sketch .beat {
+  opacity: 0;
+}
+[data-motion="calm"] .mockup-sketch .beat,
+[data-motion="off"] .mockup-sketch .beat {
+  opacity: 1;
+}
+[data-motion="full"] .mockup-sketch .beat {
+  animation: mockup-show calc(var(--beat) * 8) linear infinite;
+}
+[data-motion="full"] .mockup-sketch .beat .r,
+[data-motion="full"] .mockup-sketch .beat .a {
+  stroke-dasharray: 1;
+  stroke-dashoffset: 1;
+  animation: mockup-draw calc(var(--beat) * 8) ease-out infinite;
+}
+[data-motion="full"] .mockup-sketch .beat .f {
+  animation: mockup-fill calc(var(--beat) * 8) ease-out infinite;
+}
+[data-motion="full"] .mockup-sketch .b2,
+[data-motion="full"] .mockup-sketch .b2 * {
+  animation-delay: var(--beat);
+}
+[data-motion="full"] .mockup-sketch .b3,
+[data-motion="full"] .mockup-sketch .b3 * {
+  animation-delay: calc(var(--beat) * 2);
+}
+[data-motion="full"] .mockup-sketch .b4,
+[data-motion="full"] .mockup-sketch .b4 * {
+  animation-delay: calc(var(--beat) * 3);
+}
+[data-motion="calm"] .mockup-sketch svg {
+  animation: mockup-breathe 3.2s ease-in-out infinite;
+}
+@keyframes mockup-show {
+  0%,
+  80% {
+    opacity: 1;
+  }
+  90%,
+  100% {
+    opacity: 0;
+  }
+}
+@keyframes mockup-draw {
+  0% {
+    stroke-dashoffset: 1;
+  }
+  10%,
+  100% {
+    stroke-dashoffset: 0;
+  }
+}
+@keyframes mockup-fill {
+  0%,
+  6% {
+    opacity: 0;
+  }
+  14%,
+  100% {
+    opacity: 1;
+  }
+}
+@keyframes mockup-breathe {
+  50% {
+    opacity: 0.55;
+  }
+}
+/* Held still: while the worker waits for the person, and as the cover that fades off a new page. */
+.mockup-sketch[data-still] .beat,
+.mockup-sketch[data-still] .beat * {
+  animation: none !important;
+  opacity: 1;
+  stroke-dasharray: none !important;
+  stroke-dashoffset: 0 !important;
+}
+.mockup-sketch[data-still] svg {
+  animation: none !important;
+}
+
+/* The strip over the bottom of the stage: what the worker is doing, and for how long. */
+.mockup-strip {
+  position: absolute;
+  z-index: 2;
+  left: 10px;
+  right: 10px;
+  bottom: 10px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--card) 92%, transparent);
+  border: 1px solid var(--border);
+  backdrop-filter: blur(6px);
+  font-size: 13px;
+  color: var(--text-2);
+}
+.mockup-strip .doing {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.mockup-strip time {
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+}
+.mockup-strip button {
+  flex: none;
+  padding: 3px 10px;
+  font-size: 13px;
+}
+.beats {
+  display: inline-flex;
+  gap: 5px;
+  flex: none;
+}
+.beats i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--border-strong);
+}
+[data-motion="full"] .beats i {
+  animation: mockup-tick calc(var(--beat) * 4) steps(1) infinite;
+}
+[data-motion="full"] .beats i:nth-child(2) {
+  animation-delay: var(--beat);
+}
+[data-motion="full"] .beats i:nth-child(3) {
+  animation-delay: calc(var(--beat) * 2);
+}
+[data-motion="full"] .beats i:nth-child(4) {
+  animation-delay: calc(var(--beat) * 3);
+}
+[data-motion="calm"] .beats i:first-child {
+  animation: mockup-breathe-dot 2.4s ease-in-out infinite;
+}
+@keyframes mockup-tick {
+  0% {
+    background: var(--accent);
+  }
+  25%,
+  100% {
+    background: var(--border-strong);
+  }
+}
+@keyframes mockup-breathe-dot {
+  50% {
+    background: var(--accent);
+  }
+}
+
+/* The reveal: the page comes up once it has loaded, as the drawing fades. Nothing moves when motion is off. */
+.mockup-page[data-reveal="wait"] .mockup-frame {
+  opacity: 0;
+}
+.mockup-page[data-motion="full"][data-reveal="run"] .mockup-frame {
+  animation: mockup-develop 700ms cubic-bezier(0.2, 0.7, 0.2, 1) both;
+}
+.mockup-page[data-motion="full"][data-reveal="run"] .mockup-cover {
+  animation: mockup-fadeout 450ms ease-out both;
+}
+.mockup-page[data-motion="calm"][data-reveal="run"] .mockup-frame {
+  animation: mockup-fadein 300ms ease-out both;
+}
+.mockup-page[data-motion="calm"][data-reveal="run"] .mockup-cover {
+  animation: mockup-fadeout 300ms ease-out both;
+}
+@keyframes mockup-develop {
+  from {
+    opacity: 0;
+    filter: blur(10px) saturate(0.4);
+    transform: var(--fit) scale(1.015);
+  }
+  to {
+    opacity: 1;
+    filter: none;
+    transform: var(--fit);
+  }
+}
+@keyframes mockup-fadein {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes mockup-fadeout {
+  to {
+    opacity: 0;
+  }
+}
+
+/* The full-window view. */
+dialog.mockup-dialog {
+  position: fixed;
+  inset: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  background: transparent;
+  color: var(--text);
+}
+.mockup-dialog::backdrop {
+  background: color-mix(in srgb, var(--bg) 72%, transparent);
+  backdrop-filter: blur(2px);
+}
+.mockup-dialog[data-motion="full"][open]::backdrop,
+.mockup-dialog[data-motion="calm"][open]::backdrop {
+  animation: mockup-fadein 240ms ease-out;
+}
+.mockup-full {
+  position: absolute;
+  inset: 16px;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-card);
+  box-shadow: var(--shadow);
+  overflow: hidden;
+}
+.mockup-full header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 14px;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--border);
+}
+.mockup-full header strong {
+  flex: 1 1 200px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.mockup-room {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--neutral-tint);
+}
+@media (max-width: 600px) {
+  .mockup-full {
+    inset: 0;
+    border-radius: 0;
+    border: 0;
+  }
 }
 
 /* The Files screen. */

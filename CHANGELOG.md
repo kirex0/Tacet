@@ -6,7 +6,7 @@ Notable changes to Tacet. The format follows [Keep a Changelog](https://keepacha
 
 ### Added
 
-- UI mockups in the chat. Ask the conductor to mock up a screen and a worker makes it as a self-contained HTML artifact, matching the project's own look where it has one; the web GUI draws it in the chat in a sandbox with scripts off, and Expand opens it full size. The terminal UI names it and points to the web GUI.
+- UI mockups in the chat. Ask the conductor to mock up a screen and it posts one `mockup` card as the work starts. The web GUI draws a wireframe while the worker builds, reveals the page when the HTML arrives, keeps each revision as a version, shows it at desktop, tablet or phone width, and opens it in a full-window view. The page runs in a sandbox with scripts off. The terminal UI names it and points to the web GUI.
 - A Dashboard in the web GUI, in place of the Board: what needs you in one list, with cards answered in place and other items dismissed or their task archived; what each worker is doing now; the latest artifacts; and every task with its outcome, including work that went quiet without landing. `/board` is now `/dashboard`. See [Dashboard](docs/dashboard.md); the routes behind it are under [Dashboard](docs/http-api.md#dashboard) in the HTTP API.
 - A files and artifacts viewer. Each worker has a list of the files it produced, with a Files screen in the web GUI, Files, Plan and Reports tabs on a worker, a reader that renders Markdown, Mermaid diagrams, images, tables, JSON and code, and `/files` in the terminal.
 - An `artifact` tool that lets a worker name a file, or a piece of text, as something it wants you to see.

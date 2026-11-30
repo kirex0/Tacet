@@ -317,10 +317,10 @@ function Content({ worker, file, files, mode, diff }: { worker: WorkerInfo; file
 }
 
 /** One file opened: its header, the ways to read it, and its content. */
-export function Viewer({ worker, file, files, preview, onDetails }: { worker: WorkerInfo; file: WorkerFile; files: WorkerFile[]; preview?: boolean; onDetails: () => void }) {
+export function Viewer({ worker, file, files, onDetails }: { worker: WorkerInfo; file: WorkerFile; files: WorkerFile[]; onDetails: () => void }) {
   const viewer = viewerFor(file);
   const modes = modesFor(viewer, file, worker);
-  const [chosen, setChosen] = useState<Mode>(preview ? "rendered" : defaultMode(viewer));
+  const [chosen, setChosen] = useState<Mode>(defaultMode(viewer));
   const mode = modes.includes(chosen) ? chosen : (modes[0] ?? "rendered");
   // The diff of a file that is gone is shown on its card, so it is asked for there too.
   const gone = file.change === "deleted" || !file.available;
