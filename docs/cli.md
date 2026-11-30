@@ -12,7 +12,8 @@ The `tacet` command, its flags, and what you can type in the terminal UI and the
 | `tacet stop` | Stops the background gateway. Workers are suspended, not lost. |
 | `tacet open` | Opens the web GUI of the gateway running for this project, signed in. |
 | `tacet init` | Detects agents and writes `.tacet/config.json`. `--force` overwrites. |
-| `tacet doctor` | Checks every agent profile: installed, starts, opens a session. Also connects once to each MCP server that is enabled and approved. |
+| `tacet doctor` | Checks every agent profile: installed, starts, opens a session. Also connects once to each MCP server that is enabled and approved. Sends no prompts. |
+| `tacet doctor --prompt [agent...]` | As above, then sends each agent that started, or only the ones named, one small prompt ("Reply with the single word: ready") and reports whether an answer came back and how long it took, or the error it failed with. It spends one small request per agent, and exits non-zero when an agent does not answer. An agent can start and open a session yet fail every turn, for example when its own installation is broken; only this finds that. |
 | `tacet mcp list` | Shows each MCP server, where it is declared and how it stands, without starting anything. |
 | `tacet mcp test <name>` | Starts one MCP server (or connects to it), lists its tools and stops it. |
 | `tacet theme list` | Shows every theme, where it comes from, and any that failed to load and why. |

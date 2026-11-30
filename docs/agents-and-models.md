@@ -10,7 +10,7 @@ Tacet drives agents through the [Agent Client Protocol](https://agentclientproto
 | --- | --- | --- |
 | `kiro` | `kiro-cli acp` | Works. Used for all end-to-end testing. |
 | `claude-code` | bundled `claude-agent-acp` adapter | Handshake works; not run with a logged-in account. |
-| `codex` | `codex-acp` (`npm i -g @agentclientprotocol/codex-acp`) | Untested |
+| `codex` | `codex-acp` (`npm i -g @agentclientprotocol/codex-acp`) | Ran as a worker. As the conductor it sends no title with its permission requests for its MCP calls, which Tacet used to refuse; that is fixed. One run with a real Codex conductor started a worker, took its report and merged it; nothing longer has been tried. |
 | `opencode` | `opencode acp` | Untested |
 | `goose` | `goose acp` | Untested |
 | `gemini` | `gemini --acp` | Untested |
@@ -42,7 +42,7 @@ Add an agent of your own, or replace a built-in profile of the same name, under 
 
 ## Several agents
 
-`"worker": "auto"` (or `--worker auto`) is for projects with more than one agent set up. Instead of raising a card, Tacet picks an agent for each task: one whose `tags` share a tag with the work if there is one, then the one with the fewest open workers, then the first in the profile list. The conductor can still name an agent when you do ("have codex do it") or when the task clearly fits one agent's `description`. `"ask"` keeps the card, and a profile name always uses that agent.
+`"worker": "auto"` (or `--worker auto`) is for projects with more than one agent set up. Instead of raising a card, Tacet picks an agent for each task: one whose `tags` share a tag with the work if there is one, then the one with the fewest open workers, then the first in the profile list. The conductor can still name an agent when you do ("have codex do it"). When it forgets to, and your message names exactly one usable agent (by profile or agent name, as a whole word), Tacet starts the worker on that agent without asking; a message that names two, or none, still gets the card or when the task clearly fits one agent's `description`. `"ask"` keeps the card, and a profile name always uses that agent.
 
 A profile's `description` is one line on what the agent is; the conductor reads it in `worker_list`. `maxWorkers` limits how many workers that agent has open at once. Work that was sent to a full agent by name or by a rule fails with that said; otherwise, in `auto` mode, it goes to another agent.
 

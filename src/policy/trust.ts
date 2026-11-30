@@ -53,20 +53,49 @@ const READ_KINDS = new Set(["read", "search", "think", "fetch"]);
 const CONDUCTOR_FORBIDDEN_KINDS = new Set(["edit", "delete", "move", "execute"]);
 
 /**
- * What a permission title looks like when it names an MCP tool: the conductor's own tools and the human's servers.
- * Whole title only, as for `forwardedTitleForms`, so a shell command cannot pass as one.
+ * How a permission title names an MCP tool, each reading the server and the tool out of a whole title. Whole title only,
+ * as for `forwardedTitleForms`, so a shell command cannot pass as one. `mcp.<server>.<tool>` is what codex titles its
+ * calls with (seen with a real conductor); the permission request itself carries no title, see the gateway's remembered titles.
  */
-const MCP_TITLE_SHAPES = [/^@[\w.-]+\/[\w.-]+$/, /^[\w.-]+: ?[\w.-]+$/, /^mcp__[\w.-]+__[\w.-]+$/, /^[\w.-]+ \([\w.-]+ MCP\)$/];
+const MCP_TITLE_SHAPES: Array<{ shape: RegExp; read: (m: RegExpExecArray) => { server: string; tool: string } | undefined }> = [
+  { shape: /^@([\w.-]+)\/([\w.-]+)$/, read: (m) => pair(m[1], m[2]) },
+  { shape: /^([\w.-]+): ?([\w.-]+)$/, read: (m) => pair(m[1], m[2]) },
+  { shape: /^mcp__([A-Za-z0-9.-]+)__([\w.-]+)$/, read: (m) => pair(m[1], m[2]) },
+  { shape: /^([\w.-]+) \(([\w.-]+) MCP\)$/, read: (m) => pair(m[2], m[1]) },
+  // Server names have no dots and the tool is one segment, so a title with more segments is not this shape.
+  { shape: /^mcp\.([\w-]+)\.([\w-]+)$/, read: (m) => pair(m[1], m[2]) },
+];
+
+function pair(server: string | undefined, tool: string | undefined): { server: string; tool: string } | undefined {
+  return server && tool ? { server, tool } : undefined;
+}
+
+/** The server and tool a permission title names, if the whole trimmed title is exactly one of the known MCP shapes. */
+export function mcpToolOfTitle(title: string | undefined): { server: string; tool: string } | undefined {
+  const subject = title?.trim();
+  if (!subject) return undefined;
+  for (const { shape, read } of MCP_TITLE_SHAPES) {
+    const match = shape.exec(subject);
+    const found = match && read(match);
+    if (found) return found;
+  }
+  return undefined;
+}
 
 /**
  * The conductor's brief says it does not edit the project or run commands; this makes the gateway hold it to that.
  * Refused: a request whose kind changes files or runs a command, and a request with no kind at all unless its title
  * names an MCP tool. Kiro sends its shell commands with no kind and the command as the title (seen with a real
  * conductor), so a missing kind cannot be read as harmless. Refused as the blocklist is: the reject option if there is one.
+ *
+ * One exception, whatever the kind: a title that names a tool on one of `servers`, the MCP servers the conductor was given.
+ * Codex calls its MCP tools "execute", so the kind cannot tell them from a shell command; the title can, because it must
+ * be exactly an MCP shape naming a server the conductor holds. A command, or a title naming another server, is refused as before.
  */
-export function conductorMayNot(request: PermissionRequest): PermissionDecision | undefined {
-  const title = request.title?.trim() ?? "";
-  const refused = request.toolKind ? CONDUCTOR_FORBIDDEN_KINDS.has(request.toolKind) : !MCP_TITLE_SHAPES.some((shape) => shape.test(title));
+export function conductorMayNot(request: PermissionRequest, servers: string[] = []): PermissionDecision | undefined {
+  const named = mcpToolOfTitle(request.title);
+  if (named && servers.includes(named.server)) return undefined;
+  const refused = request.toolKind ? CONDUCTOR_FORBIDDEN_KINDS.has(request.toolKind) : !named;
   if (!refused) return undefined;
   const reject = request.options.find((o) => o.kind === "reject_once");
   const reason = "the conductor does not change files or run commands; start a worker for it";

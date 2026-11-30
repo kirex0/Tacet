@@ -7,7 +7,8 @@
  *   tacet stop               stop the background gateway; workers are suspended, not lost
  *   tacet open               open the web GUI of the gateway running for this project
  *   tacet init [--force]     detect agents and write .tacet/config.json
- *   tacet doctor             check that each agent starts and can open a session
+ *   tacet doctor [--prompt [agent...]]
+ *                            check that each agent starts and can open a session; --prompt also asks each one a small question
  *   tacet mcp list           the MCP servers declared for this project, and where
  *   tacet mcp test <name>    start one server and list its tools
  *   tacet theme list|check|new|preview   tools for writing your own themes
@@ -92,7 +93,9 @@ Usage: tacet [command] [flags]
                    detect agents and write .tacet/config.json; --force overwrites
   tacet help, version
                    this summary, and the installed version
-  tacet doctor     check that each agent starts, and each MCP server
+  tacet doctor     check that each agent starts, and each MCP server; no prompts are sent
+  tacet doctor --prompt [agent...]
+                   also send each agent, or the ones named, one small prompt, and report whether it answers and how fast (one small request each)
   tacet mcp list   MCP servers and where they are declared
   tacet mcp test <name>
                    start one MCP server and list its tools
@@ -147,7 +150,10 @@ Flags: --conductor <profile>  --worker <profile|ask|auto>  --trust <ask|standard
     case "doctor": {
       const { doctor } = await import("./commands/doctor.js");
       const settings = resolveSettings(flags);
-      return doctor(settings.profiles, [settings.conductor, ...(settings.worker ? [settings.worker] : [])], { projectRoot: settings.projectRoot, project: settings.config.mcp, company: companyLayer() });
+      // Names after --prompt pick the agents; none means all of them.
+      const at = rest.indexOf("--prompt");
+      const prompt = at < 0 ? undefined : { agents: rest.slice(at + 1).filter((arg) => !arg.startsWith("--")) };
+      return doctor(settings.profiles, [settings.conductor, ...(settings.worker ? [settings.worker] : [])], { projectRoot: settings.projectRoot, project: settings.config.mcp, company: companyLayer() }, prompt);
     }
 
     case "mcp": {

@@ -132,6 +132,8 @@ export interface WorkerInfo {
   command?: string;
   /** True while a worker that was stopped part-way is writing its summary. */
   stopping?: boolean;
+  /** Who stopped this worker: the human (from the GUI or a stuck card), the conductor (worker_stop), or Tacet itself. Set for every stop. */
+  stoppedBy?: "human" | "conductor" | "tacet";
   /** The gateway's latest check of this worker's branch. */
   verification?: Verification;
   /** What "done" means for this worker, as the conductor stated it when starting it. */
@@ -353,7 +355,7 @@ export interface Stuck {
 /** A question or approval put to the human. Cards never block the chat. */
 export interface Card {
   id: string;
-  kind: "question" | "rule" | "permission" | "agent_choice" | "conductor" | "budget" | "workflow" | "stuck" | "pull_request" | "land" | "schedule" | "mcp_server" | "mcp_call";
+  kind: "question" | "rule" | "permission" | "agent_choice" | "conductor" | "budget" | "workflow" | "stuck" | "pull_request" | "merge_review" | "land" | "schedule" | "mcp_server" | "mcp_call";
   title: string;
   body: string;
   options: CardOption[];

@@ -39,6 +39,8 @@ A worker shows one of these states:
 
 `/stop <worker>` stops a worker after it writes a summary of where it got to; `/stop <worker> now` skips the summary. Stopping Tacet suspends workers, and the next start resumes them.
 
+The worker records who stopped it (`stoppedBy`: `human`, `conductor` or `tacet`). When you stop a worker, its report reaches the conductor with a line saying you stopped it yourself and that it should not restart it, replace it or hand its work on unless you ask. If the conductor's stop and yours meet, yours counts.
+
 ## Questions and cards
 
 A worker that needs a decision asks instead of guessing. It names the kind of decision, may list options, and may say what it would choose and why.
@@ -161,6 +163,7 @@ Checks show that work runs. A review asks whether it is right. The conductor can
 - Its report begins with a verdict, `approve` or `request changes`, followed by findings with file and line.
 - On `request changes` the conductor sends the findings back to the original worker and has the result reviewed again.
 - A review is of the changes as they were. If the worker changes them afterwards, the review no longer counts.
+- In `optional` mode the conductor cannot merge work whose review asked for changes. `task_merge` raises a card, "Merge worker `<id>`'s changes although the review asked for changes?", with **Merge anyway** and **Not now** (focus starts on **Not now**), and the conductor is told the human is being asked. Nothing merges until you answer, in any trust mode. **Merge anyway** merges as `task_merge` would, checking its other conditions again then; if the worker has changed its files since, nothing is merged and the conductor is told.
 - A reviewer does not change files, and it closes itself once its verdict is in.
 
 ```json

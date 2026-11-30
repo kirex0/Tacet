@@ -13,6 +13,8 @@ import { composeTurn, followUp, lostConversationNote, newConversationNote, repea
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { guiDir, nodeScript } from "./config.js";
 import { McpHub, type McpTool, type McpTuning } from "./mcp/upstream.js";
+import { namedProfile } from "./policy/named-agent.js";
+import { CONDUCTOR_SERVER, WORKER_SERVER } from "./mcp/registry.js";
 import type {
   AcceptCondition,
   AcceptResult,
@@ -272,6 +274,8 @@ type CardAction =
   | { type: "pr_open"; task: string; title: string; body: string; base?: string }
   /** Merge a task's integration branch into the branch checked out in the project folder. Never answered for the human, in any trust mode. */
   | { type: "land"; task: string }
+  /** A review of the worker asked for changes and the conductor wants to merge it anyway: the human decides. */
+  | { type: "merge_review"; workerId: string }
   /** A worker looks stuck: keep waiting, interrupt it, or stop it. */
   | { type: "stuck"; workerId: string }
   /** A worker's MCP tool call waits for the human. Holds the full arguments so the call can be made after a restart. */
@@ -371,6 +375,11 @@ const now = () => new Date().toISOString();
 /** The `actor` field of an event, left out altogether when nobody in particular caused it. */
 const by = (actor?: Actor) => (actor ? { actor } : {});
 const today = () => new Date().toISOString().slice(0, 10);
+/** An agent's own error text for a person: on one line and cut, since some agents print a whole page. */
+const shortError = (text: string, length = 200): string => {
+  const line = text.replace(/\s+/g, " ").trim();
+  return line.length > length ? `${line.slice(0, length - 3)}...` : line;
+};
 const shortId = () => randomUUID().slice(0, 6);
 const asString = (value: unknown, name: string): string => {
   if (typeof value !== "string" || !value.trim()) throw new Error(`"${name}" must be a non-empty string`);
@@ -515,6 +524,13 @@ export class Gateway {
     fresh: false,
     /** The MCP servers its session was opened with. */
     mcp: [] as string[],
+    /**
+     * Title and kind of this turn's tool calls by id. Codex sends the permission request for an MCP call with no title,
+     * only the id; the title came with the call's own update. Bounded, and emptied when a turn starts and ends.
+     */
+    calls: new Map<string, { title?: string; toolKind?: string }>(),
+    /** The human's latest message among those the turn in flight is answering, if any. */
+    turnHuman: undefined as string | undefined,
     /** Lines for its next turn, as for a worker. */
     notices: [] as string[],
     /** How long the current session has grown: turns taken, when the last one ended, and the latest context use it reported. */
@@ -1091,7 +1107,7 @@ export class Gateway {
   }
 
   private raiseCard(
-    spec: Pick<Card, "kind" | "title" | "body" | "options" | "allowText"> & Partial<Pick<Card, "recommendation" | "workerId" | "taskId" | "scheduleRun">>,
+    spec: Pick<Card, "kind" | "title" | "body" | "options" | "allowText"> & Partial<Pick<Card, "recommendation" | "defaultOption" | "workerId" | "taskId" | "scheduleRun">>,
     action: CardAction,
   ): Card {
     // A card about a scheduled run's worker is that run's card too.
@@ -1216,11 +1232,30 @@ export class Gateway {
         if (answer?.optionId === "merge") await this.land(action.task);
         else this.toConductor({ from: "system", run: card.scheduleRun, text: `The human ${answer ? `answered the card about merging ${action.task} into their branch: ${this.answerLabel(card, answer)}` : `did not answer the card about merging ${action.task} into their branch`}. Nothing was changed.` });
         return;
+      case "merge_review": {
+        const said = (text: string) => this.toConductor({ from: "system", run: card.scheduleRun, text });
+        const worker = this.live.get(action.workerId);
+        const name = `worker ${action.workerId}`;
+        if (answer?.optionId !== "merge") {
+          said(answer ? `The human declined to merge ${name}'s changes while the review asks for changes. Nothing was merged. Send the review's findings to the worker with worker_send.` : `The human did not answer the card about merging ${name}'s changes while the review asks for changes. Nothing was merged.`);
+          return;
+        }
+        if (!worker) return said(`The human chose to merge ${name}'s changes anyway, but that worker no longer exists. Nothing was merged.`);
+        // The worker may have changed its files since, which clears the review: then the human answered about work that is gone.
+        if (worker.info.review?.status !== "changes_requested") return said(`The human chose to merge ${name}'s changes anyway, but they have changed since the review, so nothing was merged. Call task_merge again.`);
+        try {
+          const result = await this.mergeWorker(worker, true);
+          said(`The human chose to merge ${name}'s changes anyway. Tacet merged them: ${JSON.stringify(result)}`);
+        } catch (error) {
+          said(`The human chose to merge ${name}'s changes anyway, but the merge was refused: ${error instanceof Error ? error.message : String(error)}`);
+        }
+        return;
+      }
       case "stuck": {
         const worker = this.live.get(action.workerId);
         if (!answer || !worker || !isOpen(worker.info)) return;
         if (answer.optionId === "stop") {
-          void this.stopWorker(worker.info.id);
+          void this.stopWorker(worker.info.id, { by: "human", ...(actor ? { actor } : {}) });
           return;
         }
         // Either way the clock starts again, so the same card is not raised a moment later.
@@ -1376,7 +1411,13 @@ export class Gateway {
         throw new Error("no usable agent was detected on this machine; install or log in to one, or name a profile");
       }
       // A named model can decide the agent by itself, so it needs no card either.
-      if (!auto && !request.model) return { card: this.askWhichAgent(request, tags) };
+      if (!auto && !request.model) {
+        // The person may already have said which agent. The conductor is told to pass it as profile; when it did not, their own words decide.
+        const said = this.conductor.turnHuman;
+        const named = said ? namedProfile(said, this.options.profiles.filter((p) => this.available.includes(p.name) && !this.troubleOf(p.name))) : undefined;
+        if (named) return this.requestWorker({ ...request, profile: named });
+        return { card: this.askWhichAgent(request, tags) };
+      }
     }
 
     const decided = hard ?? soft;
@@ -1664,10 +1705,13 @@ export class Gateway {
    * through a task is first asked where it got to, so its work is reported and not lost.
    * `now` skips or cuts short that summary. Resolves when the worker is fully stopped.
    */
-  stopWorker(workerId: string, options: { now?: boolean; actor?: Actor } = {}): Promise<void> {
+  stopWorker(workerId: string, options: { now?: boolean; actor?: Actor; by?: "human" | "conductor" } = {}): Promise<void> {
     const worker = this.worker(workerId);
     if (!isOpen(worker.info)) return Promise.resolve();
     if (options.actor) this.emit({ type: "worker.stop_requested", workerId, now: options.now === true, actor: options.actor });
+    // A request with an actor is the human's. A conductor stop that a person then repeats is theirs from then on, never the other way.
+    const by = options.actor ? "human" : (options.by ?? "tacet");
+    if (by === "human" || !worker.stop) worker.info.stoppedBy = by;
     if (worker.stop) {
       if (options.now) worker.abortSummary?.();
       return worker.stop;
@@ -1730,7 +1774,9 @@ export class Gateway {
     const left = await this.whatWasLeft(worker);
     info.stopping = false;
     info.state = "stopped";
-    const report: WorkerReport = { status: "stopped", summary: `${summary}\n\n${left}`, structured, at: now() };
+    // Its own line, so the conductor cannot read a person's decision as a failure to recover from.
+    const person = info.stoppedBy === "human" ? "\n\n[Tacet] The human stopped this worker themselves. Do not restart it, replace it or hand its work on unless they ask you to." : "";
+    const report: WorkerReport = { status: "stopped", summary: `${summary}\n\n${left}${person}`, structured, at: now() };
     info.lastReport = report;
     await this.closeWorker(worker);
     this.emit({ type: "worker.report", workerId: info.id, report });
@@ -2392,7 +2438,7 @@ export class Gateway {
       case "worker_stop": {
         const worker = this.worker(asString(args.worker_id, "worker_id"));
         const interrupted = isOpen(worker.info) && this.midWork(worker);
-        const finished = this.stopWorker(worker.info.id, { now: args.now === true });
+        const finished = this.stopWorker(worker.info.id, { now: args.now === true, by: "conductor" });
         if (!interrupted) {
           await finished;
           return { stopped: true };
@@ -2688,45 +2734,8 @@ export class Gateway {
           ...(verification.changedChecks ? { changed_checks: verification.changedChecks.map((c) => ({ check: c.name, script: c.script, was: c.from ?? null, now: c.to ?? null })) } : {}),
         };
       }
-      case "task_merge": {
-        const worker = this.worker(asString(args.worker_id, "worker_id"));
-        if (!worker.info.isolated || !worker.info.branch) throw new Error(`worker ${worker.info.id} has no branch of its own to merge`);
-        if (worker.info.state === "running" || worker.info.state === "starting") throw new Error(`worker ${worker.info.id} is still working; merge when it is idle`);
-        if (worker.info.verification?.status === "running") throw new Error(`the checks on worker ${worker.info.id}'s branch are still running; merge when they finish`);
-        if (worker.info.verification?.status === "failed") {
-          const names = worker.info.verification.checks.filter((c) => !c.passed).map((c) => c.name).join(", ");
-          const unmet = (worker.info.verification.acceptance ?? []).filter((a) => !a.passed);
-          if (unmet.length > 0) {
-            const what = [names && `the project's checks (${names})`, `its conditions (${unmet.map((u) => u.condition).join("; ")})`].filter(Boolean).join(" and ");
-            throw new Error(`worker ${worker.info.id}'s work fails ${what}, so it is not merged. Have it fixed, then run checks_run.`);
-          }
-          throw new Error(`worker ${worker.info.id}'s branch fails the project's checks (${names}), so it is not merged. Have it fixed, then run checks_run.`);
-        }
-        const review = worker.info.review;
-        if (review?.status === "running") throw new Error(`worker ${worker.info.id}'s changes are being reviewed by worker ${review.by}; merge when the review is in`);
-        if ((this.options.review?.mode ?? "optional") === "required" && review?.status !== "approved") {
-          throw new Error(
-            review?.status === "changes_requested"
-              ? `the review of worker ${worker.info.id}'s changes asked for changes, and this project does not merge without an approving review. Send the findings to the worker, then call review_start again.`
-              : `this project does not merge without an approving review. Call review_start with worker id ${worker.info.id} first.`,
-          );
-        }
-        const committed = await commitAll(worker.info.cwd, `${worker.info.taskId}: work by ${worker.info.agent} worker ${worker.info.id}`);
-        const result = await mergeIntoIntegration(this.options.projectRoot, worker.info.taskId, worker.info.branch);
-        if (result.merged) {
-          worker.info.merged = true;
-          this.dropOverlaps(worker);
-          await this.saveWorker(worker);
-          // Whoever else was on this branch (a worker it was handed to, or from) has just been merged with it.
-          for (const other of this.sharing(worker)) {
-            other.info.merged = true;
-            this.dropOverlaps(other);
-            await this.saveWorker(other);
-          }
-        }
-        const where = result.merged ? await whereWorkIs(this.options.projectRoot, worker.info.taskId) : undefined;
-        return { committed_new_changes: committed, ...result, ...(where ? { location: whereItIs(result.integrationBranch, where.alreadyIn, where.branch) } : {}) };
-      }
+      case "task_merge":
+        return this.mergeWorker(this.worker(asString(args.worker_id, "worker_id")), false);
       case "chat_block": {
         if (this.conductor.clearing) throw new Error("the human is starting a new conversation; this block will not be shown");
         const held = this.conductor.held;
@@ -2748,6 +2757,77 @@ export class Gateway {
       default:
         throw new Error(`unknown tool "${tool}"`);
     }
+  }
+
+  /** What task_merge does. `humanAgreed` is set only when the human answered "Merge anyway" to the card raised for a review that asked for changes. */
+  private async mergeWorker(worker: LiveWorker, humanAgreed: boolean): Promise<Record<string, unknown>> {
+    if (!worker.info.isolated || !worker.info.branch) throw new Error(`worker ${worker.info.id} has no branch of its own to merge`);
+    if (worker.info.state === "running" || worker.info.state === "starting") throw new Error(`worker ${worker.info.id} is still working; merge when it is idle`);
+    if (worker.info.verification?.status === "running") throw new Error(`the checks on worker ${worker.info.id}'s branch are still running; merge when they finish`);
+    if (worker.info.verification?.status === "failed") {
+      const names = worker.info.verification.checks.filter((c) => !c.passed).map((c) => c.name).join(", ");
+      const unmet = (worker.info.verification.acceptance ?? []).filter((a) => !a.passed);
+      if (unmet.length > 0) {
+        const what = [names && `the project's checks (${names})`, `its conditions (${unmet.map((u) => u.condition).join("; ")})`].filter(Boolean).join(" and ");
+        throw new Error(`worker ${worker.info.id}'s work fails ${what}, so it is not merged. Have it fixed, then run checks_run.`);
+      }
+      throw new Error(`worker ${worker.info.id}'s branch fails the project's checks (${names}), so it is not merged. Have it fixed, then run checks_run.`);
+    }
+    const review = worker.info.review;
+    if (review?.status === "running") throw new Error(`worker ${worker.info.id}'s changes are being reviewed by worker ${review.by}; merge when the review is in`);
+    if ((this.options.review?.mode ?? "optional") === "required" && review?.status !== "approved") {
+      throw new Error(
+        review?.status === "changes_requested"
+          ? `the review of worker ${worker.info.id}'s changes asked for changes, and this project does not merge without an approving review. Send the findings to the worker, then call review_start again.`
+          : `this project does not merge without an approving review. Call review_start with worker id ${worker.info.id} first.`,
+      );
+    }
+    // In "optional" mode the call is the conductor's to make unless a review asked for changes: that one is the human's. A review
+    // that is still there was not answered, because a change to the worker's files clears it.
+    if ((this.options.review?.mode ?? "optional") === "optional" && review?.status === "changes_requested" && !humanAgreed) return this.askToMergeOverReview(worker, review);
+    const committed = await commitAll(worker.info.cwd, `${worker.info.taskId}: work by ${worker.info.agent} worker ${worker.info.id}`);
+    const result = await mergeIntoIntegration(this.options.projectRoot, worker.info.taskId, worker.info.branch);
+    if (result.merged) {
+      worker.info.merged = true;
+      this.dropOverlaps(worker);
+      await this.saveWorker(worker);
+      // Whoever else was on this branch (a worker it was handed to, or from) has just been merged with it.
+      for (const other of this.sharing(worker)) {
+        other.info.merged = true;
+        this.dropOverlaps(other);
+        await this.saveWorker(other);
+      }
+    }
+    const where = result.merged ? await whereWorkIs(this.options.projectRoot, worker.info.taskId) : undefined;
+    return { committed_new_changes: committed, ...result, ...(where ? { location: whereItIs(result.integrationBranch, where.alreadyIn, where.branch) } : {}) };
+  }
+
+  /** One card per worker: asking again returns the one that is open. */
+  private askToMergeOverReview(worker: LiveWorker, review: Review): Record<string, unknown> {
+    const { info } = worker;
+    const open = [...this.cards.values()].find((c) => c.status === "open" && c.kind === "merge_review" && c.workerId === info.id);
+    const message = "The human is being asked, because a review of this work asked for changes and they have not been made. Nothing was merged. Tell them in a line and end your turn; you are told what they answer. Do not decide the review was wrong yourself.";
+    if (open) return { pending_card: open.id, message };
+    const summary = (review.summary ?? "The reviewer gave no summary.").trim();
+    const shown = summary.length > 600 ? `${summary.slice(0, 600).trimEnd()}...` : summary;
+    const card = this.raiseCard(
+      {
+        kind: "merge_review",
+        title: `Merge worker ${info.id}${info.label ? ` (${info.label})` : ""}'s changes although the review asked for changes?`,
+        body: `${shown}\n\nThe reviewer asked for changes and they have not been made.`,
+        options: [
+          { id: "merge", label: "Merge anyway" },
+          { id: "no", label: "Not now" },
+        ],
+        allowText: false,
+        defaultOption: "no",
+        workerId: info.id,
+        taskId: info.taskId,
+        scheduleRun: this.currentRun(),
+      },
+      { type: "merge_review", workerId: info.id },
+    );
+    return { pending_card: card.id, message };
   }
 
   /** Checks a block against what the gateway knows, and fills in what only the gateway can supply. */
@@ -2854,7 +2934,7 @@ export class Gateway {
     const token = this.issueToken(caller);
     return [
       {
-        name: caller.role === "conductor" ? "tacet-conductor" : "tacet-worker",
+        name: caller.role === "conductor" ? CONDUCTOR_SERVER : WORKER_SERVER,
         ...nodeScript("src/mcp/server.ts"),
         // The flag offers workers the artifact tool; the server's tool list for any other use of it stays as it was.
         env: { TACET_URL: url, TACET_TOKEN: token, TACET_ROLE: caller.role, ...(caller.role === "worker" ? { TACET_ARTIFACTS: "1" } : {}) },
@@ -4448,7 +4528,7 @@ export class Gateway {
     if (exit && exit.code !== null && exit.code !== 0) {
       info.error = `agent process exited with code ${exit.code} mid-turn`;
     } else if (/authentication required/i.test(info.error)) {
-      info.error = `${info.agent} is not logged in; log in to the agent, then retry`;
+      info.error = `${info.agent} is not logged in (${shortError(info.error)}). Check that ${info.agent} runs and is logged in (tacet doctor --prompt ${info.profile}), then retry`;
     }
     const kind = raw ?? classifyFailure(info.error);
     if (kind) {
@@ -4692,6 +4772,7 @@ export class Gateway {
         mcpServers: this.mcpServer({ role: "conductor" }),
         hooks: {
           onUpdate: (update) => {
+            if (update.kind === "tool") this.rememberConductorCall(update);
             if (update.kind === "text") {
               this.conductor.text += update.text;
               this.emit({ type: "chat.delta", text: update.text });
@@ -4710,10 +4791,13 @@ export class Gateway {
           onLog: () => {},
           onQuestion: (question) => this.askForAgent(undefined, question),
           // The conductor must be able to call its own tools, so "ask" is treated as "standard" for it.
-          onPermission: async (request) => {
+          onPermission: async (asked) => {
+            // Only a missing title or kind is filled in, and only from the call with the same id this turn.
+            const known = this.conductor.calls.get(asked.toolCallId);
+            const request = { ...asked, title: asked.title ?? known?.title, toolKind: asked.toolKind ?? known?.toolKind };
             const forwarded = this.forwardedAllow(this.conductor.mcp, request);
             if (forwarded) return forwarded;
-            const refused = conductorMayNot(request);
+            const refused = conductorMayNot(request, [CONDUCTOR_SERVER, ...this.conductor.mcp]);
             if (refused) return refused;
             const mode = this.trustMode === "ask" ? "standard" : this.trustMode;
             const verdict = evaluatePermission(mode, request, this.options.blocklist ?? defaultBlocklist);
@@ -4741,6 +4825,15 @@ export class Gateway {
     this.conductor.session = session;
     await this.saveConductor();
     return session;
+  }
+
+  private rememberConductorCall(update: Extract<WorkerUpdate, { kind: "tool" }>): void {
+    const calls = this.conductor.calls;
+    const before = calls.get(update.toolCallId);
+    // A later update may carry no title; what was said first stands.
+    calls.delete(update.toolCallId);
+    calls.set(update.toolCallId, { title: update.title ?? before?.title, toolKind: update.toolKind ?? before?.toolKind });
+    while (calls.size > 200) calls.delete(calls.keys().next().value as string);
   }
 
   /** Delivers everything queued for the conductor, one batched turn at a time. */
@@ -4782,11 +4875,15 @@ export class Gateway {
         const prompt = composeTurn(items, conductor.first);
         conductor.first = false;
         conductor.text = "";
+        conductor.turnHuman = items.findLast((item) => item.from === "human")?.text;
+        conductor.calls.clear();
         this.setConductorState("thinking");
         const held: Array<{ block?: ChatBlock }> = [];
         conductor.held = held;
         const { stopReason } = await Promise.race([session.prompt(prompt), died]);
         conductor.held = undefined;
+        conductor.turnHuman = undefined;
+        conductor.calls.clear();
         if (this.closing) return;
         conductor.turns += 1;
         conductor.lastTurnAt = Date.now();
@@ -4806,9 +4903,14 @@ export class Gateway {
       this.setConductorState("idle");
     } catch (error) {
       conductor.held = undefined;
+      conductor.turnHuman = undefined;
+      conductor.calls.clear();
       if (this.closing) return;
       let message = error instanceof Error ? error.message : String(error);
-      if (/authentication required/i.test(message)) message = "the conductor's agent is not logged in";
+      const profile = this.options.conductorProfile ? this.profile(this.options.conductorProfile) : undefined;
+      const loginFailed = /authentication required/i.test(message);
+      // The agent's own words stay: "not logged in" was once the answer for an install that was broken in another way.
+      if (loginFailed) message = `${profile?.agent ?? "the conductor's agent"} could not log in (${shortError(message)})`;
       // The prompts of runs that never got a turn are lost with the queue, so those runs failed too.
       for (const id of new Set([...conductor.activeRuns, ...conductor.queue.map(runOf)])) this.failRun(id, message);
       conductor.queue.length = 0;
@@ -4816,7 +4918,7 @@ export class Gateway {
       conductor.session = undefined;
       await this.saveConductor();
       this.setConductorState("failed", message);
-      this.emit({ type: "chat.message", from: "conductor", text: `The conductor failed: ${message}. Send a message to restart it.` });
+      this.emit({ type: "chat.message", from: "conductor", text: `The conductor failed: ${message}. ${loginFailed && profile ? `Check that ${profile.agent} runs and is logged in (tacet doctor --prompt ${profile.name}), then send a message to try again.` : "Send a message to restart it."}` });
     } finally {
       conductor.pendingModel = undefined;
       conductor.activeRuns = new Set();
