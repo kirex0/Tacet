@@ -84,6 +84,12 @@ export function blockLines(block: ChatBlock, workers: Iterable<WorkerInfo>, widt
         ...block.rows.map(row),
       ];
     }
+    case "artifact":
+      // A terminal cannot draw it, so it is named and the web GUI shows it.
+      return [...wrap(`Artifact: ${block.title}`, width), ...hang("  ", `${block.path} (open it in the web GUI)`, width)];
+    case "mockup":
+      // The terminal cannot draw a page either, so the mockup is named and the web GUI shows it.
+      return [...wrap(`Mockup: ${block.title} (${block.device})`, width), ...hang("  ", "open it in the web GUI", width)];
     default:
       // A block type from a newer gateway: show nothing instead of failing.
       return [];

@@ -2707,8 +2707,13 @@ export class Gateway {
     if (request.type === "artifact") {
       if (!this.live.has(request.workerId)) throw new Error(`"worker_id": no worker with id "${request.workerId}"`);
       const file = this.files.list(request.workerId).files.find((f) => f.id === request.fileId);
-      if (!file) throw new Error(`"file_id": worker ${request.workerId} has no file with id "${request.fileId}"; the artifact tool returns the id, and the worker's file list has them all`);
+      if (!file) throw new Error(`"file_id": worker ${request.workerId} has no file with id "${request.fileId}"; ask the worker for the file_id its artifact call returned`);
       return { type: "artifact", workerId: request.workerId, fileId: file.id, title: file.artifact?.title ?? file.path.split("/").pop() ?? file.path, path: file.path, kind: file.kind };
+    }
+    if (request.type === "mockup") {
+      // Same rule as the artifact block; the card follows the worker, so there is no file to look up yet.
+      if (!this.live.has(request.workerId)) throw new Error(`"worker_id": no worker with id "${request.workerId}"`);
+      return request;
     }
     if (request.type !== "changes") return request;
 

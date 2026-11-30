@@ -325,6 +325,10 @@ function Conversation({
   const end = useRef<HTMLDivElement>(null);
   const field = useRef<HTMLTextAreaElement>(null);
   const first = state.cards[0];
+  const live = useMemo(
+    () => ({ plans: state.plans, tools: state.tools, filesSeq: state.filesSeq, turnStarts: state.turnStarts, ready: state.ready }),
+    [state.plans, state.tools, state.filesSeq, state.turnStarts, state.ready],
+  );
 
   // Braces matter: newer browsers return a promise from scrollIntoView, and React would treat a returned value as a cleanup function.
   useEffect(() => {
@@ -663,7 +667,7 @@ function Conversation({
                 }
                 const { line, index } = entry;
                 return index < hidden ? null : line.who === "block" ? (
-                  <Block key={line.seq} block={line.block} workers={workers} onOpen={onOpenWorker} onOpenFile={onOpenFile} />
+                  <Block key={line.seq} block={line.block} workers={workers} live={live} onOpen={onOpenWorker} onOpenFile={onOpenFile} />
                 ) : line.who === "divider" ? (
                   <li key={line.seq} className="divider">
                     <div className="divider-rule">

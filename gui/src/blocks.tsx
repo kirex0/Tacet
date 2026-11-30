@@ -1,6 +1,8 @@
 import { lazy, Suspense, useEffect, useState, type ReactNode } from "react";
 import type { ChatBlock, WorkerInfo } from "../../src/core/types.ts";
 import { contentUrl, fileName, previewKind } from "./files.ts";
+import { FullView, MockupCard, PageFrame, useExpand, type MockupLive } from "./mockup.tsx";
+import { frameKey } from "./mockup.ts";
 import { Icon, PHASE_LABEL, phaseOf, StatusDot, Tile } from "./parts.tsx";
 
 const Mermaid = lazy(() => import("./markdown.tsx").then((module) => ({ default: module.Mermaid })));
@@ -113,6 +115,8 @@ function DiagramPreview({ block }: { block: BlockOf<"artifact"> }) {
 /** A file a worker (or the conductor) handed over on purpose. */
 function Artifact({ block, onOpenFile }: { block: BlockOf<"artifact">; onOpenFile: OpenFile }) {
   const preview = previewKind(block.path);
+  const expand = useExpand();
+  const name = frameKey(block.workerId, { id: block.fileId, updatedAt: "" });
   return (
     <Shell label="Artifact">
       <div className="artifact-head">
@@ -123,12 +127,41 @@ function Artifact({ block, onOpenFile }: { block: BlockOf<"artifact">; onOpenFil
           <strong>{block.title}</strong>
           <span className="block-about mono">{block.path}</span>
         </span>
-        <button className="ghost" onClick={() => onOpenFile(block.workerId, { id: block.fileId })} aria-label={`Open ${block.title}`}>
-          Open
-        </button>
+        {preview === "html" ? (
+          // A page is already drawn here, so its button shows it full size in the window.
+          <button ref={expand.button} className="ghost" onClick={expand.expand} aria-label={`Expand ${block.title}`}>
+            Expand
+          </button>
+        ) : (
+          <button className="ghost" onClick={() => onOpenFile(block.workerId, { id: block.fileId })} aria-label={`Open ${block.title}`}>
+            Open
+          </button>
+        )}
       </div>
       {preview === "image" && <img className="artifact-preview" src={contentUrl(block.workerId, block.fileId)} alt={block.title || fileName(block.path)} loading="lazy" />}
       {preview === "diagram" && <DiagramPreview block={block} />}
+      {preview === "html" && (
+        // Not a mockup, so no device: the page keeps the card's width. The same sandbox and preview policy as everywhere.
+        <div ref={expand.stage} className="mockup-stage" data-natural="">
+          <PageFrame key={name} name={name} workerId={block.workerId} fileId={block.fileId} title={block.title} mode="card" />
+        </div>
+      )}
+      {preview === "html" && expand.open && (
+        <FullView
+          title={block.title}
+          versions={[{ key: name, n: 1 }]}
+          shownKey={name}
+          page={{ workerId: block.workerId, fileId: block.fileId, name }}
+          from={expand.from}
+          onPick={() => {}}
+          onDevice={() => {}}
+          onClose={() => expand.close()}
+          onOpenInFiles={() => {
+            expand.close(false);
+            onOpenFile(block.workerId, { id: block.fileId });
+          }}
+        />
+      )}
     </Shell>
   );
 }
@@ -207,7 +240,7 @@ function Table({ block }: { block: BlockOf<"table"> }) {
 }
 
 /** One structured block under the conductor's reply. Every field is rendered as text. */
-export function Block({ block, workers, onOpen, onOpenFile }: { block: ChatBlock; workers: WorkerInfo[]; onOpen: (workerId: string) => void; onOpenFile: OpenFile }) {
+export function Block({ block, workers, live, onOpen, onOpenFile }: { block: ChatBlock; workers: WorkerInfo[]; live: MockupLive; onOpen: (workerId: string) => void; onOpenFile: OpenFile }) {
   switch (block.type) {
     case "workers":
       return <Workers block={block} workers={workers} onOpen={onOpen} />;
@@ -215,6 +248,12 @@ export function Block({ block, workers, onOpen, onOpenFile }: { block: ChatBlock
       return <Changes block={block} onOpenFile={onOpenFile} />;
     case "artifact":
       return <Artifact block={block} onOpenFile={onOpenFile} />;
+    case "mockup":
+      return (
+        <Shell label="Mockup">
+          <MockupCard block={block} workers={workers} live={live} onOpen={onOpen} onOpenFile={onOpenFile} />
+        </Shell>
+      );
     case "plan":
       return <Plan block={block} />;
     case "link":

@@ -367,6 +367,7 @@ export type ChatBlock = { id: string } & (
   | { type: "workers"; task: string; title: string }
   | { type: "changes"; title: string; branch: string; files: Array<{ path: string; added: number | null; removed: number | null }>; truncated: boolean; /** Set when these are one worker's changes, so a row can open the file. */ workerId?: string }
   | { type: "artifact"; workerId: string; fileId: string; title: string; path: string; kind: FileKind }
+  | { type: "mockup"; workerId: string; title: string; device: "desktop" | "tablet" | "phone" }
   | { type: "plan"; title: string; items: Array<{ text: string; status: "done" | "doing" | "todo" }> }
   | { type: "link"; title: string; url: string; source?: string; state?: string }
   | { type: "table"; title?: string; columns: string[]; rows: string[][] }

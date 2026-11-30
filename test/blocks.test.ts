@@ -193,6 +193,35 @@ test("every rule is enforced with an error that names the field", async () => {
   assert.equal(blocks().length, 1, "no rejected call produced a block");
 });
 
+test("a mockup block is stored with its worker, a trimmed title and a device that defaults to desktop", async () => {
+  const worker = await startWorker("T-1");
+  await block("mockup", { worker_id: worker.id, title: "  Settings page  " });
+  await block("mockup", { worker_id: worker.id, title: "Home", device: "phone" });
+  await settle();
+  assert.deepEqual(
+    blocks().map(({ id: _id, ...rest }) => rest),
+    [
+      { type: "mockup", workerId: worker.id, title: "Settings page", device: "desktop" },
+      { type: "mockup", workerId: worker.id, title: "Home", device: "phone" },
+    ],
+  );
+});
+
+test("every mockup rule is enforced with an error that names the field", async () => {
+  const worker = await startWorker("T-1");
+  const cases: Array<[unknown, RegExp]> = [
+    [{ title: "t" }, /"worker_id" is required/],
+    [{ worker_id: "nobody", title: "t" }, /"worker_id": no worker with id "nobody"/],
+    [{ worker_id: worker.id }, /"title" is required/],
+    [{ worker_id: worker.id, title: "x".repeat(81) }, /"title" must be at most 80 characters/],
+    [{ worker_id: worker.id, title: "t", device: "watch" }, /"device" must be one of "desktop", "tablet", "phone"/],
+    [{ worker_id: worker.id, title: "t", device: 3 }, /"device" must be one of/],
+  ];
+  for (const [data, expected] of cases) await assert.rejects(block("mockup", data), expected, JSON.stringify(data));
+  await settle();
+  assert.equal(blocks().length, 0, "no rejected call produced a block");
+});
+
 test("a worker token cannot create a block", async () => {
   const worker = await startWorker("T-1");
   await assert.rejects(
@@ -429,5 +458,13 @@ test("the terminal renders every block as plain lines that fit the pane", () => 
     for (const line of blockLines(table, [], width)) assert.ok(line.length <= width, `"${line}" fits in ${width}`);
   }
 
+  const artifact: ChatBlock = { id: "b7", type: "artifact", workerId: "w1", fileId: "f1", title: "Settings page", path: "settings.html", kind: "document" };
+  assert.deepEqual(blockLines(artifact, [], 60), ["Artifact: Settings page", "  settings.html (open it in the web GUI)"]);
+  for (const line of blockLines(artifact, [], 22)) assert.ok(line.length <= 22, `"${line}" fits in 22`);
+  const mockup: ChatBlock = { id: "b8", type: "mockup", workerId: "w1", title: "Settings page", device: "phone" };
+  assert.deepEqual(blockLines(mockup, [], 60), ["Mockup: Settings page (phone)", "  open it in the web GUI"]);
+  const narrowMockup = blockLines(mockup, [], 22);
+  assert.ok(narrowMockup.length >= 2 && narrowMockup[0]!.startsWith("Mockup: Settings"));
+  for (const line of narrowMockup) assert.ok(line.length <= 22, `"${line}" fits in 22`);
   assert.deepEqual(blockLines({ id: "b6", type: "chart" } as unknown as ChatBlock, [], 60), [], "an unknown type renders nothing");
 });

@@ -210,8 +210,9 @@ export function whenLabel(at: string, now = Date.now()): string {
 export const CHANGE_LABEL = { created: "new", modified: "modified", deleted: "deleted" } as const;
 
 /** For the chat: the viewer a file would get, from what a block knows of it. */
-export const previewKind = (path: string): "image" | "diagram" | undefined => {
+export const previewKind = (path: string): "image" | "diagram" | "html" | undefined => {
   const ext = extensionOf(path);
   if (["png", "jpg", "jpeg", "gif", "webp", "avif", "bmp", "svg"].includes(ext)) return "image";
+  if (ext === "html" || ext === "htm") return "html";
   return ext === "mmd" || ext === "mermaid" ? "diagram" : undefined;
 };

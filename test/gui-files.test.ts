@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { GatewayEvent, WorkerFile, WorkerInfo } from "../src/core/types.js";
-import { contentUrl, filterFiles, groupByTask, groupForInspector, parseDelimited, resolveLink, viewerFor } from "../gui/src/files.js";
+import { contentUrl, filterFiles, groupByTask, groupForInspector, parseDelimited, previewKind, resolveLink, viewerFor } from "../gui/src/files.js";
 import { initial, reduce } from "../gui/src/reducer.js";
 
 const file = (path: string, extra: Partial<WorkerFile> = {}): WorkerFile => {
@@ -50,6 +50,15 @@ test("viewerFor picks a viewer from the extension and what is known of the file"
   assert.equal(viewerFor(file("big.log", { kind: "code", binary: false, size: 3 * 1024 * 1024 })), "card");
   assert.equal(viewerFor(file("build/", { kind: "other", folder: true })), "card");
   assert.equal(viewerFor(file("model.ipynb", { kind: "data" })), "card");
+});
+
+test("previewKind draws HTML in the chat as well as images and diagrams", () => {
+  assert.equal(previewKind("settings.html"), "html", "a mockup declared as content has a bare name");
+  assert.equal(previewKind("mockups/Settings.HTM"), "html");
+  assert.equal(previewKind("flow.svg"), "image");
+  assert.equal(previewKind("flow.mmd"), "diagram");
+  assert.equal(previewKind("notes.md"), undefined);
+  assert.equal(previewKind("page.html.txt"), undefined);
 });
 
 test("filterFiles applies each filter and the name", () => {
