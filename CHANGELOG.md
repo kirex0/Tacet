@@ -15,6 +15,9 @@ Notable changes to Tacet. The format follows [Keep a Changelog](https://keepacha
 
 ### Fixed
 
+- A worker that brought the task's merged work into its own branch was shown other workers' files as its changes: in its file list, in the viewer's Changes tab (which then had nothing recorded), in overlap detection and to its reviewer, who reported them as a file ownership violation. What a worker changed is now measured from the newest integration commit it has, and the reviewer is told the same commit.
+- A review that asked for changes kept its item in Needs you after the worker was merged. It now leaves with the merge.
+- "Checks failed on worker X's branch:" ended in nothing when the checks passed but an acceptance condition was not met. It now names the unmet conditions, in the web GUI, the terminal and Needs you.
 - An agent that started but failed straight afterwards was never closed, so a failing conductor left one agent process running on every retry.
 
 ## 0.0.1

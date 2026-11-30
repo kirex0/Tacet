@@ -143,3 +143,16 @@ test("items come oldest first", () => {
   });
   assert.deepEqual(ids(i), ["failed:w1:2026-11-21T00:00:00Z", "card:c1", "failed:w2:2026-11-23T00:00:00Z"]);
 });
+
+test("a review that asks for changes stops being an item once the worker is merged", () => {
+  const review = { status: "changes_requested" as const, by: "r1", agent: "mock", at: "2026-11-24T10:00:00Z", summary: "fix it" };
+  assert.deepEqual(ids(input({ workers: [worker("w1", { review })] })), ["review:w1:2026-11-24T10:00:00Z"]);
+  assert.deepEqual(ids(input({ workers: [worker("w1", { review, merged: true })] })), []);
+  assert.deepEqual(ids(input({ workers: [worker("w1", { review: { ...review, status: "unclear" }, merged: true })] })), []);
+});
+
+test("checks failing on conditions alone say which conditions", () => {
+  const v = { status: "failed" as const, checks: [], acceptance: [{ condition: "file docs/plan.md exists", passed: false }], at: "2026-11-24T10:00:00Z" };
+  const items = attentionItems(input({ workers: [worker("w1", { verification: v })] }));
+  assert.equal(items[0]!.detail, "not met: file docs/plan.md exists");
+});
