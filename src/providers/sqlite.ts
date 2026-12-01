@@ -1,6 +1,6 @@
-import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync, type StatementSync } from "node:sqlite";
+import { mkdirLocal } from "../git/local-dir.js";
 import type { GatewayEvent, GatewayEventBody } from "../core/types.js";
 import type { StorageProvider } from "./storage.js";
 
@@ -18,7 +18,7 @@ export class SqliteStorage implements StorageProvider {
   private readonly deleteOne: StatementSync;
 
   constructor(readonly file: string) {
-    mkdirSync(dirname(file), { recursive: true });
+    mkdirLocal(dirname(file));
     this.db = new DatabaseSync(file);
     this.db.exec(`
       PRAGMA journal_mode = WAL;

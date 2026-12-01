@@ -1,7 +1,7 @@
 import { useEffect, useReducer, useState } from "react";
 import type { Appearance, AppearanceState } from "../../src/theme/appearance.ts";
 import type { ThemeFile, ThemeProblem } from "../../src/theme/schema.ts";
-import { decide, probeOf, type Decision, type Link } from "./connection.ts";
+import { afterRestart, decide, probeOf, type Decision, type Link } from "./connection.ts";
 import { clearLegacyChoice, legacyChange, readLegacyChoice } from "./theme.ts";
 import type { Card, ChatBlock, ConductorState, GatewayEvent, ModelSettings, Rule, ScheduleInfo, ScheduleRun, WorkerInfo } from "../../src/core/types.ts";
 
@@ -60,6 +60,8 @@ export function useGateway() {
   const [state, dispatch] = useReducer(reduce, initial);
   const [settings, setSettings] = useState<Settings | null>(null);
   const [connection, setConnection] = useState<Connection>("loading");
+  /** This page had a working sign-in before the link was lost, so a later "signed out" is a restart. View state only. */
+  const [hadSignIn, setHadSignIn] = useState(false);
   const [themes, setThemes] = useState<ThemeEntry[]>([]);
 
   useEffect(() => {
@@ -92,6 +94,7 @@ export function useGateway() {
       source.onopen = () => {
         attempt = 0;
         clearTimeout(timer);
+        setHadSignIn(true);
         setConnection("live");
       };
       source.onerror = () => {
@@ -172,7 +175,7 @@ export function useGateway() {
       return next;
     });
 
-  return { state, settings, connection, themes, setAppearance };
+  return { state, settings, connection, restarted: afterRestart(connection, hadSignIn), themes, setAppearance };
 }
 
 /** A desktop notification for a new card, when the tab is in the background and the user allowed it. */

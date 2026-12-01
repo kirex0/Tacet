@@ -1,13 +1,14 @@
 import { execFile, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createReadStream, existsSync, realpath as realpathCallback, realpathSync, statSync } from "node:fs";
-import { copyFile, mkdir, open, rename, rm, stat, writeFile } from "node:fs/promises";
+import { copyFile, open, rename, rm, stat, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { Readable } from "node:stream";
 import { promisify } from "node:util";
 import type { WorkerFile } from "../core/types.js";
 import { workerBase, workerFileChanges, workerFileDiff } from "../git/changes.js";
 import { slug } from "../git/worktree.js";
+import { mkdirLocalAsync } from "../git/local-dir.js";
 import type { StorageProvider } from "../providers/storage.js";
 import { fileKind } from "./kinds.js";
 import { sweep } from "./sweep.js";
@@ -569,7 +570,7 @@ export class FileTracker {
 
   private async writeCopy(workerId: string, fileId: string, bytes: Uint8Array): Promise<void> {
     const to = this.copyPath(workerId, fileId);
-    await mkdir(dirname(to), { recursive: true });
+    await mkdirLocalAsync(dirname(to));
     const scratch = `${to}.part`;
     try {
       await writeFile(scratch, bytes);
@@ -608,7 +609,7 @@ export class FileTracker {
       for (const [id, copy] of state.copies) if (id !== file.id) used += copy.size;
       if (used + st.size > COPY_WORKER_MAX) return false;
       const to = this.copyPath(worker.id, file.id);
-      await mkdir(dirname(to), { recursive: true });
+      await mkdirLocalAsync(dirname(to));
       const scratch = `${to}.part`;
       try {
         await copyFile(from, scratch);

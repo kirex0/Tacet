@@ -7,7 +7,7 @@ import type { DisplayState } from "../../src/theme/schema.ts";
 import { displayState } from "../../src/theme/states.js";
 
 /** What a worker is doing, in the one word shown to people. */
-export type Phase = "working" | "waiting" | "ready" | "stopped" | "failed";
+export type Phase = "working" | "waiting" | "blocked" | "ready" | "stopped" | "failed";
 
 export type Tone = "accent" | "green" | "amber" | "red" | "neutral";
 
@@ -24,12 +24,17 @@ const PHASE_OF_STATE: Record<DisplayState, Phase> = {
 };
 
 export function phaseOf(worker: Pick<WorkerInfo, "state" | "waitingOn" | "stopping" | "lastReport">): Phase {
-  return PHASE_OF_STATE[displayState(worker)];
+  const shown = displayState(worker);
+  // A worker that is not running and whose last report says blocked needs a person, however the gateway came to write that report
+  // (the worker said it, or the project's checks failed on its work). It must not read as reported.
+  if (shown === "idle" && worker.lastReport?.status === "blocked") return "blocked";
+  return PHASE_OF_STATE[shown];
 }
 
 export const PHASE_LABEL: Record<Phase, string> = {
   working: "Working",
   waiting: "Waiting on you",
+  blocked: "Blocked",
   ready: "Reported",
   stopped: "Closed",
   failed: "Failed",
@@ -38,6 +43,7 @@ export const PHASE_LABEL: Record<Phase, string> = {
 export const PHASE_TONE: Record<Phase, Tone> = {
   working: "accent",
   waiting: "amber",
+  blocked: "amber",
   ready: "green",
   stopped: "neutral",
   failed: "red",

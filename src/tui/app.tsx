@@ -13,7 +13,8 @@ import { displayState } from "../theme/states.js";
 import type { ThemeEntry } from "../theme/store.js";
 import { complete, parseCommand } from "../core/commands.js";
 import { changedChecksLine, failedLine, passedLine } from "../core/verification.js";
-import { workerName } from "./worker-name.js";
+import { unknownCommandFor, unknownCommandLine } from "./slash.js";
+import { workerName, workerTag } from "./worker-name.js";
 import { turnClock } from "./turn-clock.js";
 import { blockLines, wrap } from "./blocks.js";
 import { cardText, landedText, landFailedText } from "./cards.js";
@@ -125,6 +126,8 @@ export function App({ gateway, title, initialMessages = [], openUrl, caps, backg
   /** Anything the gateway replays on start is older than this and gets no flourish. */
   const mountedAt = useRef(Date.now());
   const lastShown = useRef(new Map<string, DisplayState>());
+  /** Every worker seen so far, for the event handler, which outlives a render. Lines name a worker by its label, so they need more than its id. */
+  const known = useRef(new Map<string, WorkerInfo>());
   const conductorSeen = useRef<{ state: ConductorState; since: number }>({ state: "idle", since: 0 });
   /** When the conductor last showed a sign of life in this turn: a state change, a tool or text. Read in render, so it needs no state. */
   const turnActivity = useRef(0);
@@ -164,6 +167,7 @@ export function App({ gateway, title, initialMessages = [], openUrl, caps, backg
   useEffect(() => {
     const putWorker = (worker: WorkerInfo, at: string) => {
       setWorkers((all) => new Map(all).set(worker.id, worker));
+      known.current.set(worker.id, worker);
       const next = displayState(worker);
       const before = lastShown.current.get(worker.id);
       const others = [...lastShown.current].filter(([id]) => id !== worker.id).map(([, shown]) => shown);
@@ -195,6 +199,8 @@ export function App({ gateway, title, initialMessages = [], openUrl, caps, backg
         });
       }, FINISH_MS).unref();
     };
+    /** "worker " goes before this: the label in quotes, the id beside it only when two workers share a label, the bare id when the worker is not known. */
+    const tag = (id: string) => workerTag(id, [...known.current.values()]);
     const handle = (event: GatewayEvent) => {
       if (event.type.startsWith("chat.") || event.type === "card.raised" || (event.type === "worker.ended" && event.worker.state === "failed")) setLastActivity(Date.now());
       if (event.type === "chat.delta" || event.type === "conductor.tool" || event.type === "conductor.state") turnActivity.current = Date.parse(event.at) || Date.now();
@@ -223,21 +229,21 @@ export function App({ gateway, title, initialMessages = [], openUrl, caps, backg
           break;
         case "worker.started":
           putWorker({ ...event.worker, state: "running" }, event.at);
-          add({ who: "info", text: `worker ${event.worker.id} started on ${event.worker.taskId} (${event.worker.agent}${event.worker.model ? `, ${event.worker.model}` : ""})` });
+          add({ who: "info", text: `worker ${tag(event.worker.id)} started on ${event.worker.taskId} (${event.worker.agent}${event.worker.model ? `, ${event.worker.model}` : ""})` });
           break;
         case "gateway.restarted":
           add({ who: "info", text: `Tacet restarted: ${event.workers} open worker(s) and ${event.openCards} open card(s) carried over` });
           break;
         case "worker.recovered":
           putWorker(event.worker, event.at);
-          add({ who: "info", text: `worker ${event.worker.id} was ${event.how} after a restart` });
+          add({ who: "info", text: `worker ${tag(event.worker.id)} was ${event.how} after a restart` });
           break;
         case "worker.turn_started":
         case "worker.turn_ended":
         case "worker.ended":
           putWorker(event.worker, event.at);
           if (event.type === "worker.ended" && event.worker.state === "failed") {
-            add({ who: "info", text: `worker ${event.worker.id} failed: ${event.worker.error}` });
+            add({ who: "info", text: `worker ${tag(event.worker.id)} failed: ${event.worker.error}` });
           }
           break;
         case "notify.sent":
@@ -252,26 +258,26 @@ export function App({ gateway, title, initialMessages = [], openUrl, caps, backg
           break;
         case "worker.overlap": {
           const other = event.overlaps.at(-1)?.with;
-          if (event.fresh.length && other && event.workerId < other) add({ who: "info", text: `workers ${event.workerId} and ${other} have both changed ${event.fresh.slice(0, 4).join(", ")}` });
+          if (event.fresh.length && other && event.workerId < other) add({ who: "info", text: `workers ${tag(event.workerId)} and ${tag(other)} have both changed ${event.fresh.slice(0, 4).join(", ")}` });
           break;
         }
         case "worker.review": {
           const status = event.review?.status;
-          if (status === "running") add({ who: "info", text: `worker ${event.review!.by} is reviewing worker ${event.workerId}'s changes` });
-          if (status === "approved") add({ who: "info", text: `review of worker ${event.workerId}'s changes: approved` });
-          if (status === "changes_requested") add({ who: "info", text: `review of worker ${event.workerId}'s changes: changes requested` });
+          if (status === "running") add({ who: "info", text: `worker ${tag(event.review!.by)} is reviewing worker ${tag(event.workerId)}'s changes` });
+          if (status === "approved") add({ who: "info", text: `review of worker ${tag(event.workerId)}'s changes: approved` });
+          if (status === "changes_requested") add({ who: "info", text: `review of worker ${tag(event.workerId)}'s changes: changes requested` });
           break;
         }
         case "worker.stuck":
-          if (event.stuck?.reason === "repeating") add({ who: "info", text: `worker ${event.workerId} may be stuck: ${event.stuck.detail}` });
+          if (event.stuck?.reason === "repeating") add({ who: "info", text: `worker ${tag(event.workerId)} may be stuck: ${event.stuck.detail}` });
           break;
         case "worker.checks": {
           const { status } = event.verification;
           if (status === "passed" && isFresh(event.at, mountedAt.current) && sceneShownRef.current) celebrate.current = true;
-          if (status === "passed") add({ who: "info", text: lowerFirst(passedLine(event.workerId, event.verification)) });
-          if (status === "failed") add({ who: "info", text: lowerFirst(failedLine(event.workerId, event.verification)) });
+          if (status === "passed") add({ who: "info", text: lowerFirst(passedLine(tag(event.workerId), event.verification)) });
+          if (status === "failed") add({ who: "info", text: lowerFirst(failedLine(tag(event.workerId), event.verification)) });
           // Information beside the result. A verification sent again says it once.
-          const changed = status === "passed" || status === "failed" ? changedChecksLine(event.workerId, event.verification) : undefined;
+          const changed = status === "passed" || status === "failed" ? changedChecksLine(tag(event.workerId), event.verification) : undefined;
           if (changed && changedNoted.current.get(event.workerId) !== event.verification.at) {
             changedNoted.current.set(event.workerId, event.verification.at);
             add({ who: "info", text: lowerFirst(changed) });
@@ -279,10 +285,10 @@ export function App({ gateway, title, initialMessages = [], openUrl, caps, backg
           break;
         }
         case "worker.report":
-          add({ who: "info", text: `worker ${event.workerId} reported ${event.report.status}` });
+          add({ who: "info", text: `worker ${tag(event.workerId)} reported ${event.report.status}` });
           break;
         case "question.asked":
-          add({ who: "info", text: `worker ${event.workerId} asked a question (${event.route === "card" ? "card for you" : "sent to the conductor"})` });
+          add({ who: "info", text: `worker ${tag(event.workerId)} asked a question (${event.route === "card" ? "card for you" : "sent to the conductor"})` });
           break;
         case "question.answered":
           add({ who: "info", text: `question answered by ${event.by === "human" ? "you" : "the conductor"}: ${event.answer}` });
@@ -330,9 +336,9 @@ export function App({ gateway, title, initialMessages = [], openUrl, caps, backg
     const now = option === "now";
     gateway
       .stopWorker(worker.id, { now })
-      .then(() => add({ who: "info", text: `worker ${worker.id} stopped` }))
-      .catch((error: Error) => add({ who: "info", text: `could not stop worker ${worker.id}: ${error.message}` }));
-    if (!now && worker.state === "running") add({ who: "info", text: `stopping worker ${worker.id}; it writes a summary first (/stop ${worker.id} now skips it)` });
+      .then(() => add({ who: "info", text: `worker ${workerTag(worker.id, [...workers.values()])} stopped` }))
+      .catch((error: Error) => add({ who: "info", text: `could not stop worker ${workerTag(worker.id, [...workers.values()])}: ${error.message}` }));
+    if (!now && worker.state === "running") add({ who: "info", text: `stopping worker ${workerTag(worker.id, [...workers.values()])}; it writes a summary first (/stop ${worker.id} now skips it)` });
   };
 
   /** /files lists every worker's files, or one worker's. Artifacts come first; the viewer itself is in the web GUI. */
@@ -348,7 +354,7 @@ export function App({ gateway, title, initialMessages = [], openUrl, caps, backg
       } catch (error) {
         return [`${worker.id}: could not read its files: ${(error as Error).message}`];
       }
-      if (!list.files.length) return target ? [`worker ${worker.id} has no files yet`] : [];
+      if (!list.files.length) return target ? [`worker ${workerTag(worker.id, everyone)} has no files yet`] : [];
       const label = workerName(worker, everyone).label;
       const ordered = [...list.files].sort((a, b) => Number(Boolean(b.artifact)) - Number(Boolean(a.artifact)) || a.path.localeCompare(b.path));
       return [
@@ -474,7 +480,19 @@ export function App({ gateway, title, initialMessages = [], openUrl, caps, backg
       if (!args) tell("usage: /a <text>");
       else if (!card) tell("there is no open card to answer");
       else answer({ text: args });
-    } else gateway.chat(message);
+    } else if (!/^\/[A-Za-z]/.test(message.trim())) gateway.chat(message);
+    else {
+      // "/" and a word: a workflow of the agent, or a mistyped command. The workflows are read first, since one of them may be the word.
+      // If they cannot be read, the word is sent as it was typed: it cannot be called unknown without the list.
+      gateway
+        .workflowCommands()
+        .then((list) => list.workflows, () => undefined)
+        .then((list) => {
+          const unknown = unknownCommandFor("tui", message, list);
+          if (unknown) tell(unknownCommandLine(unknown));
+          else gateway.chat(message);
+        });
+    }
   };
 
   // What can be completed. Schedules are read from the gateway on each render; they are few and always current.
@@ -575,7 +593,7 @@ export function App({ gateway, title, initialMessages = [], openUrl, caps, backg
 
   const chatWidth = Math.max(20, size.columns - WORKER_PANE - 6);
   const cardLines = useMemo(() => {
-    return card ? cardText(card, chatWidth, cards.length - 1) : [];
+    return card ? cardText(card, chatWidth, cards.length - 1, [...workers.values()]) : [];
   }, [card, cards.length, chatWidth]);
 
   // The list of commands takes its rows from the chat area, so nothing below it moves while it is open.

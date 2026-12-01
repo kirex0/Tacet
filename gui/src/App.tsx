@@ -6,7 +6,7 @@ import { Dashboard } from "./dashboard.tsx";
 import { useDashboardData } from "./dashboard-data.ts";
 import { FilesScreen, InspectorTabs, useFileLists, WorkerPanels, type InspectorTab, type Reading } from "./files.tsx";
 import { accepted, enterAccepts, helpRows, knownWorkflows, LIST_ID, OPTION_ID, Suggestions, usageLine, useWorkflows } from "./complete.tsx";
-import { DOWN_NOTE } from "./connection.ts";
+import { DOWN_HELP, DOWN_NOTE, RESTARTED_NOTE } from "./connection.ts";
 import { NavStrip } from "./navstrip.tsx";
 import { unknownCommand, unknownCommandLine } from "./slash.ts";
 import { modelNames, ModelPicker, useCatalogue } from "./modelpick.tsx";
@@ -31,7 +31,7 @@ type View = "conversation" | "dashboard" | "files" | "rules" | "schedules" | "se
 const STARTERS = ["Start on a ticket: paste its link", "Run two tasks in parallel", "From now on, always…", "What is everyone working on?"];
 
 export function App() {
-  const { state, settings, connection, themes, setAppearance } = useGateway();
+  const { state, settings, connection, restarted, themes, setAppearance } = useGateway();
   const [view, setView] = useState<View>("conversation");
   const [selected, setSelected] = useState<string | null>(null);
   /** A file asked to be opened in the inspector, from a list, a chat row or a chat card. */
@@ -82,6 +82,7 @@ export function App() {
   if (connection === "signed-out") {
     return (
       <Gate title="Not signed in">
+        {restarted && <p>{RESTARTED_NOTE}</p>}
         <p>
           In the Tacet terminal, type <code>/ui</code> and press Enter. It opens a one-time sign-in link for this browser.
         </p>
@@ -164,7 +165,7 @@ export function App() {
             {connection === "down" ? (
               <>
                 <strong>{DOWN_NOTE}</strong>
-                <span>This page keeps trying and reconnects by itself. To start it again, run <code>tacet</code> in the project.</span>
+                <span>{DOWN_HELP}</span>
               </>
             ) : (
               <strong>Reconnecting to the gateway…</strong>
@@ -871,9 +872,10 @@ function Inspector({
   const list = useFileLists([worker.id], state.filesSeq)[worker.id];
   const [output, setOutput] = useState("");
   const [text, setText] = useState("");
-  const { error, run } = useAction();
+  const { error, busy, run } = useAction();
   const phase = phaseOf(worker);
   const name = workerName(worker, state.workers);
+  const stopName = `${name.label ? `${name.label} ` : ""}on ${worker.taskId} (${worker.agent})`;
   // From the gateway state, not the phase: a worker stopped after reporting done reads as reported but takes no more messages.
   const open = worker.state !== "stopped" && worker.state !== "failed";
 
@@ -1137,13 +1139,9 @@ function Inspector({
               <span className="quiet">{worker.stopping ? "It is summarising where it got to." : "Stopping asks it for a summary first."}</span>
             )}
             {worker.stopping ? (
-              <button className="danger" onClick={() => run(api("POST", `/workers/${worker.id}/stop`, { now: true }))}>
-                Stop now
-              </button>
+              <ConfirmButton label="Stop now" ask="Stop now?" name={stopName} busy={busy} onConfirm={() => run(api("POST", `/workers/${worker.id}/stop`, { now: true }))} />
             ) : (
-              <button className="danger" onClick={() => run(api("POST", `/workers/${worker.id}/stop`, {}))}>
-                Stop worker
-              </button>
+              <ConfirmButton label="Stop worker" ask="Stop?" name={stopName} busy={busy} onConfirm={() => run(api("POST", `/workers/${worker.id}/stop`, {}))} />
             )}
           </div>
         </footer>

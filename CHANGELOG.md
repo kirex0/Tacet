@@ -32,6 +32,15 @@ Notable changes to Tacet. The format follows [Keep a Changelog](https://keepacha
 
 ### Fixed
 
+- The Dashboard no longer shows a task that is in your branch as "Not in your branch". After a review, a worker's empty worktree could be half removed on Windows (the reviewer was still in the folder), and git then answered for the whole project when asked about that folder. A worktree is now removed once its reviewer has ended, a removal git has already done is finished off, and the Dashboard only asks about a folder that is really its own worktree.
+- `.tacet/local` ignores itself with its own `.gitignore`, so Tacet's local state no longer shows in `git status` or gets picked up by a broad `git add` in a project that never ran `tacet init`.
+- A worker never needs your permission to use Tacet's own tools (`report`, `ask`, `lesson`, `artifact`). Under `ask` its report used to wait on a card.
+- The Dashboard's "Checks failing" item goes away once you stop that worker or its work is merged.
+- Stopping an idle worker yourself tells the conductor and puts a line in the chat, as stopping a running one does. The conductor used to go on describing that work as open.
+- A worker whose last report is blocked reads "Blocked", not "Reported", in the web GUI and the terminal's worker list.
+- The worker panel's Stop worker and Stop now ask first, as every other Stop does.
+- The "gateway is not running" banner no longer says the page reconnects by itself. A restarted gateway needs a new sign-in link, and both the banner and the "Not signed in" screen now say so and how to get one.
+- The terminal UI names a worker by its label in cards and event lines, and tells you when a `/command` is not one instead of sending it to the conductor.
 - A stuck worker's Stop on the Dashboard's "Needs you" list asks first ("Stop?"), as every other Stop does, rather than stopping at once.
 - A message that rules an agent out ("not kiro, please", "anything but kiro", "use codex, never kiro") no longer counts as naming it, so the "Choose an agent" card is not skipped for the agent you refused. Double negation ("don't avoid kiro") is not understood and gets the card.
 - Codex as the conductor can call Tacet's tools. It sends its permission request for an MCP call with no title and as an `execute` request, which Tacet refused, so even read-only tools were cancelled. Tacet now remembers the title of each of the conductor's tool calls for the turn and fills in a missing one; a request whose title names a tool on the conductor's own server or an MCP server it was given is allowed whatever its kind, and a shell command is refused as before. Confirmed with a stand-in agent, not yet with a live Codex conductor.
