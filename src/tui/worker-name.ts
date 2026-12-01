@@ -44,3 +44,24 @@ export function nameLine(name: WorkerName): string {
 export function nameSpoken(name: WorkerName): string {
   return name.label ? `${name.label} (${name.agent})` : name.agent;
 }
+
+/**
+ * A worker as one line of running text names it: its label in quotes, `"Write the notes"`, with the id after it when another
+ * known worker has the same label so the two can be told apart, and the id alone when nothing is known of it. Pure.
+ * Used after the word "worker": `worker "Write the notes" reported done`.
+ */
+export function workerTag(id: string, workers: Known): string {
+  const all: readonly Named[] = Array.isArray(workers) ? (workers as readonly Named[]) : Object.values(workers as Record<string, Named>);
+  const worker = all.find((w) => w.id === id);
+  const label = worker ? workerName(worker, workers).label : undefined;
+  if (!worker || !label) return id;
+  const shared = all.some((other) => other.id !== id && workerName(other, workers).label === label);
+  return shared ? `"${label}" (${id})` : `"${label}"`;
+}
+
+/** Rewrites the gateway's own words "worker <id>" in a card's text to name the worker as `workerTag` does. Anything else is left alone. */
+export function nameWorkerIn(text: string, id: string, workers: Known): string {
+  const tag = workerTag(id, workers);
+  if (tag === id) return text;
+  return ["Worker", "worker"].reduce((out, word) => out.replaceAll(`${word} ${id}`, `${word} ${tag}`), text);
+}

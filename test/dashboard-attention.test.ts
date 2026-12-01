@@ -168,3 +168,12 @@ test("a worker that changed what a check runs is an item, and it leaves with a v
   assert.deepEqual(ids(input({ workers: [worker("w1", { verification: v })], dismissed: new Set(["checks-changed:w1:2026-11-24T10:00:00Z"]) })), []);
   assert.deepEqual(ids(input({ workers: [worker("w1", { state: "running", verification: v })] })), []);
 });
+
+test("failing checks are no longer an item once a person stopped the worker or its work was merged, but still are while it waits", () => {
+  const v = { status: "failed" as const, checks: [], acceptance: [{ condition: "file a exists", passed: false }], at: "2026-11-24T10:00:00Z" };
+  const item = ["checks:w1:2026-11-24T10:00:00Z"];
+  assert.deepEqual(ids(input({ workers: [worker("w1", { state: "idle", verification: v })] })), item);
+  assert.deepEqual(ids(input({ workers: [worker("w1", { state: "stopped", stoppedBy: "conductor", verification: v })] })), item, "the conductor's stop does not settle it");
+  assert.deepEqual(ids(input({ workers: [worker("w1", { state: "stopped", stoppedBy: "human", verification: v })] })), []);
+  assert.deepEqual(ids(input({ workers: [worker("w1", { state: "stopped", merged: true, verification: v })] })), []);
+});

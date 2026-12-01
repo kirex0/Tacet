@@ -31,8 +31,9 @@ const quiet = async () => {
     calm = gateway.isQuiet() ? calm + 1 : 0;
   }
 };
-// Long enough that a turn outlasts the other worker's process start, so overlap is observable.
-const fastMock = defaultProfiles.map((p) => (p.name === "mock" ? { ...p, env: { MOCK_DELAY_MS: "400" } } : p));
+// Long enough that a turn outlasts the other worker's worktree and process start, so overlap is observable. 400 ms was
+// not, on a machine busy with other test runs: the second worker then started after the first one's turn had ended.
+const fastMock = defaultProfiles.map((p) => (p.name === "mock" ? { ...p, env: { MOCK_DELAY_MS: "2000" } } : p));
 
 before(async () => {
   repo = mkdtempSync(join(tmpdir(), "tacet-test-"));

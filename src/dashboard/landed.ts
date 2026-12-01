@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
 import type { Landing, WorkerInfo } from "../core/types.js";
-import { slug } from "../git/worktree.js";
+import { isOwnWorktree, slug } from "../git/worktree.js";
 
 /** `code` is git's exit code, or -1 when git could not be run or did not finish in time. */
 export type GitRun = (cwd: string, args: string[]) => Promise<{ code: number; stdout: string }>;
@@ -118,9 +118,13 @@ export class LandingChecker {
     const known = this.dirty.get(w.id);
     const now = this.now();
     if (known && known.endedAt === w.endedAt && now - known.at < CLOSED_RECHECK_MS) return known.dirty;
-    const status = await this.run(w.cwd, ["status", "--porcelain"]);
-    if (status.code !== 0) return false;
-    const dirty = status.stdout.trim() !== "";
+    // A folder left behind after its worktree was removed makes git answer for the project around it, whose untracked files are not this worker's.
+    let dirty = false;
+    if (await isOwnWorktree(w.cwd, this.run)) {
+      const status = await this.run(w.cwd, ["status", "--porcelain"]);
+      if (status.code !== 0) return false;
+      dirty = status.stdout.trim() !== "";
+    }
     this.dirty.set(w.id, { dirty, at: now, endedAt: w.endedAt });
     return dirty;
   }

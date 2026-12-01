@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { mkdirLocal } from "../git/local-dir.js";
 
 /** What a running gateway leaves on disk so other `tacet` commands in the same project can find it. */
 export interface Running {
@@ -58,7 +59,7 @@ export async function findRunning(projectRoot: string): Promise<Running | undefi
 /** Called by a gateway once it is listening. Returns the function that withdraws the record on exit. */
 export function announce(projectRoot: string, running: Running): () => void {
   const file = stateFile(projectRoot);
-  mkdirSync(dirname(file), { recursive: true });
+  mkdirLocal(dirname(file));
   writeFileSync(file, `${JSON.stringify(running, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
   return () => {
     try {
@@ -81,7 +82,7 @@ export async function startBackground(projectRoot: string, passThrough: string[]
     return 0;
   }
   const log = logFile(projectRoot);
-  mkdirSync(dirname(log), { recursive: true });
+  mkdirLocal(dirname(log));
   const out = openSync(log, "a");
   // The same Node, the same loader flags and the same entry point as this process, so a checkout and an install both work.
   const child = spawn(process.execPath, [...process.execArgv, process.argv[1]!, "serve", "--detached", "--cwd", projectRoot, ...passThrough], {

@@ -185,7 +185,8 @@ code {
 .dot[data-phase="idle"] {
   background: var(--green);
 }
-.dot[data-phase="waiting"] {
+.dot[data-phase="waiting"],
+.dot[data-phase="blocked"] {
   background: var(--amber);
 }
 .dot[data-phase="failed"] {
@@ -798,7 +799,8 @@ nav {
   white-space: pre;
   flex: none;
 }
-.worker[data-phase="waiting"] .glyph {
+.worker[data-phase="waiting"] .glyph,
+.worker[data-phase="blocked"] .glyph {
   color: var(--amber);
 }
 .worker[data-phase="failed"] .glyph {
@@ -812,7 +814,8 @@ nav {
   font-size: 12px;
   color: var(--text-3);
 }
-.worker[data-phase="waiting"] .worker-phase {
+.worker[data-phase="waiting"] .worker-phase,
+.worker[data-phase="blocked"] .worker-phase {
   color: var(--amber);
 }
 .worker[data-phase="failed"] .worker-phase {
@@ -1108,7 +1111,8 @@ nav {
   min-width: 0;
   overflow-wrap: anywhere;
 }
-.block-worker[data-phase="waiting"] .worker-phase {
+.block-worker[data-phase="waiting"] .worker-phase,
+.block-worker[data-phase="blocked"] .worker-phase {
   color: var(--amber);
 }
 .block-worker[data-phase="failed"] .worker-phase {
@@ -1905,6 +1909,7 @@ button.command-line[data-expanded="false"] code {
 }
 .inspector-actions {
   display: flex;
+  flex-wrap: wrap;
   justify-content: space-between;
   align-items: center;
   gap: 12px;
@@ -2023,7 +2028,8 @@ button.command-line[data-expanded="false"] code {
   background: var(--card);
   border-color: var(--border-strong);
 }
-.work[data-phase="waiting"] {
+.work[data-phase="waiting"],
+.work[data-phase="blocked"] {
   border-color: color-mix(in srgb, var(--amber) 45%, var(--border));
 }
 .work-head {

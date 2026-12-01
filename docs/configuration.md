@@ -54,7 +54,7 @@ There is no default model for workers, on purpose: see [Models](agents-and-model
 | `.tacet/rules.json` | Standing rules and lessons | Yes |
 | `.tacet/schedules.json` | Schedules | Your choice |
 | `.tacet/themes/*.json` | Themes for this project | Your choice |
-| `.tacet/local/` | SQLite database, worker worktrees and `gateway.log` | No. `tacet init` adds it to `.gitignore`. |
+| `.tacet/local/` | SQLite database, worker worktrees and `gateway.log` | No. `tacet init` adds it to `.gitignore`, and Tacet writes `.tacet/local/.gitignore` (`*`) when it creates the folder, so a project that never ran `tacet init` does not show it in `git status`. |
 | `~/.tacet/appearance.json` | Your theme, mode and motion choices, for every project | Not in a project |
 | `~/.tacet/themes/*.json` | Your own themes | Not in a project |
 | `~/.tacet/mcp.json` | MCP servers you want in every project | Not in a project |

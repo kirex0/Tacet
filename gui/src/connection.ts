@@ -44,3 +44,15 @@ export function probeOf(failure: { status?: number } | undefined): Probe {
 
 /** The line the page puts where workers are listed while the gateway is not there. */
 export const DOWN_NOTE = "The gateway is not running. What is shown is as of when it stopped.";
+
+/**
+ * What to do about it. A gateway makes a new sign-in secret every time it starts, so this page cannot sign itself back in
+ * after a restart: it will be told it is not signed in, and needs a new link, from `/ui` in the terminal or `tacet open`.
+ */
+export const DOWN_HELP = "Start it again with tacet. A restarted gateway needs a new sign-in link: type /ui in the Tacet terminal, or run tacet open in the project.";
+
+/** Said on the "Not signed in" screen when this page had been signed in and then lost the gateway: that is a restart, the only way a local sign-in ends. */
+export const RESTARTED_NOTE = "The gateway was restarted, and a restart ends every sign-in. Use a new link to get back in.";
+
+/** True when a "signed-out" answer comes after the page had worked: the gateway was restarted rather than never signed in to. */
+export const afterRestart = (link: string, hadSignIn: boolean): boolean => link === "signed-out" && hadSignIn;

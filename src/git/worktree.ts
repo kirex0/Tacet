@@ -1,7 +1,9 @@
 import { execFile } from "node:child_process";
-import { mkdir } from "node:fs/promises";
-import { join } from "node:path";
+import { realpath, rm } from "node:fs/promises";
+import { join, resolve } from "node:path";
 import { promisify } from "node:util";
+
+import { mkdirLocalAsync } from "./local-dir.js";
 
 const run = promisify(execFile);
 
@@ -44,7 +46,7 @@ export async function prepareWorkspace(projectRoot: string, taskId: string, work
   const parent = join(projectRoot, ".tacet", "local", "worktrees");
   const cwd = join(parent, name);
   try {
-    await mkdir(parent, { recursive: true });
+    await mkdirLocalAsync(parent);
     // Later workers on a task build on what earlier ones merged, not on the original code.
     const integration = `tacet/${slug(taskId)}`;
     const base = await git(projectRoot, "rev-parse", "--verify", "--quiet", `refs/heads/${integration}`).then(
@@ -83,10 +85,43 @@ export async function removeIfUntouched(projectRoot: string, cwd: string, branch
       () => "HEAD",
     );
     if ((await git(projectRoot, "rev-list", "--count", `${base}..${branch}`)) !== "0") return false;
-    await git(projectRoot, "worktree", "remove", cwd);
+    try {
+      await git(projectRoot, "worktree", "remove", cwd);
+    } catch (error) {
+      // On Windows git unregisters the worktree first, then fails to delete a folder some process still sits in (a reviewer, an
+      // editor) and exits non-zero. The worktree is gone all the same: finish the clean-up and let a leftover folder be.
+      if (await isWorktreeOf(projectRoot, cwd)) throw error;
+      await rm(cwd, { recursive: true, force: true }).catch(() => {});
+    }
     await git(projectRoot, "branch", "-D", branch);
     return true;
   } catch {
     return false;
   }
+}
+
+const samePath = async (path: string) => {
+  const real = await realpath(path).catch(() => resolve(path));
+  return process.platform === "win32" ? real.split("\\").join("/").toLowerCase() : real;
+};
+
+/** Whether git lists `cwd` as one of the project's worktrees. Paths are compared as the file system resolves them. */
+export async function isWorktreeOf(projectRoot: string, cwd: string): Promise<boolean> {
+  try {
+    const want = await samePath(cwd);
+    for (const line of (await git(projectRoot, "worktree", "list", "--porcelain")).split(/\r?\n/)) {
+      if (line.startsWith("worktree ") && (await samePath(line.slice(9).trim())) === want) return true;
+    }
+  } catch {
+    // Unreadable: treat as still there, so nothing is declared removed on a guess.
+    return true;
+  }
+  return false;
+}
+
+/** True when `cwd` is the top of its own worktree, not a folder inside some other checkout. Git answers for the enclosing repo otherwise. */
+export async function isOwnWorktree(cwd: string, run: (cwd: string, args: string[]) => Promise<{ code: number; stdout: string }>): Promise<boolean> {
+  const top = await run(cwd, ["rev-parse", "--show-toplevel"]);
+  if (top.code !== 0 || !top.stdout.trim()) return false;
+  return (await samePath(top.stdout.trim())) === (await samePath(cwd));
 }

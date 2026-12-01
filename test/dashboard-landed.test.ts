@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { after, before, test } from "node:test";
 import { LandingChecker, runGit, type GitRun, type LandingWorker } from "../src/dashboard/landed.js";
 import { commitAll, mergeIntoIntegration } from "../src/git/merge.js";
@@ -226,4 +226,30 @@ test("the remembered answers are dropped when HEAD moves", async () => {
   state.head = "h1";
   await checker.checkAll(fakeTasks);
   assert.equal(count(calls, "merge-base"), 3, "h1's answer went when HEAD moved to h2");
+});
+
+test("an empty folder left where a worktree was is not dirty, even though the project around it has untracked files", async () => {
+  const root = join(tmp, "leftover");
+  mkdirSync(root);
+  git(root, "init", "-q", "-b", "main");
+  writeFileSync(join(root, "a.txt"), "a\n");
+  git(root, "add", "-A");
+  git(root, "commit", "-q", "-m", "init");
+  const sha = git(root, "rev-parse", "HEAD");
+  // Untracked, as an unignored .tacet/ is: this is what git would report for the folder if it answered for the project.
+  const folder = join(root, ".tacet", "local", "worktrees", "power-19abe301");
+  mkdirSync(folder, { recursive: true });
+  writeFileSync(join(root, ".tacet", "config.json"), "{}");
+  assert.match(git(folder, "status", "--porcelain"), /\.tacet/, "git answers for the project around the folder");
+  git(root, "branch", "tacet/power-19abe301", sha);
+  const w: LandingWorker = { id: "19abe301", branch: "tacet/power-19abe301", baseCommit: sha, cwd: folder, isolated: true, merged: true, state: "stopped" };
+  assert.equal(await check("power", [w], root), "nothing");
+});
+
+test("a real worktree's own changes still count when its folder is written another way", async () => {
+  const w = worker("samepath");
+  writeFileSync(join(w.cwd, "wip.txt"), "wip");
+  // Windows paths are case-insensitive; elsewhere only the dotted form is the same folder.
+  const other = process.platform === "win32" ? w.cwd.toUpperCase() : join(w.cwd, "..", basename(w.cwd));
+  assert.equal(await check("t-samepath", [{ ...w, cwd: other }]), "unlanded");
 });

@@ -14,7 +14,7 @@ import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { guiDir, nodeScript } from "./config.js";
 import { McpHub, type McpTool, type McpTuning } from "./mcp/upstream.js";
 import { namedProfile } from "./policy/named-agent.js";
-import { CONDUCTOR_SERVER, WORKER_SERVER } from "./mcp/registry.js";
+import { CONDUCTOR_SERVER, WORKER_SERVER, WORKER_TOOLS } from "./mcp/registry.js";
 import type {
   AcceptCondition,
   AcceptResult,
@@ -54,7 +54,7 @@ import { decideLand, landCardBody, landCardTitle, landMergeLabel, whereItIs, typ
 import { commitAll, integrationTip, landChanges, landMerge, landState, mergeIntoIntegration, whereWorkIs } from "./git/merge.js";
 import { holdsOnlyCommitted, prepareWorkspace, removeIfUntouched, slug } from "./git/worktree.js";
 import { GhPullRequests, type PullRequestComment, type PullRequestProvider, type PullRequestStatus } from "./providers/pullrequests.js";
-import { conductorMayNot, defaultBlocklist, evaluatePermission, forwardedToolTitle, type TrustMode } from "./policy/trust.js";
+import { conductorMayNot, defaultBlocklist, evaluatePermission, forwardedToolTitle, isOwnToolTitle, type TrustMode } from "./policy/trust.js";
 import { decide as decideMcpRule, isReadOnly as isReadOnlyMcpTool } from "./mcp/rules.js";
 import type { AuthProvider, Principal } from "./providers/auth.js";
 import type { RunnerProvider } from "./providers/runner.js";
@@ -1732,8 +1732,23 @@ export class Gateway {
     worker.queue.length = 0;
     if (!interrupted) {
       // It has already reported and nothing is pending, so there is nothing to lose.
+      // A person's stop of an idle worker is still news: the conductor would otherwise go on treating its work as open.
+      const left = info.stoppedBy === "human" ? await this.whatWasLeft(worker) : undefined;
       info.state = "stopped";
       await this.closeWorker(worker);
+      if (left) {
+        const before = info.lastReport ? ` Its last report was "${info.lastReport.status}": ${info.lastReport.summary.slice(0, 600)}` : "";
+        const summary = `It was stopped by the human while idle.${before}
+
+${left}
+
+[Tacet] The human stopped this worker themselves. Do not restart it, replace it or hand its work on unless they ask you to.`;
+        const report: WorkerReport = { status: "stopped", summary, structured: false, at: now() };
+        info.lastReport = report;
+        await this.saveWorker(worker);
+        this.emit({ type: "worker.report", workerId: info.id, report });
+        this.toConductor({ from: "worker", worker: { ...info }, report });
+      }
       return;
     }
 
@@ -2278,6 +2293,11 @@ export class Gateway {
       return Promise.resolve(
         record(refuse ? { outcome: "selected", optionId: refuse.optionId, reason: "a reviewer may not change files" } : { outcome: "cancelled", reason: "a reviewer may not change files" }),
       );
+    }
+    // Its own report and ask tools are how a worker talks to Tacet: no trust mode puts a card in front of them.
+    if (isOwnToolTitle(request.title, WORKER_SERVER, WORKER_TOOLS)) {
+      const allow = request.options.find((o) => o.kind === "allow_once") ?? request.options.find((o) => o.kind === "allow_always");
+      if (allow) return Promise.resolve(record({ outcome: "selected", optionId: allow.optionId, reason: "Tacet's own worker tool" }));
     }
     const forwarded = this.forwardedAllow(worker.info.mcp ?? [], request);
     if (forwarded) return Promise.resolve(record(forwarded));
@@ -4585,19 +4605,7 @@ export class Gateway {
       if (removable) await lastLook;
     }
     // Empty worktrees would otherwise pile up; ones with work in them are always kept.
-    // Not while another open worker works in it: a handover gives two workers one worktree.
-    const inUse = [...this.live.values()].some((other) => other !== worker && isOpen(other.info) && this.sameWorktree(worker.info, other.info));
-    if (removable && !inUse) {
-      if (await removeIfUntouched(this.options.projectRoot, worker.info.cwd, worker.info.branch!)) {
-        worker.info.workspaceRemoved = true;
-        // It is gone for every worker that named it, or they would go looking for it.
-        for (const other of this.sharing(worker)) {
-          other.info.workspaceRemoved = true;
-          this.dropOverlaps(other);
-          await this.saveWorker(other);
-        }
-      }
-    }
+    if (removable) await this.removeWorktree(worker);
     // A worktree that stays may hold commits not yet listed. It is going nowhere, so nothing waits for this.
     if (bare && !worker.info.workspaceRemoved) void this.refreshFiles(worker);
     // Work that is kept still counts against other workers, so it is read once more: a worker stopped
@@ -4605,6 +4613,33 @@ export class Gateway {
     if (this.holdsUnmergedWork(worker)) void this.noteChanges(worker);
     await this.saveWorker(worker);
     this.emit({ type: "worker.ended", worker: { ...worker.info } });
+    // A reviewer sits in the reviewed worker's folder, and on Windows that folder cannot be deleted under it. Its removal waited for this.
+    const target = worker.info.reviewOf ? this.live.get(worker.info.reviewOf) : undefined;
+    if (target?.closeRun && !isOpen(target.info) && target.info.isolated && target.info.branch && !target.info.workspaceRemoved) {
+      await target.closeRun;
+      await this.removeWorktree(target);
+      await this.saveWorker(target);
+    }
+  }
+
+  /**
+   * Removes a closed worker's worktree when it left nothing behind, and records that for every worker that named it.
+   * Not while another open worker is in the folder: a handover shares one worktree on purpose, and a reviewer works in the
+   * reviewed worker's folder. The one that ends last tries again.
+   */
+  private async removeWorktree(worker: LiveWorker): Promise<void> {
+    if (worker.info.workspaceRemoved || !worker.info.branch) return;
+    const inUse = [...this.live.values()].some((other) => other !== worker && isOpen(other.info) && (this.sameWorktree(worker.info, other.info) || other.info.cwd === worker.info.cwd));
+    if (inUse) return;
+    if (!(await removeIfUntouched(this.options.projectRoot, worker.info.cwd, worker.info.branch))) return;
+    worker.info.workspaceRemoved = true;
+    // It is gone for every worker that named it, or they would go looking for it.
+    for (const other of this.sharing(worker)) {
+      other.info.workspaceRemoved = true;
+      this.dropOverlaps(other);
+      await this.saveWorker(other);
+    }
+    this.dropOverlaps(worker);
   }
 
   // ---- handing work to another agent -------------------------------------

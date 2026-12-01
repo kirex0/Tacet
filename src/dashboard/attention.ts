@@ -43,7 +43,8 @@ export function attentionItems(input: AttentionInput): AttentionItem[] {
       add({ id: `failed:${w.id}:${at}`, kind: "failed", title: `Worker ${w.id} failed`, detail: w.error, at, ...base });
     }
     const v = w.verification;
-    if (v?.status === "failed" && w.state !== "starting" && w.state !== "running") {
+    // Not once a person stopped the worker or its work was merged: nobody is going to fix that branch.
+    if (v?.status === "failed" && w.state !== "starting" && w.state !== "running" && w.stoppedBy !== "human" && !w.merged) {
       const reason = verificationReason(v);
       add({ id: `checks:${w.id}:${v.at}`, kind: "checks", title: `Checks failing on ${w.id}'s branch`, detail: reason || undefined, at: v.at, ...base });
     }

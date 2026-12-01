@@ -65,7 +65,7 @@ export function doingNow(worker: WorkerInfo, plan?: Array<{ content: string; sta
 /** The Board's lanes, in order. */
 const LANES: Array<[string, Phase[]]> = [
   ["Working", ["working"]],
-  ["Waiting on you", ["waiting"]],
+  ["Waiting on you", ["waiting", "blocked"]],
   ["Reported", ["ready"]],
   ["Closed", ["stopped", "failed"]],
 ];

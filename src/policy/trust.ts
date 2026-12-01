@@ -83,6 +83,15 @@ export function mcpToolOfTitle(title: string | undefined): { server: string; too
 }
 
 /**
+ * Whether the whole title names one of Tacet's own tools: `tools` on `server`, the reserved server name no configured
+ * MCP server may take. A shell command or another server's tool never reads as one (see `mcpToolOfTitle`).
+ */
+export function isOwnToolTitle(title: string | undefined, server: string, tools: readonly string[]): boolean {
+  const named = mcpToolOfTitle(title);
+  return Boolean(named && named.server === server && tools.includes(named.tool));
+}
+
+/**
  * The conductor's brief says it does not edit the project or run commands; this makes the gateway hold it to that.
  * Refused: a request whose kind changes files or runs a command, and a request with no kind at all unless its title
  * names an MCP tool. Kiro sends its shell commands with no kind and the command as the title (seen with a real

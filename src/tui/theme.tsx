@@ -52,7 +52,9 @@ const fit = (text: string, width: number) => cells(text).slice(0, Math.max(0, wi
 
 /** One worker row as fixed-width pieces: glyph (theme.workerWidth), task id, state word, the rest. Never wider than width. */
 export function workerRow(theme: ResolvedTheme, worker: WorkerInfo, glyph: string, width: number, label?: string): { glyph: string; task: string; word: string; rest: string; role: Role } {
-  const state = displayState(worker);
+  const shown = displayState(worker);
+  // A worker that stopped working with a blocked report (it said so, or its checks failed) needs a person; it must not read as idle.
+  const blocked = shown === "idle" && worker.lastReport?.status === "blocked";
   // The three single spaces between the four pieces are part of the budget.
   let room = Math.max(0, width - theme.workerWidth - 3);
   const wordWidth = Math.min(8, room);
@@ -65,9 +67,9 @@ export function workerRow(theme: ResolvedTheme, worker: WorkerInfo, glyph: strin
   return {
     glyph: fit(glyph, theme.workerWidth),
     task: cutTo(theme, worker.taskId, taskWidth),
-    word: fit(state, wordWidth),
+    word: fit(blocked ? "blocked" : shown, wordWidth),
     rest: cutTo(theme, restFull, restWidth),
-    role: STATE_ROLE[state],
+    role: blocked ? "warning" : STATE_ROLE[shown],
   };
 }
 

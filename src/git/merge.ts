@@ -1,8 +1,8 @@
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
+import { mkdirLocalAsync } from "./local-dir.js";
 import { landMessage, type InProgress, type LandState, type OpenWorker } from "./land.js";
 import { slug } from "./worktree.js";
 
@@ -64,7 +64,7 @@ export async function mergeIntoIntegration(projectRoot: string, taskId: string, 
   const parent = join(projectRoot, ".tacet", "local", "worktrees");
   const cwd = join(parent, `${slug(taskId)}-integration`);
   if (!existsSync(cwd)) {
-    await mkdir(parent, { recursive: true });
+    await mkdirLocalAsync(parent);
     await git(projectRoot, "worktree", "add", "-b", integrationBranch, cwd, "HEAD");
   }
   const before = await git(cwd, "rev-parse", "HEAD");
