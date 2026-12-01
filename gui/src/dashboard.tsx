@@ -5,12 +5,12 @@
 import { useContext, useEffect, useState, type ReactNode } from "react";
 import type { ArtifactEntry, AttentionItem, AttentionKind, ConductorState, DashboardMetrics, FileKind, PullRequest, Review, TaskOutcome, TaskSummary, WorkerInfo } from "../../src/core/types.ts";
 import { askText, contextShare, doingNow, formatMoney, groupWorkers, isPlainDetail, OPEN_OUTCOMES, OUTCOME_LABEL, turnLabel } from "./dashboard.ts";
-import { nameLine, workerName } from "./worker-name.ts";
+import { nameLine, nameSpoken, workerName } from "./worker-name.ts";
 import type { DashboardData } from "./dashboard-data.ts";
 import { externalLink, fileName, whenLabel } from "./files.ts";
 import { landButton, landRowKey, outcomeTitle, visibleLandProblem, type LandRequest } from "./land.ts";
 import { MotionContext } from "./scene.tsx";
-import { DecisionCard, EmptyHint, Icon, phaseOf, Prose, StatusDot, StopWorker, Tile, useAction, type IconName, type Tone } from "./parts.tsx";
+import { DecisionCard, EmptyHint, Icon, phaseOf, Prose, StatusDot, StopWorker, stoppedPhrase, Tile, useAction, type IconName, type Tone } from "./parts.tsx";
 import { api, type State } from "./store.ts";
 
 type Place = "conversation" | "schedules" | "settings";
@@ -182,7 +182,8 @@ function NeedsItem({ item, workers, onOpenWorker, onView }: { item: AttentionIte
     .filter((w) => w.taskId === taskId)
     .sort((a, b) => Date.parse(b.startedAt) - Date.parse(a.startedAt))[0];
   const actions: Record<Derived, ReactNode> = {
-    stuck: <>{open(workerId)}{workerId && act("Stop", () => api("POST", `/workers/${encodeURIComponent(workerId)}/stop`, {}))}</>,
+    // The same two-step Stop as the sidebar and the worker cards: a stuck worker may only be slow, so it is never one slip.
+    stuck: <>{open(workerId)}{workerId && workers[workerId] && <StopWorker worker={workers[workerId]} label={workerName(workers[workerId], workers).label} />}</>,
     failed: <>{open(workerId)}{ask}</>,
     checks: open(workerId),
     checks_changed: open(workerId),
@@ -291,11 +292,12 @@ function WorkerRow({ worker, workers, state, showTask, onOpen }: { worker: Worke
       </span>
     ),
   ].filter(Boolean);
+  const stopped = stoppedPhrase(worker);
   const stoppable = isOpen(worker) && !worker.stopping;
   return (
     // The stop control is beside the card, not inside it: a button cannot hold a button.
     <div className="work-item" data-stoppable={stoppable ? "" : undefined}>
-      <button className="card work" data-phase={phase} onClick={onOpen}>
+      <button className="card work" data-phase={phase} onClick={onOpen} title={stopped} aria-label={stopped ? `${nameSpoken(name)} on ${worker.taskId}, ${stopped.toLowerCase()}` : undefined}>
         <span className="work-head">
           <StatusDot phase={phase} />
           <strong title={nameLine(name)}>{showTask ? worker.taskId : (name.label ?? worker.agent)}</strong>

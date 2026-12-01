@@ -10,7 +10,7 @@ import { DOWN_NOTE } from "./connection.ts";
 import { NavStrip } from "./navstrip.tsx";
 import { unknownCommand, unknownCommandLine } from "./slash.ts";
 import { modelNames, ModelPicker, useCatalogue } from "./modelpick.tsx";
-import { clock, ConfirmButton, DecisionCard, Icon, PHASE_TONE, phaseOf, Prose, RestMark, StatusDot, StopWorker, STATUS_LABEL, Tile, useAction, type IconName } from "./parts.tsx";
+import { clock, ConfirmButton, DecisionCard, Icon, PHASE_TONE, phaseOf, Prose, RestMark, StatusDot, StopWorker, STATUS_LABEL, stoppedPhrase, stoppedWho, Tile, useAction, type IconName } from "./parts.tsx";
 
 const REVIEW_LABEL = { running: "in progress", approved: "approved", changes_requested: "changes requested", unclear: "no clear verdict" } as const;
 import { finishedSince, readSeen, Schedules, writeSeen } from "./schedules.tsx";
@@ -19,7 +19,7 @@ import { canRemoveRule, ruleLabel } from "./rules.ts";
 import { api, useGateway, type Line, type Settings, type State, type ThemeEntry } from "./store.ts";
 import { AppearanceSection, brokenNote, NO_PREVIEW, useAppearance, type Preview } from "./appearance.tsx";
 import { ConductorStatus } from "./mascot.tsx";
-import { nameLine, workerName } from "./worker-name.ts";
+import { nameLine, nameSpoken, workerName } from "./worker-name.ts";
 import { TurnLine } from "./turn-status.tsx";
 import { changedCheckPhrase } from "../../src/core/verification.ts";
 import { MotionContext, SceneBand, WorkerGlyph } from "./scene.tsx";
@@ -290,10 +290,11 @@ function WorkerList({ workers, selected, lastKnown, onSelect }: { workers: Worke
           {list.map((worker) => {
             const phase = phaseOf(worker);
             const name = workerName(worker, byId);
+            const stopped = stoppedPhrase(worker);
             return (
               // The stop control sits beside the row's button, not in it: a button cannot hold a button.
               <div key={worker.id} className="worker-row">
-                <button className="worker" aria-pressed={selected === worker.id} data-phase={phase} onClick={() => onSelect(worker.id)}>
+                <button className="worker" aria-pressed={selected === worker.id} data-phase={phase} onClick={() => onSelect(worker.id)} title={stopped} aria-label={stopped ? `${nameSpoken(name)}, ${stopped.toLowerCase()}` : undefined}>
                   <StatusDot phase={phase} />
                   <span className="worker-name" title={nameLine(name)}>
                     <span className="worker-text">
@@ -902,7 +903,7 @@ function Inspector({
           <Icon name="agent" size={22} />
         </Tile>
         <div>
-          <div className="label">{worker.stopping ? "Stopping · writing its summary" : STATUS_LABEL[phase]}</div>
+          <div className="label">{worker.stopping ? "Stopping · writing its summary" : (stoppedPhrase(worker) ?? STATUS_LABEL[phase])}</div>
           <h2>{name.label ?? worker.taskId}</h2>
           {name.label && (
             <div className="quiet inspector-sub">
@@ -932,6 +933,7 @@ function Inspector({
           reports={state.reports[worker.id]}
           reading={reading}
           onRead={(file) => onRead(file)}
+          workers={state.workers}
           onDetails={() => {
             setChosen("details");
             onRead(null);
@@ -971,6 +973,12 @@ function Inspector({
             <>
               <dt>Tags</dt>
               <dd>{worker.tags.join(", ")}</dd>
+            </>
+          )}
+          {stoppedWho(worker) && (
+            <>
+              <dt>Stopped by</dt>
+              <dd>{stoppedWho(worker)}</dd>
             </>
           )}
           <dt>Turns</dt>

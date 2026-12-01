@@ -198,6 +198,7 @@ export function WorkerPanels({
   plan,
   reports,
   reading,
+  workers,
   onRead,
   onDetails,
 }: {
@@ -207,6 +208,8 @@ export function WorkerPanels({
   plan: Array<{ content: string; status?: string }> | undefined;
   reports: WorkerReport[] | undefined;
   reading: Reading | undefined;
+  /** The page's workers by id, so the reader can name the worker a file came from by its label. */
+  workers: Record<string, WorkerInfo>;
   onRead: (file: WorkerFile | null) => void;
   onDetails: () => void;
 }) {
@@ -243,7 +246,7 @@ export function WorkerPanels({
       <div className="reader-main">
         {open ? (
           <Suspense fallback={<Loading />}>
-            <Viewer key={open.id} worker={worker} file={open} files={files} onDetails={onDetails} />
+            <Viewer key={open.id} worker={worker} workers={workers} file={open} files={files} onDetails={onDetails} />
           </Suspense>
         ) : (
           <p className="quiet">{reading.path ?? "That file"} is not in this worker's list.</p>

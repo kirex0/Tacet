@@ -48,3 +48,21 @@ export const PHASE_TONE: Record<Phase, Tone> = {
  * the Board's lane for stopped and failed workers together, and read beside one worker it sounds like a state of the task.
  */
 export const STATUS_LABEL: Record<Phase, string> = { ...PHASE_LABEL, stopped: "Stopped" };
+
+/** Who stopped a worker, as a person would say it. Tacet is the gateway closing a worker itself, such as a reviewer that finished. */
+const STOPPED_BY: Record<NonNullable<WorkerInfo["stoppedBy"]>, string> = { human: "you", conductor: "the conductor", tacet: "Tacet" };
+
+/**
+ * "you", "the conductor" or "Tacet" for a stopped worker; nothing for one that is not stopped or was stopped before this was recorded.
+ * A worker stopped after it reported is shown as Reported, but it was still stopped by someone, so this does not look at the phase.
+ */
+export function stoppedWho(worker: Pick<WorkerInfo, "state" | "waitingOn" | "stopping" | "lastReport" | "stoppedBy">): string | undefined {
+  if (worker.state !== "stopped" || !worker.stoppedBy) return undefined;
+  return STOPPED_BY[worker.stoppedBy];
+}
+
+/** "Stopped by you" for a worker shown as Stopped whose stopper is known, for a title and an accessible name. Nothing otherwise: the one-word status says the rest. */
+export function stoppedPhrase(worker: Pick<WorkerInfo, "state" | "waitingOn" | "stopping" | "lastReport" | "stoppedBy">): string | undefined {
+  const who = stoppedWho(worker);
+  return who && phaseOf(worker) === "stopped" ? `${STATUS_LABEL.stopped} by ${who}` : undefined;
+}

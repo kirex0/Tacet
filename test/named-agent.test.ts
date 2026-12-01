@@ -43,9 +43,53 @@ test("an agent that is not usable is not matched, and does not count as a second
   assert.equal(namedProfile("have kiro write it, not gemini", usable), "kiro");
 });
 
-test("a negation is not understood: a message that says not kiro, and names no other agent, still matches kiro", () => {
-  assert.equal(namedProfile("not kiro, please", usable), "kiro");
-  assert.equal(namedProfile("not kiro, use codex", usable), undefined);
+test("a negated name is not named: the one agent ruled out does not get the work", () => {
+  assert.equal(namedProfile("not kiro, please", usable), undefined);
+  assert.equal(namedProfile("Not Kiro", usable), undefined);
+  assert.equal(namedProfile("never use kiro", usable), undefined);
+  assert.equal(namedProfile("without the kiro worker", usable), undefined);
+  assert.equal(namedProfile("anything but kiro", usable), undefined);
+  assert.equal(namedProfile("instead of kiro", usable), undefined);
+  assert.equal(namedProfile("rather than using kiro", usable), undefined);
+  assert.equal(namedProfile("do not use kiro", usable), undefined);
+  assert.equal(namedProfile("don't use kiro", usable), undefined);
+  assert.equal(namedProfile("dont kiro", usable), undefined);
+  assert.equal(namedProfile("skip kiro, avoid kiro", usable), undefined);
+});
+
+test("what is left after the negated names is named, as before", () => {
+  assert.equal(namedProfile("not kiro, use codex", usable), "codex");
+  assert.equal(namedProfile("use kiro, not codex", usable), "kiro");
+  assert.equal(namedProfile("kiro is fine. Do not use codex.", usable), "kiro");
+  assert.equal(namedProfile("not kiro and not codex", usable), undefined);
+  assert.equal(namedProfile("kiro or codex, but not codex", usable), undefined); // the first codex is not negated
+});
+
+test("one occurrence that is not negated is enough to name it", () => {
+  assert.equal(namedProfile("use kiro, not kiro-style naming", usable), "kiro");
+  assert.equal(namedProfile("no, kiro is not what I want. kiro it is", usable), "kiro");
+});
+
+test("a negation holds only inside its sentence and its reach", () => {
+  assert.equal(namedProfile("Not today. Kiro please", usable), "kiro");
+  assert.equal(namedProfile("no more questions; kiro", usable), "kiro");
+  assert.equal(namedProfile("not\nkiro", usable), "kiro");
+  // A comma, or more than two filler words, ends the reach.
+  assert.equal(namedProfile("not, kiro", usable), "kiro");
+  assert.equal(namedProfile("not a to the kiro", usable), "kiro");
+  // Words that only contain a negation are not one.
+  assert.equal(namedProfile("a note about kiro", usable), "kiro");
+  assert.equal(namedProfile("I know kiro", usable), "kiro");
+});
+
+test("a negation never adds a name", () => {
+  assert.equal(namedProfile("not gemini", usable), undefined);
+  assert.equal(namedProfile("do not use anything", usable), undefined);
+  assert.equal(namedProfile("not kiro, not codex, not claude-code", usable), undefined);
+});
+
+test("double negation is not understood: it reads as ruling the agent out, so the person gets the card", () => {
+  assert.equal(namedProfile("don't avoid kiro", usable), undefined);
 });
 
 test("a profile name with regex characters does not break the match", () => {

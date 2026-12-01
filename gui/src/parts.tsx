@@ -6,7 +6,7 @@ import { Inline, Prose } from "./prose-view.tsx";
 import { api } from "./store.ts";
 import type { Phase, Tone } from "./phase.ts";
 
-export { PHASE_LABEL, PHASE_TONE, phaseOf, STATUS_LABEL, type Phase, type Tone } from "./phase.ts";
+export { PHASE_LABEL, PHASE_TONE, phaseOf, STATUS_LABEL, stoppedPhrase, stoppedWho, type Phase, type Tone } from "./phase.ts";
 export { Icon, type IconName } from "./icons.tsx";
 export { CodeFrame, CopyButton, Inline, Prose } from "./prose-view.tsx";
 

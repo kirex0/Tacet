@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { ScheduleInfo, ScheduleRun, WorkerInfo } from "../../src/core/types.ts";
 import { clock, ConfirmButton, Icon, phaseOf, Prose, StatusDot, Tile, useAction, type Phase } from "./parts.tsx";
 import { api } from "./store.ts";
+import { nameLine, nameSpoken, runWorkerName } from "./worker-name.ts";
 
 const RUN_PHASE: Record<ScheduleRun["status"], Phase> = { running: "working", needs_you: "waiting", done: "ready", failed: "failed" };
 const RUN_LABEL: Record<ScheduleRun["status"], string> = { running: "Running", needs_you: "Waiting on a card", done: "Done", failed: "Failed" };
@@ -176,13 +177,14 @@ function RunEntry({ run, workers, now, onOpenWorker }: { run: ScheduleRun; worke
         <ul className="steps run-workers">
           {run.workers.map((worker) => {
             const live = workers[worker.id];
+            const name = runWorkerName(worker, workers);
             const phase: Phase = live ? phaseOf(live) : worker.state === "failed" ? "failed" : worker.state === "stopped" ? "stopped" : worker.state === "idle" ? "ready" : "working";
             const line = (
               <>
                 <span className="run-worker-name">
                   <StatusDot phase={phase} />
                   <span>
-                    {worker.taskId} <span className="quiet">{[worker.agent, worker.model].filter(Boolean).join(" · ")}</span>
+                    {worker.taskId} <span className="quiet">{[nameLine(name), worker.model].filter(Boolean).join(" · ")}</span>
                   </span>
                 </span>
                 <span className="step-status">{worker.report ? worker.report.status : worker.state}</span>
@@ -192,7 +194,7 @@ function RunEntry({ run, workers, now, onOpenWorker }: { run: ScheduleRun; worke
               <li key={worker.id}>
                 <div className="run-worker-body">
                   {live ? (
-                    <button type="button" className="run-worker" onClick={() => onOpenWorker(worker.id)} aria-label={`Open worker on ${worker.taskId}`}>
+                    <button type="button" className="run-worker" onClick={() => onOpenWorker(worker.id)} aria-label={`Open ${nameSpoken(name)} worker on ${worker.taskId}`}>
                       {line}
                     </button>
                   ) : (

@@ -89,7 +89,7 @@ before(async () => {
 
 after(async () => {
   await gateway.shutdown();
-  rmSync(root, { recursive: true, force: true, maxRetries: 5 });
+  rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
 });
 
 test("GET /v1/tasks lists a running worker's task as active", async () => {

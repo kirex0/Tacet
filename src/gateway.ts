@@ -1813,6 +1813,8 @@ export class Gateway {
   async shutdown(): Promise<void> {
     this.closing = true;
     for (const abort of this.landChecking.values()) abort.abort();
+    // A landing round may be running git in the project folder; let it finish before anything is torn down.
+    await this.dashboard.idle();
     clearInterval(this.watchTimer);
     this.watchTimer = undefined;
     clearInterval(this.prTimer);

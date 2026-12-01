@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { nameLine, nameSpoken, workerName } from "../gui/src/worker-name.js";
+import { stoppedPhrase, stoppedWho } from "../gui/src/phase.js";
+import { nameLine, nameSpoken, runWorkerName, workerName } from "../gui/src/worker-name.js";
 
 const w = (over: Record<string, unknown> = {}) => ({ id: "ab12", agent: "kiro", ...over }) as Parameters<typeof workerName>[0];
 
@@ -43,4 +44,33 @@ test("the label and agent read as one line, and as a spoken name", () => {
   const name = workerName(w({ label: "Notes API" }));
   assert.equal(nameLine(name), "Notes API · kiro");
   assert.equal(nameSpoken(name), "Notes API (kiro)");
+});
+
+const stopped = (over: Record<string, unknown> = {}) => ({ state: "stopped", ...over }) as Parameters<typeof stoppedPhrase>[0];
+
+test("a stopped worker says who stopped it", () => {
+  assert.equal(stoppedPhrase(stopped({ stoppedBy: "human" })), "Stopped by you");
+  assert.equal(stoppedPhrase(stopped({ stoppedBy: "conductor" })), "Stopped by the conductor");
+  assert.equal(stoppedPhrase(stopped({ stoppedBy: "tacet" })), "Stopped by Tacet");
+  assert.equal(stoppedWho(stopped({ stoppedBy: "human" })), "you");
+});
+
+test("a worker stopped before the field existed, or not stopped, has no phrase", () => {
+  assert.equal(stoppedPhrase(stopped()), undefined);
+  assert.equal(stoppedWho(stopped()), undefined);
+  assert.equal(stoppedPhrase({ state: "running", stoppedBy: "human" } as Parameters<typeof stoppedPhrase>[0]), undefined);
+  assert.equal(stoppedPhrase({ state: "failed", stoppedBy: "tacet" } as Parameters<typeof stoppedPhrase>[0]), undefined);
+});
+
+test("a worker that stopped after reporting is shown as reported, so it has no phrase, though Details still says who stopped it", () => {
+  const done = stopped({ stoppedBy: "tacet", lastReport: { status: "done", summary: "x", at: "2026-01-01T00:00:00Z" } });
+  assert.equal(stoppedPhrase(done), undefined);
+  assert.equal(stoppedWho(done), "Tacet");
+});
+
+test("a schedule run's worker is named by the label of the worker the page still knows", () => {
+  const known = { ab12: w({ label: "Notes API" }) };
+  assert.equal(nameLine(runWorkerName({ id: "ab12", agent: "kiro" }, known)), "Notes API · kiro");
+  assert.equal(nameLine(runWorkerName({ id: "zz99", agent: "codex" }, known)), "codex");
+  assert.equal(nameLine(runWorkerName({ id: "ab12", agent: "kiro" }, {})), "kiro");
 });
