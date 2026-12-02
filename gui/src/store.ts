@@ -23,6 +23,8 @@ export interface Settings {
   projectRoot: string;
   trustMode: string;
   conductorProfile: string | null;
+  /** Absent on an older gateway, which is a native one. */
+  mode?: "native" | "headless";
   conductorState: ConductorState;
   defaultWorkerProfile: string | null;
   maxWorkers: number;

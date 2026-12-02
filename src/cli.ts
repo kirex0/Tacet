@@ -63,7 +63,7 @@ function companyLayer(): { entries: Record<string, unknown>; sources: McpSources
 /** Records the listening gateway for other commands to find, and returns what undoes that. */
 function register(gateway: Gateway, token: string, background: boolean): () => void {
   if (flags.memory) return () => {};
-  return announce(projectRoot, { pid: process.pid, url: gateway.url, ...(gateway.publicUrl ? { publicUrl: gateway.publicUrl } : {}), token, startedAt: new Date().toISOString(), background });
+  return announce(projectRoot, { pid: process.pid, mode: gateway.isHeadless ? "headless" : "native", ...(gateway.isHeadless && flags.idleMinutes !== undefined ? { idleMinutes: Number(flags.idleMinutes) } : {}), url: gateway.url, ...(gateway.publicUrl ? { publicUrl: gateway.publicUrl } : {}), token, startedAt: new Date().toISOString(), background });
 }
 
 function openUrl(url: string): void {
@@ -115,7 +115,8 @@ Flags: --conductor <profile>  --worker <profile|ask|auto>  --trust <ask|standard
     case "start": {
       const file = serverConfigPath(flags);
       // In hosted mode the port flag is ignored; it is said here, once, and not passed on to say again.
-      const passThrough = (["conductor", "worker", "trust", ...(file ? [] : ["port" as const]), "conductorModel", "serverConfig"] as const).map((name) => [name, name.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)] as const).flatMap(([name, flag]) => (flags[name] ? [`--${flag}`, flags[name]!] : []));
+      const passThrough = (["conductor", "worker", "trust", ...(file ? [] : ["port" as const]), "conductorModel", "serverConfig", "idleMinutes"] as const).map((name) => [name, name.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)] as const).flatMap(([name, flag]) => (flags[name] ? [`--${flag}`, flags[name]!] : []));
+      if (flags.headless) passThrough.unshift("--headless");
       // A settings error is better met here, in the terminal, than in the log of a process that exits.
       const warning = file ? plainHttpWarning(loadServerSettings(file)) : undefined;
       noteIgnoredPort();
@@ -157,6 +158,7 @@ Flags: --conductor <profile>  --worker <profile|ask|auto>  --trust <ask|standard
     }
 
     case "mcp": {
+      if (rest[0] === "serve") return (await import("./mcp/headless.js")).serveHeadless(flags, rest.slice(1));
       const { mcpCommand } = await import("./commands/mcp.js");
       const settings = resolveSettings(flags);
       return mcpCommand(rest, { projectRoot: settings.projectRoot, project: settings.config.mcp, company: companyLayer() });
@@ -199,7 +201,7 @@ Flags: --conductor <profile>  --worker <profile|ask|auto>  --trust <ask|standard
       await gateway.listen();
       const withdraw = register(gateway, token, Boolean(flags.detached));
       console.log(server ? `Tacet gateway listening on ${server.publicUrl} (hosted)` : `Tacet gateway listening on ${gateway.url}`);
-      console.log(`conductor: ${settings.conductor}   workers: ${settings.workerLabel}   project: ${settings.projectRoot}`);
+      console.log(`conductor: ${gateway.isHeadless ? "none (headless)" : settings.conductor}   workers: ${settings.workerLabel}   project: ${settings.projectRoot}`);
       // Hosted mode signs people in through its own address; a one-time local link would be a second way in.
       if (!server) console.log(`\nOpen this one-time sign-in link in your browser:\n  ${gateway.loginLink()}\n`);
       await new Promise<void>((resolve) => {
