@@ -219,3 +219,9 @@ test("a gateway with server settings needs a public sign-in provider", () => {
     /publicAuth/,
   );
 });
+
+test("malformed percent-encoding in static path returns 400", async () => {
+  const r = await raw(port, "GET", "/%E0%A4%A", h);
+  assert.equal(r.status, 400);
+  assert.deepEqual(JSON.parse(r.body), { ok: false, error: "malformed URL path" });
+});

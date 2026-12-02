@@ -622,12 +622,19 @@ function scheduleName(gateway: Gateway, encoded: string): string {
 
 /** `policy` replaces the page's own policy; given, it is sent on every answer, the "not built" one included. */
 function serveStatic(staticDir: string, path: string, res: ServerResponse, policy?: string): boolean {
+  let decodedPath: string;
+  try {
+    decodedPath = decodeURIComponent(path);
+  } catch {
+    sendJson(res, 400, { ok: false, error: "malformed URL path" });
+    return true;
+  }
   if (!existsSync(join(staticDir, "index.html"))) {
     res.writeHead(503, { "content-type": "text/plain; charset=utf-8", ...(policy ? { "content-security-policy": policy } : {}) });
     res.end("The Tacet web GUI has not been built yet. Run: npm run build:gui");
     return true;
   }
-  const requested = normalize(join(staticDir, decodeURIComponent(path)));
+  const requested = normalize(join(staticDir, decodedPath));
   const inside = requested === staticDir || requested.startsWith(staticDir + sep);
   const isFile = inside && existsSync(requested) && statSync(requested).isFile();
   // Unknown paths get the app shell, so a reload on any screen works.

@@ -6,7 +6,6 @@
  * `McpHub` is what the gateway holds. `UpstreamServer` is one connection with its restarts, its
  * queue and its limits. `probeUpstream` makes a single attempt and closes, for `tacet mcp test`.
  */
-import { spawn } from "node:child_process";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { UnauthorizedError } from "@modelcontextprotocol/sdk/client/auth.js";
 import { SSEClientTransport } from "@modelcontextprotocol/sdk/client/sse.js";
@@ -14,6 +13,7 @@ import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 import { StreamableHTTPClientTransport, StreamableHTTPError } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { ErrorCode, McpError, ToolListChangedNotificationSchema, type CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { version } from "../config.js";
+import { killProcessTree } from "../core/process.js";
 import type { McpServerInfo, McpStatus } from "../core/types.js";
 import {
   approvalHash,
@@ -80,20 +80,7 @@ export function capText(result: CallToolResult, limit = MCP_TEXT_LIMIT): CallToo
 
 /** A server started through a shell or npx has children of its own; on Windows killing the parent leaves them. */
 function killTree(pid: number | null): void {
-  if (!pid) return;
-  try {
-    process.kill(pid, 0);
-  } catch {
-    return;
-  }
-  if (process.platform === "win32") spawn("taskkill", ["/T", "/F", "/PID", String(pid)], { windowsHide: true, stdio: "ignore" }).on("error", () => {});
-  else {
-    try {
-      process.kill(pid, "SIGKILL");
-    } catch {
-      // already gone
-    }
-  }
+  killProcessTree(pid, { group: false });
 }
 
 /** One live connection to a server. */

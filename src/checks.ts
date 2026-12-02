@@ -1,6 +1,6 @@
-import { spawn } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { killProcessTree, spawnShellCommand } from "./core/process.js";
 import type { CheckResult } from "./core/types.js";
 
 /** A command the project uses to prove work is sound: a type check, a linter, a test run. */
@@ -20,18 +20,14 @@ export function runCheck(check: Check, cwd: string, timeoutMs: number, signal?: 
     const began = Date.now();
     let output = "";
     let timedOut = false;
-    const child = spawn(check.command, { cwd, shell: true, windowsHide: true, env: { ...process.env, CI: "1", FORCE_COLOR: "0" } });
+    const child = spawnShellCommand(check.command, { cwd, env: { ...process.env, CI: "1", FORCE_COLOR: "0" } });
     const keep = (chunk: Buffer) => {
       output = (output + chunk.toString("utf8")).slice(-OUTPUT_KEPT * 4);
     };
-    child.stdout.on("data", keep);
-    child.stderr.on("data", keep);
+    child.stdout?.on("data", keep);
+    child.stderr?.on("data", keep);
 
-    const kill = () => {
-      // The command runs through a shell, so the shell's children have to go too.
-      if (process.platform === "win32" && child.pid) spawn("taskkill", ["/T", "/F", "/PID", String(child.pid)], { windowsHide: true }).on("error", () => {});
-      else child.kill("SIGKILL");
-    };
+    const kill = () => killProcessTree(child.pid);
     const timer = setTimeout(() => {
       timedOut = true;
       kill();

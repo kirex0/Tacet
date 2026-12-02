@@ -13,6 +13,8 @@
  *   tacet mcp test <name>    start one server and list its tools
  *   tacet theme list|check|new|preview   tools for writing your own themes
  *   tacet status             what the last run left: workers and open cards
+ *   tacet cleanup [--dry-run] [--force]
+ *                            remove finished worktrees whose commits are already merged into HEAD
  *
  * Flags: --conductor <profile>  --worker <profile|ask|auto>  --trust <ask|standard|trust>
  *        --conductor-model <name>
@@ -23,6 +25,7 @@ import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { announce, findRunning, signInLink, startBackground, stopBackground } from "./commands/background.js";
 import { version } from "./config.js";
+import { killAllTrackedChildren } from "./core/process.js";
 import type { Card, WorkerInfo } from "./core/types.js";
 import type { McpSources } from "./mcp/registry.js";
 import type { Gateway } from "./gateway.js";
@@ -32,7 +35,7 @@ import { createGateway, databasePath, parseFlags, resolveSettings, serverConfigP
 import { loadServerSettings, plainHttpWarning } from "./server/settings.js";
 
 const { flags, rest } = parseFlags(process.argv.slice(2));
-const COMMANDS = ["serve", "start", "stop", "open", "init", "doctor", "mcp", "theme", "status", "help", "version"];
+const COMMANDS = ["serve", "start", "stop", "open", "init", "doctor", "mcp", "theme", "status", "cleanup", "help", "version"];
 const first = rest[0] === "--help" || rest[0] === "-h" ? "help" : rest[0] === "--version" || rest[0] === "-v" ? "version" : rest[0];
 const command = COMMANDS.includes(first ?? "") ? (rest.shift(), first!) : "tui";
 const projectRoot = flags.cwd ?? process.cwd();
@@ -101,6 +104,8 @@ Usage: tacet [command] [flags]
                    start one MCP server and list its tools
   tacet theme list|check <file>|new <id>|preview <id|file>
                    list themes, or help write your own
+  tacet cleanup [--dry-run] [--force]
+                   remove finished worktrees whose commits are already in HEAD
 
 Flags: --conductor <profile>  --worker <profile|ask|auto>  --trust <ask|standard|trust>
        --conductor-model <name>
@@ -169,6 +174,11 @@ Flags: --conductor <profile>  --worker <profile|ask|auto>  --trust <ask|standard
       return runThemeCommand(rest, { out: (line) => console.log(line), cwd: projectRoot });
     }
 
+    case "cleanup": {
+      const { cleanupCommand } = await import("./commands/cleanup.js");
+      return cleanupCommand(rest, { projectRoot });
+    }
+
     case "status": {
       const file = databasePath(flags.cwd ?? process.cwd());
       if (!existsSync(file)) {
@@ -211,6 +221,7 @@ Flags: --conductor <profile>  --worker <profile|ask|auto>  --trust <ask|standard
       });
       withdraw();
       await gateway.shutdown();
+      killAllTrackedChildren();
       return 0;
     }
 
@@ -243,6 +254,7 @@ Flags: --conductor <profile>  --worker <profile|ask|auto>  --trust <ask|standard
       );
       await app.waitUntilExit();
       withdraw();
+      killAllTrackedChildren();
       return 0;
     }
   }

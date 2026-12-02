@@ -4,6 +4,7 @@ import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 
 import { mkdirLocalAsync } from "./local-dir.js";
+import { isCopiedWorktreePath, readWorktreeCopiesForCwd, removeWorktreeCopies } from "./bootstrap.js";
 
 const run = promisify(execFile);
 
@@ -62,10 +63,24 @@ export async function prepareWorkspace(projectRoot: string, taskId: string, work
   }
 }
 
-/** True when a worktree holds only what is committed: no changes, no untracked files and no ignored ones. */
+/** True when a worktree holds only what is committed (plus any bootstrap-copied ignored files recorded in worktree-copies.json). */
 export async function holdsOnlyCommitted(cwd: string): Promise<boolean> {
   try {
-    return (await git(cwd, "status", "--porcelain", "--ignored")) === "";
+    const { stdout } = await run("git", ["-C", cwd, "status", "--porcelain=v1", "-z", "--ignored"], { windowsHide: true });
+    if (stdout === "") return true;
+    const copied = await readWorktreeCopiesForCwd(cwd);
+    if (copied.length === 0) return false;
+    const records = stdout.split("\0");
+    for (let i = 0; i < records.length; i++) {
+      const record = records[i];
+      if (!record || record.length < 4) continue;
+      const status = record.slice(0, 2);
+      if (status[0] === "R" || status[0] === "C") i++;
+      if (status !== "!!") return false;
+      const path = record.slice(3);
+      if (!isCopiedWorktreePath(copied, path)) return false;
+    }
+    return true;
   } catch {
     return false;
   }
@@ -85,6 +100,8 @@ export async function removeIfUntouched(projectRoot: string, cwd: string, branch
       () => "HEAD",
     );
     if ((await git(projectRoot, "rev-list", "--count", `${base}..${branch}`)) !== "0") return false;
+    // Remove recorded copy metadata while `cwd` still exists so `realpath(cwd)` matches symlinked roots (e.g. macOS /var -> /private/var).
+    await removeWorktreeCopies(projectRoot, cwd).catch(() => {});
     try {
       await git(projectRoot, "worktree", "remove", cwd);
     } catch (error) {

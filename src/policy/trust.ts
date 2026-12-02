@@ -9,12 +9,16 @@ import type { PermissionDecision, PermissionRequest } from "../core/types.js";
  */
 export type TrustMode = "ask" | "standard" | "trust";
 
-/** Commands that are never auto-approved and never offered as a card. */
+/**
+ * Commands that are never auto-approved and never offered as a card.
+ * Note: regex blocklists are a seatbelt, not a sandbox.
+ */
 export const defaultBlocklist: RegExp[] = [
-  /\bgit\s+push\b.*(--force\b|--force-with-lease\b|\s-f\b)/i,
+  /\bgit\b[^;&|\n]*\bpush\b.*(--force\b|--force-with-lease\b|\s-f\b|\s\+\S)/i,
   /\b(npm|pnpm|yarn)\s+publish\b/i,
   /\bgh\s+release\s+create\b/i,
-  /\brm\s+-[a-z]*r[a-z]*f?[a-z]*\s+(\/|~)(\s|$)/i,
+  /\brm\s+-[a-z]*r[a-z]*f?[a-z]*\s+(\/\*?|\~(\/\*?)?)(\s|$)/i,
+  /\bRemove-Item\b(?=[^;&|\n]*-Recurse\b)(?=[^;&|\n]*-Force\b)[^;&|\n]*(\s|["'])([a-z]:[\\/]\*?|\/\*?)(\s|["']|$)/i,
   /\bformat\s+[a-z]:/i,
   /\bgit\s+reset\s+--hard\s+origin\b/i,
 ];
@@ -93,9 +97,10 @@ export function isOwnToolTitle(title: string | undefined, server: string, tools:
 
 /**
  * The conductor's brief says it does not edit the project or run commands; this makes the gateway hold it to that.
- * Refused: a request whose kind changes files or runs a command, and a request with no kind at all unless its title
- * names an MCP tool. Kiro sends its shell commands with no kind and the command as the title (seen with a real
- * conductor), so a missing kind cannot be read as harmless. Refused as the blocklist is: the reject option if there is one.
+ * Refused: a request whose kind changes files or runs a command, and any request with no kind at all unless its title
+ * names a tool on one of `servers`. Kiro sends its shell commands with no kind and the command as the title (seen with
+ * a real conductor), so a missing kind cannot be read as harmless. Refused as the blocklist is: the reject option if
+ * there is one.
  *
  * One exception, whatever the kind: a title that names a tool on one of `servers`, the MCP servers the conductor was given.
  * Codex calls its MCP tools "execute", so the kind cannot tell them from a shell command; the title can, because it must
@@ -104,7 +109,7 @@ export function isOwnToolTitle(title: string | undefined, server: string, tools:
 export function conductorMayNot(request: PermissionRequest, servers: string[] = []): PermissionDecision | undefined {
   const named = mcpToolOfTitle(request.title);
   if (named && servers.includes(named.server)) return undefined;
-  const refused = request.toolKind ? CONDUCTOR_FORBIDDEN_KINDS.has(request.toolKind) : !named;
+  const refused = request.toolKind ? CONDUCTOR_FORBIDDEN_KINDS.has(request.toolKind) : true;
   if (!refused) return undefined;
   const reject = request.options.find((o) => o.kind === "reject_once");
   const reason = "the conductor does not change files or run commands; start a worker for it";
