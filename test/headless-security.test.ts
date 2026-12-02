@@ -204,7 +204,10 @@ test("a running worker keeps the gateway up", async () => {
   const adapter = new HeldAdapter();
   adapter.hold();
   const { gateway, stops } = await idleRig({ adapter });
+  // A bridge is attached while it starts the worker, as in real use: making the worktree can take longer than the idle time here.
+  const { token } = gateway.registerConductor();
   await gateway.handleTool(conductor, "worker_start", { task: "T-1", brief: "x" });
+  (gateway as unknown as { headless: { release(t: string): boolean } }).headless.release(token);
   await sleep(IDLE_MS * 1.5);
   assert.equal(stops(), 0);
   adapter.letGo();

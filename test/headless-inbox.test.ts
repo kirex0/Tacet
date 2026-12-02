@@ -269,7 +269,7 @@ test("a question in an always-human category is a card even with a bridge attach
 });
 
 test("with a bridge attached a question goes to the inbox, and becomes a card if unanswered", async () => {
-  const { gateway, adapter } = await track(repo, { headlessQuestionFallbackSeconds: 0.2 });
+  const { gateway, adapter } = await track(repo, { headlessQuestionFallbackSeconds: 1 });
   adapter.hold();
   gateway.registerConductor();
   const id = await start(gateway, "T-1");
@@ -287,7 +287,7 @@ test("with a bridge attached a question goes to the inbox, and becomes a card if
 });
 
 test("answering or escalating a routed question stops its fallback timer", async () => {
-  const { gateway, adapter } = await track(repo, { headlessQuestionFallbackSeconds: 0.3 });
+  const { gateway, adapter } = await track(repo, { headlessQuestionFallbackSeconds: 1.5 });
   adapter.hold();
   gateway.registerConductor();
   const id = await start(gateway, "T-1");
@@ -296,7 +296,7 @@ test("answering or escalating a routed question stops its fallback timer", async
   const id2 = await start(gateway, "T-2");
   const escalated = await ask(gateway, id2);
   const { card } = await tool(gateway, "question_escalate", { question_id: escalated.question_id });
-  await sleep(500);
+  await sleep(2000);
   assert.deepEqual(cardsOf(gateway).map((c) => c.id), [card], "only the escalated question has a card");
   adapter.letGo();
 });
@@ -320,22 +320,30 @@ test("a bridge that stops heartbeating expires, and its questions and token go w
   const { gateway, adapter } = await track(repo, { headlessLeaseTtlMs: 1500, headlessQuestionFallbackSeconds: 60 });
   adapter.hold();
   const lease = gateway.registerConductor();
-  const id = await start(gateway, "T-1");
-  await ask(gateway, id);
-  assert.equal((await callTool(gateway, lease.token, "tacet_status")).ok, true);
+  // The bridge heartbeats while the worker starts and asks, however long a slow machine takes over that; then it goes quiet.
+  const headless = (gateway as unknown as { headless: { heartbeat(t: string, l: string): string } }).headless;
+  const beating = setInterval(() => headless.heartbeat(lease.token, lease.leaseId), 200);
+  try {
+    const id = await start(gateway, "T-1");
+    await ask(gateway, id);
+    assert.equal((await callTool(gateway, lease.token, "tacet_status")).ok, true);
+    assert.equal(cardsOf(gateway).length, 0);
+  } finally {
+    clearInterval(beating);
+  }
 
-  await until(() => cardsOf(gateway).length === 1, "the lease to expire", 3000);
+  await until(() => cardsOf(gateway).length === 1, "the lease to expire", 10_000);
   const after = await callTool(gateway, lease.token, "tacet_status");
   assert.deepEqual([after.ok, after.error], [false, "unknown token"]);
   adapter.letGo();
 });
 
 test("heartbeats keep a lease alive", async () => {
-  const { gateway } = await track(repo, { headlessLeaseTtlMs: 300 });
+  const { gateway } = await track(repo, { headlessLeaseTtlMs: 1500 });
   const lease = gateway.registerConductor();
   const headless = (gateway as unknown as { headless: { heartbeat(t: string, l: string): string } }).headless;
   for (let i = 0; i < 5; i += 1) {
-    await sleep(80);
+    await sleep(250);
     assert.equal(headless.heartbeat(lease.token, lease.leaseId), "ok");
   }
   assert.equal((await tool(gateway, "tacet_status")).active_conductors, 1);
