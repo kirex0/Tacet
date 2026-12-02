@@ -25,13 +25,22 @@ export class UsageLedger {
     }
     this.state = { days: {}, last: {} };
     const agents = new Map<string, string>();
-    for (const event of await this.storage.listEvents()) {
-      if (event.type === "worker.started") agents.set(event.worker.id, event.worker.agent);
-      else if (event.type === "worker.update" && event.update.kind === "usage" && event.update.usage.cost) {
-        const agent = agents.get(event.workerId) ?? agentOf(event.workerId);
-        if (agent === undefined) continue;
-        this.record({ workerId: event.workerId, agent, cost: event.update.usage.cost, at: event.at });
+    const pageSize = 500;
+    const types = ["worker.started", "worker.update"];
+    let cursor = 0;
+    for (;;) {
+      const page = await this.storage.listEventsPage(cursor, pageSize, { types });
+      if (page.length === 0) break;
+      for (const event of page) {
+        if (event.type === "worker.started") agents.set(event.worker.id, event.worker.agent);
+        else if (event.type === "worker.update" && event.update.kind === "usage" && event.update.usage.cost) {
+          const agent = agents.get(event.workerId) ?? agentOf(event.workerId);
+          if (agent === undefined) continue;
+          this.record({ workerId: event.workerId, agent, cost: event.update.usage.cost, at: event.at });
+        }
       }
+      cursor = page[page.length - 1]!.seq;
+      if (page.length < pageSize) break;
     }
     await this.storage.put("dashboard", "usage", this.state);
   }
