@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import { lstat, readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
+import { isCopiedWorktreePath, readWorktreeCopiesForCwd } from "../git/bootstrap.js";
 
 const run = promisify(execFile);
 
@@ -47,9 +48,13 @@ export async function sweep(cwd: string, since: Date, deadline = Date.now() + 10
   const sinceMs = since.getTime();
   let listing: string;
   let prefix: string;
+  let copied: string[];
   try {
-    prefix = (await git(cwd, ["rev-parse", "--show-prefix"], left())).trim();
-    listing = await git(cwd, ["status", "--porcelain=v1", "-z", "--ignored=matching", "--untracked-files=all", "--", "."], left());
+    [prefix, listing, copied] = await Promise.all([
+      git(cwd, ["rev-parse", "--show-prefix"], left()).then((s) => s.trim()),
+      git(cwd, ["status", "--porcelain=v1", "-z", "--ignored=matching", "--untracked-files=all", "--", "."], left()),
+      readWorktreeCopiesForCwd(cwd),
+    ]);
   } catch {
     return [];
   }
@@ -66,7 +71,7 @@ export async function sweep(cwd: string, since: Date, deadline = Date.now() + 10
     for (let slash = path.indexOf("/"); slash !== -1; slash = path.indexOf("/", slash + 1)) if (collapsed.has(path.slice(0, slash))) return true;
     return false;
   };
-  const skipped = (path: string) => path.split("/").some((segment) => SKIP.has(segment));
+  const skipped = (path: string) => path.split("/").some((segment) => SKIP.has(segment)) || isCopiedWorktreePath(copied, path);
 
   /** A file the listing named, kept when it is new enough and its folder is not too crowded. */
   const addFile = async (path: string): Promise<void> => {
@@ -102,6 +107,7 @@ export async function sweep(cwd: string, since: Date, deadline = Date.now() + 10
     for (const entry of names) {
       if (SKIP.has(entry.name)) continue;
       const path = `${dir}/${entry.name}`;
+      if (isCopiedWorktreePath(copied, path)) continue;
       if (entry.isDirectory()) {
         folders.push(path);
         continue;
