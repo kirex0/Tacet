@@ -85,7 +85,7 @@ test("a permission title names a forwarded tool only when the whole trimmed titl
   assert.equal(forwardedToolTitle("things: write_thing", []), undefined);
 });
 
-test("the conductor may not edit, delete, move or run a command; a request with no kind passes only when its title names an MCP tool", () => {
+test("the conductor may not edit, delete, move or run a command; a request with no kind passes only when its title names a held MCP server", () => {
   const withReject = [
     { optionId: "allow", name: "Allow", kind: "allow_once" as const },
     { optionId: "no", name: "No", kind: "reject_once" as const },
@@ -103,6 +103,7 @@ test("the conductor may not edit, delete, move or run a command; a request with 
     assert.deepEqual(conductorMayNot({ toolCallId: "t", title, options: withReject }), { outcome: "selected", optionId: "no", reason }, String(title));
   }
   for (const title of ["@tacet-conductor/worker_start", "tacet-conductor: worker_start", "github:get_issue", "mcp__github__get_issue", "get_issue (github MCP)"]) {
-    assert.equal(conductorMayNot({ toolCallId: "t", title, options: withReject }), undefined, title);
+    assert.equal(conductorMayNot({ toolCallId: "t", title, options: withReject }, ["tacet-conductor", "github"]), undefined, title);
+    assert.deepEqual(conductorMayNot({ toolCallId: "t", title, options: withReject }, []), { outcome: "selected", optionId: "no", reason }, `${title} without server`);
   }
 });

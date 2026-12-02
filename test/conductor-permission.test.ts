@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { PermissionRequest } from "../src/core/types.js";
-import { conductorMayNot, mcpToolOfTitle } from "../src/policy/trust.js";
+import { conductorMayNot, evaluatePermission, mcpToolOfTitle } from "../src/policy/trust.js";
 
 const options = [
   { optionId: "allow_once", name: "Allow", kind: "allow_once" },
@@ -67,8 +67,10 @@ test("the servers it is told it has are the only ones", () => {
   assert.equal(conductorMayNot(ask("mcp.tacet-conductor.worker_list", "execute"), ["tacet-worker"])?.outcome, "selected");
 });
 
-test("a request with no kind behaves as it did", () => {
-  assert.equal(conductorMayNot(ask("@tacet-conductor/worker_start"), [])?.outcome, undefined);
+test("a request with no kind is refused unless its title names a server the conductor holds", () => {
+  assert.equal(conductorMayNot(ask("@tacet-conductor/worker_start"), ["tacet-conductor"])?.outcome, undefined);
+  assert.equal(conductorMayNot(ask("@tacet-conductor/worker_start"), [])?.outcome, "selected");
+  assert.equal(conductorMayNot(ask("unknown: tool"), ["tacet-conductor"])?.outcome, "selected");
   assert.equal(conductorMayNot(ask("src/app.ts"), [])?.outcome, "selected");
   assert.equal(conductorMayNot(ask(undefined), [])?.outcome, "selected");
   assert.equal(conductorMayNot(ask("src/app.ts", "read"), []), undefined);
@@ -79,4 +81,31 @@ test("a refusal with no reject option cancels", () => {
     outcome: "cancelled",
     reason: "the conductor does not change files or run commands; start a worker for it",
   });
+});
+
+test("defaultBlocklist catches git flags before push, rm root globs, and Remove-Item on drive roots", () => {
+  const blocked = [
+    "git -C repo push --force origin main",
+    "git -c foo=bar push -f",
+    "git --no-pager push origin +main:main",
+    "rm -rf /*",
+    "rm -rf ~/*",
+    "Remove-Item C:\\ -Recurse -Force",
+    "Remove-Item -Force -Recurse \"C:\\*\"",
+    "Remove-Item -Recurse -Force /",
+    "Remove-Item /* -Recurse -Force",
+  ];
+  for (const command of blocked) {
+    assert.equal((evaluatePermission("trust", ask(command, "execute")) as { optionId: string }).optionId, "cancel", command);
+  }
+  const allowed = [
+    "git -C repo push origin feature",
+    "rm -rf ./dist",
+    "rm -rf /tmp/build",
+    "Remove-Item ./dist -Recurse -Force",
+    "Remove-Item C:\\temp\\build -Recurse -Force",
+  ];
+  for (const command of allowed) {
+    assert.equal((evaluatePermission("standard", ask(command, "execute")) as { optionId: string }).optionId, "allow_once", command);
+  }
 });
