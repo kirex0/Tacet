@@ -274,3 +274,18 @@ test("UsageLedger.load backfills via listEventsPage(cursor, 500) across multiple
     await storage.close();
   }
 });
+
+test("MemoryStorage keeps seq strictly monotonic after pruneStreamingDeltas", async () => {
+  const storage = new MemoryStorage();
+  const e1 = await storage.appendEvent({ type: "worker.update", workerId: "w1", update: { kind: "text", text: "a" } });
+  const e2 = await storage.appendEvent({ type: "worker.update", workerId: "w1", update: { kind: "text", text: "b" } });
+  const e3 = await storage.appendEvent({ type: "chat.message", from: "human", text: "keep" });
+  assert.deepEqual([e1.seq, e2.seq, e3.seq], [1, 2, 3]);
+
+  const deleted = await storage.pruneStreamingDeltas(0);
+  assert.equal(deleted, 2);
+
+  const e4 = await storage.appendEvent({ type: "chat.message", from: "conductor", text: "after prune" });
+  assert.equal(e4.seq, 4);
+  assert.ok(e4.seq > e3.seq);
+});

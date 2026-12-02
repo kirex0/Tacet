@@ -33,10 +33,11 @@ export interface StorageProvider {
 /** In-memory storage for tests and throwaway runs. Nothing survives the process. */
 export class MemoryStorage implements StorageProvider {
   private events: GatewayEvent[] = [];
+  private nextSeq = 1;
   private docs = new Map<string, Map<string, string>>();
 
   async appendEvent(body: GatewayEventBody): Promise<GatewayEvent> {
-    const event = { ...body, seq: this.events.length + 1, at: new Date().toISOString() } as GatewayEvent;
+    const event = { ...body, seq: this.nextSeq++, at: new Date().toISOString() } as GatewayEvent;
     this.events.push(event);
     return event;
   }

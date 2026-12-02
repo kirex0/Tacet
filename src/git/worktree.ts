@@ -100,6 +100,8 @@ export async function removeIfUntouched(projectRoot: string, cwd: string, branch
       () => "HEAD",
     );
     if ((await git(projectRoot, "rev-list", "--count", `${base}..${branch}`)) !== "0") return false;
+    // Remove recorded copy metadata while `cwd` still exists so `realpath(cwd)` matches symlinked roots (e.g. macOS /var -> /private/var).
+    await removeWorktreeCopies(projectRoot, cwd).catch(() => {});
     try {
       await git(projectRoot, "worktree", "remove", cwd);
     } catch (error) {
@@ -109,7 +111,6 @@ export async function removeIfUntouched(projectRoot: string, cwd: string, branch
       await rm(cwd, { recursive: true, force: true }).catch(() => {});
     }
     await git(projectRoot, "branch", "-D", branch);
-    await removeWorktreeCopies(projectRoot, cwd).catch(() => {});
     return true;
   } catch {
     return false;

@@ -66,6 +66,7 @@ const KIND: Record<Card["kind"], { label: string; icon: IconName }> = {
   schedule: { label: "Schedule", icon: "bell" },
   mcp_server: { label: "MCP server", icon: "shield" },
   mcp_call: { label: "Tool call", icon: "shield" },
+  setup: { label: "Worktree setup", icon: "shield" },
 };
 
 /** Something only the human can decide. The one element allowed to stand out. */

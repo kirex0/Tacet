@@ -7,6 +7,7 @@ import type { AgentProfile } from "./core/types.js";
 import type { RolloverConfig } from "./conductor/snapshot.js";
 import type { NotifyOptions } from "./notify.js";
 import { defaultApprovalsFile, defaultUserMcpFile, type McpServerConfig } from "./mcp/registry.js";
+import { defaultSetupApprovalsFile, validateWorktreeConfig, type WorktreeConfig } from "./git/bootstrap.js";
 import { Gateway, type Budget, type PullRequestOptions, type ReviewPolicy, type Watch } from "./gateway.js";
 import type { TrustMode } from "./policy/trust.js";
 import { LocalTokenAuth } from "./providers/auth.js";
@@ -78,6 +79,10 @@ export interface ProjectConfig {
    * Servers declared here need the human's approval before they start; see the README.
    */
   mcp?: Record<string, McpServerConfig>;
+  /** Files to copy and a setup command to run when a new git worktree is created. */
+  worktree?: WorktreeConfig;
+  /** Opt-in: delete old worker.update text/thought deltas on startup, keeping the newest N. */
+  pruneStreamingDeltas?: number;
 }
 
 export const configPath = (projectRoot: string) => join(projectRoot, ".tacet", "config.json");
@@ -222,6 +227,9 @@ export function createGateway(flags: Flags, options: { hosted?: boolean } = {}):
     mcp: config.mcp,
     userMcpFile: defaultUserMcpFile(),
     mcpApprovalsFile: defaultApprovalsFile(),
+    worktree: config.worktree ? validateWorktreeConfig(settings.projectRoot, config.worktree) : undefined,
+    setupApprovalsFile: defaultSetupApprovalsFile(),
+    pruneStreamingDeltas: config.pruneStreamingDeltas,
     // An address in the environment is enough to turn notifications on.
     notify: config.notify ?? (process.env.TACET_NOTIFY_URL ? {} : undefined),
     ...(server

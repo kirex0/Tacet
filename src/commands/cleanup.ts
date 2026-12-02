@@ -110,6 +110,8 @@ async function loadWorkers(projectRoot: string): Promise<WorkerInfo[]> {
 }
 
 async function removeWorktreeAndBranch(projectRoot: string, cwd: string, branch: string | undefined, force: boolean): Promise<void> {
+  // Remove recorded copy metadata while `cwd` still exists so `realpath(cwd)` matches symlinked roots.
+  await removeWorktreeCopies(projectRoot, cwd).catch(() => {});
   const args = force ? ["worktree", "remove", "--force", cwd] : ["worktree", "remove", cwd];
   try {
     await git(projectRoot, ...args);
@@ -121,7 +123,6 @@ async function removeWorktreeAndBranch(projectRoot: string, cwd: string, branch:
   if (branch && (await refExists(projectRoot, `refs/heads/${branch}`))) {
     await git(projectRoot, "branch", "-D", branch).catch(() => {});
   }
-  await removeWorktreeCopies(projectRoot, cwd).catch(() => {});
 }
 
 /**

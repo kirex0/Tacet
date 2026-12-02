@@ -53,6 +53,7 @@ import { fileAtBase, taskChanges, workerBase, workerChanges, workerFileChanges }
 import { decideLand, landCardBody, landCardTitle, landMergeLabel, whereItIs, type LandChecks, type OpenWorker } from "./git/land.js";
 import { commitAll, integrationTip, landChanges, landMerge, landState, mergeIntoIntegration, whereWorkIs } from "./git/merge.js";
 import { holdsOnlyCommitted, prepareWorkspace, removeIfUntouched, slug } from "./git/worktree.js";
+import { bootstrapWorktree, SetupApprovals, type SetupApprovalRequest, type WorktreeConfig } from "./git/bootstrap.js";
 import { GhPullRequests, type PullRequestComment, type PullRequestProvider, type PullRequestStatus } from "./providers/pullrequests.js";
 import { conductorMayNot, defaultBlocklist, evaluatePermission, forwardedToolTitle, isOwnToolTitle, type TrustMode } from "./policy/trust.js";
 import { decide as decideMcpRule, isReadOnly as isReadOnlyMcpTool } from "./mcp/rules.js";
@@ -203,6 +204,12 @@ export interface GatewayOptions {
   mcpReadyWaitMs?: number;
   /** Restart delays, queue limit and start timeout of MCP servers. For tests. */
   mcpTuning?: Partial<McpTuning>;
+  /** Files to copy and a setup command to run when a new git worktree is created. */
+  worktree?: WorktreeConfig;
+  /** Where approved worktree.setup command hashes are stored. */
+  setupApprovalsFile?: string;
+  /** Opt-in: delete old worker.update text/thought deltas on startup, keeping the newest N. */
+  pruneStreamingDeltas?: number;
 }
 
 export interface StartWorkerRequest {
@@ -436,6 +443,8 @@ export class Gateway {
   private readonly cards = new Map<string, Card>();
   private readonly cardActions = new Map<string, CardAction>();
   private readonly permissionWaiters = new Map<string, (answer: CardAnswer | undefined, actor?: Actor) => void>();
+  private readonly setupApprovals: SetupApprovals;
+  private readonly setupApprovalWaiters = new Map<string, Promise<boolean>>();
   private readonly questions = new Map<string, Question>();
   private readonly questionTimers = new Map<string, NodeJS.Timeout>();
   private readonly ledger = new Map<string, LedgerEntry>();
@@ -557,6 +566,7 @@ export class Gateway {
       for (const listener of [...this.appearanceListeners]) listener(state, note);
     });
     this.trustMode = options.trustMode ?? "standard";
+    this.setupApprovals = new SetupApprovals(options.setupApprovalsFile ?? join(tmpdir(), `tacet-no-user-setup-approvals-${randomUUID()}.json`));
     this.models = { conductor: options.conductorModel };
     this.alwaysHuman = new Set(options.alwaysHuman ?? DEFAULT_ALWAYS_HUMAN);
     this.rollover = resolveRollover(options.conductorRollover);
@@ -642,6 +652,9 @@ export class Gateway {
     this.mcp.load();
     await this.recover();
     await this.dashboard.load();
+    if (this.options.pruneStreamingDeltas && this.options.pruneStreamingDeltas > 0) {
+      await this.options.storage.pruneStreamingDeltas?.(this.options.pruneStreamingDeltas);
+    }
     this.startMcp();
     for (const pr of await this.options.storage.list<WatchedPr>("prs")) this.prs.set(pr.task, pr);
     this.watchPrs();
@@ -818,7 +831,14 @@ export class Gateway {
   async subscribe(listener: (event: GatewayEvent) => void, afterSeq?: number): Promise<() => void> {
     if (afterSeq !== undefined) {
       await this.eventChain;
-      for (const event of await this.options.storage.listEvents(afterSeq)) listener(event);
+      let cursor = afterSeq;
+      while (true) {
+        const page = await this.options.storage.listEventsPage(cursor, 500);
+        if (page.length === 0) break;
+        for (const event of page) listener(event);
+        if (page.length < 500) break;
+        cursor = page[page.length - 1]!.seq;
+      }
     }
     this.listeners.add(listener);
     return () => void this.listeners.delete(listener);
@@ -1074,12 +1094,8 @@ export class Gateway {
   /** Whether any chat message was recorded after the last clear. */
   private async saidSinceClear(): Promise<boolean> {
     await this.eventChain;
-    const events = await this.options.storage.listEvents();
-    for (let i = events.length - 1; i >= 0; i -= 1) {
-      if (events[i]!.type === "chat.cleared") return false;
-      if (events[i]!.type === "chat.message") return true;
-    }
-    return false;
+    const events = await this.options.storage.listRecentEvents(1, { types: ["chat.message", "chat.cleared"] });
+    return events[0]?.type === "chat.message";
   }
 
   // ---- cards --------------------------------------------------------------
@@ -1477,6 +1493,8 @@ export class Gateway {
       : request.cwd
         ? { cwd: request.cwd, isolated: false, branch: undefined, baseCommit: undefined, note: undefined }
         : await prepareWorkspace(this.options.projectRoot, request.taskId, id);
+    // Only newly created worktrees are bootstrapped; handed-off worktrees keep their existing files and branch.
+    const createdWorktree = !request.continueOf?.workspace && !request.cwd && workspace.isolated;
 
     const info: WorkerInfo = {
       id,
@@ -1523,7 +1541,7 @@ export class Gateway {
     if (workspace.note) {
       this.emit({ type: "worker.log", workerId: id, line: `tacet: no separate worktree (${workspace.note}); working in ${workspace.cwd}` });
     }
-    void this.openWorker(worker, chosen);
+    void this.openWorker(worker, chosen, createdWorktree);
     return { worker: { ...info } };
   }
 
@@ -1837,6 +1855,8 @@ ${left}
     clearInterval(this.scheduleTimer);
     this.scheduleTimer = undefined;
     for (const timer of this.questionTimers.values()) clearTimeout(timer);
+    for (const resolve of this.permissionWaiters.values()) resolve(undefined);
+    this.permissionWaiters.clear();
     await Promise.all(
       [...this.live.values()].map(async (worker) => {
         await this.saveWorker(worker);
@@ -2808,7 +2828,16 @@ ${left}
     // that is still there was not answered, because a change to the worker's files clears it.
     if ((this.options.review?.mode ?? "optional") === "optional" && review?.status === "changes_requested" && !humanAgreed) return this.askToMergeOverReview(worker, review);
     const committed = await commitAll(worker.info.cwd, `${worker.info.taskId}: work by ${worker.info.agent} worker ${worker.info.id}`);
+    const integrationCwd = join(this.options.projectRoot, ".tacet", "local", "worktrees", `${slug(worker.info.taskId)}-integration`);
+    const isNewIntegration = !existsSync(integrationCwd);
     const result = await mergeIntoIntegration(this.options.projectRoot, worker.info.taskId, worker.info.branch);
+    if (isNewIntegration && existsSync(integrationCwd)) {
+      await this.bootstrapNewWorktree(integrationCwd, result.integrationBranch, {
+        workerId: worker.info.id,
+        taskId: worker.info.taskId,
+        onLog: (line) => this.emit({ type: "worker.log", workerId: worker.info.id, line }),
+      });
+    }
     if (result.merged) {
       worker.info.merged = true;
       this.dropOverlaps(worker);
@@ -3322,9 +3351,22 @@ ${left}
     return session;
   }
 
-  private async openWorker(worker: LiveWorker, profile: AgentProfile): Promise<void> {
+  private async openWorker(worker: LiveWorker, profile: AgentProfile, bootstrap = false): Promise<void> {
     const { info } = worker;
     try {
+      if (bootstrap) {
+        try {
+          await this.bootstrapNewWorktree(info.cwd, info.branch, {
+            workerId: info.id,
+            taskId: info.taskId,
+            onLog: (line) => this.emit({ type: "worker.log", workerId: info.id, line }),
+          });
+        } catch (error) {
+          info.workspaceRemoved = true;
+          throw error;
+        }
+        if (info.state === "stopped" || this.closing) return;
+      }
       const session = await this.startSession(worker, profile);
       worker.opening = false;
       if (info.state === "stopped" || this.closing) {
@@ -4722,6 +4764,59 @@ ${left}
     return this.pickProfile(info.tags, info.profile);
   }
 
+  private requestSetupApproval(req: SetupApprovalRequest, context?: { workerId?: string; taskId?: string }): Promise<boolean> {
+    const existing = this.setupApprovalWaiters.get(req.hash);
+    if (existing) return existing;
+    const promise = new Promise<boolean>((resolve) => {
+      const card = this.raiseCard(
+        {
+          kind: "setup",
+          title: req.title,
+          body: req.body,
+          options: [
+            { id: "allow", label: "Allow" },
+            { id: "reject", label: "Don't run" },
+          ],
+          allowText: false,
+          defaultOption: "reject",
+          workerId: context?.workerId,
+          taskId: context?.taskId,
+          scheduleRun: this.currentRun(),
+        },
+        { type: "permission" },
+      );
+      this.permissionWaiters.set(card.id, (answer) => {
+        resolve(answer?.optionId === "allow");
+      });
+    }).finally(() => {
+      this.setupApprovalWaiters.delete(req.hash);
+    });
+    this.setupApprovalWaiters.set(req.hash, promise);
+    return promise;
+  }
+
+  private async bootstrapNewWorktree(
+    cwd: string,
+    branch: string | undefined,
+    context: { workerId?: string; taskId: string; onLog?: (line: string) => void },
+  ): Promise<void> {
+    const worktree = this.options.worktree;
+    if (!worktree || (!worktree.copy?.length && !worktree.setup)) return;
+    const boot = await bootstrapWorktree({
+      projectRoot: this.options.projectRoot,
+      cwd,
+      branch,
+      config: worktree,
+      approvals: this.setupApprovals,
+      requestApproval: (req) => this.requestSetupApproval(req, { workerId: context.workerId, taskId: context.taskId }),
+      onLog: context.onLog,
+    });
+    if (!boot.ok) {
+      const detail = boot.setupResult?.output ? `\n${boot.setupResult.output.slice(-800)}` : "";
+      throw new Error(`${boot.error}${detail}`);
+    }
+  }
+
   // ---- conductor ----------------------------------------------------------
 
   private toConductor(item: Inbound): void {
@@ -4752,7 +4847,7 @@ ${left}
     const messages: Array<{ from: "human" | "conductor"; text: string }> = [];
     if (recent > 0) {
       await this.eventChain;
-      const events = await this.options.storage.listEvents();
+      const events = await this.options.storage.listRecentEvents(recent + 16, { types: ["chat.message", "chat.cleared"] });
       const pending = queued.flatMap((item) => (item.from === "human" ? [item.text] : []));
       for (let i = events.length - 1; i >= 0 && messages.length < recent; i -= 1) {
         const event = events[i]!;

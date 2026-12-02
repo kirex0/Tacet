@@ -1,10 +1,11 @@
-import { execFile, spawn } from "node:child_process";
+import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import { copyFile, cp, lstat, mkdir, readFile, realpath, rename, rm, utimes, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, posix, relative, resolve, sep, win32 } from "node:path";
 import { promisify } from "node:util";
+import { killProcessTree, spawnShellCommand } from "../core/process.js";
 import { mkdirLocalAsync } from "./local-dir.js";
 
 const run = promisify(execFile);
@@ -377,46 +378,11 @@ export function describeSetupForApproval(command: string): { title: string; body
   };
 }
 
-function killTree(pid: number | undefined): void {
-  if (!pid) return;
-  if (isWindows) {
-    spawn("taskkill", ["/T", "/F", "/PID", String(pid)], { windowsHide: true, stdio: "ignore" }).on("error", () => {});
-    return;
-  }
-  try {
-    process.kill(-pid, "SIGTERM");
-  } catch {
-    try {
-      process.kill(pid, "SIGTERM");
-    } catch {
-      return;
-    }
-  }
-  const force = setTimeout(() => {
-    try {
-      process.kill(-pid, "SIGKILL");
-    } catch {
-      try {
-        process.kill(pid, "SIGKILL");
-      } catch {
-        // already exited
-      }
-    }
-  }, 2000);
-  force.unref();
-}
-
 /** Runs `worktree.setup` inside `cwd` with timeout enforcement and output tail logging. */
 export async function runWorktreeSetup(options: RunSetupOptions): Promise<SetupResult> {
   const timeoutMs = (options.timeoutSeconds ?? DEFAULT_SETUP_TIMEOUT_SECONDS) * 1000;
   return new Promise<SetupResult>((resolvePromise) => {
-    const child = spawn(options.command, {
-      cwd: options.cwd,
-      shell: true,
-      windowsHide: true,
-      detached: !isWindows,
-      stdio: ["ignore", "pipe", "pipe"],
-    });
+    const child = spawnShellCommand(options.command, { cwd: options.cwd });
 
     let tail = "";
     let timedOut = false;
@@ -437,7 +403,7 @@ export async function runWorktreeSetup(options: RunSetupOptions): Promise<SetupR
 
     const timer = setTimeout(() => {
       timedOut = true;
-      killTree(child.pid);
+      killProcessTree(child.pid);
     }, timeoutMs);
     timer.unref();
 
@@ -458,6 +424,7 @@ export async function runWorktreeSetup(options: RunSetupOptions): Promise<SetupR
 
 /** Removes a freshly created worktree when setup is refused, fails, or times out. */
 export async function cleanupFailedWorktree(projectRoot: string, cwd: string, branch?: string): Promise<void> {
+  await removeWorktreeCopies(projectRoot, cwd).catch(() => {});
   try {
     await run("git", ["-C", projectRoot, "worktree", "remove", "--force", cwd], { windowsHide: true });
   } catch {
@@ -467,7 +434,6 @@ export async function cleanupFailedWorktree(projectRoot: string, cwd: string, br
   if (branch) {
     await run("git", ["-C", projectRoot, "branch", "-D", branch], { windowsHide: true }).catch(() => {});
   }
-  await removeWorktreeCopies(projectRoot, cwd).catch(() => {});
 }
 
 /**
