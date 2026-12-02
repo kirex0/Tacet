@@ -18,9 +18,12 @@ import { workerName, workerTag } from "./worker-name.js";
 import { turnClock } from "./turn-clock.js";
 import { blockLines, wrap } from "./blocks.js";
 import { cardText, landedText, landFailedText } from "./cards.js";
+import { copyToClipboard } from "./clipboard.js";
 import { accepted, enterAccepts, fresh, helpText, move, Popup, popupLines, type Pick } from "./complete.js";
+import { backspaceChar, continueWithBackslash, emptyInput, insertText, killToLineEnd, moveLeft, moveLineEnd, moveLineStart, moveRight, renderInputLines, setInputText, type InputState } from "./input-buffer.js";
+import { renderMarkdown, type Span } from "./markdown.js";
 import { GridRows, isIdle } from "./scene.js";
-import { borderProps, isFresh, paint, ThemeContext, thinkingSince as startOfThinking, titledTop, workerRow } from "./theme.js";
+import { borderProps, isFresh, paint, ThemeContext, thinkingSince as startOfThinking, titledRule, workerRow } from "./theme.js";
 
 /** The part of the gateway the TUI needs. An HTTP client can stand in for it later. */
 export interface TuiGateway {
@@ -66,7 +69,10 @@ export interface AppProps {
   sleepAfterMs?: number;
 }
 
-const WORKER_PANE = 34;
+const MAX_COMPACT_WORKERS = 4;
+
+type WorkersView = "compact" | "all" | "hidden";
+type RenderLine = { who: Entry["who"]; spans: Span[] };
 
 /** A sentence from the shared wording, in this screen's lower-case-first style. Only the first letter changes: the rest holds paths and script text. */
 const lowerFirst = (text: string) => text.replace(/^[A-Z]/, (first) => first.toLowerCase());
@@ -105,7 +111,15 @@ export function App({ gateway, title, initialMessages = [], openUrl, caps, backg
   const [workers, setWorkers] = useState<Map<string, WorkerInfo>>(new Map());
   const [cards, setCards] = useState<Card[]>([]);
   const [conductor, setConductor] = useState<ConductorState>("idle");
-  const [input, setInput] = useState("");
+  const [conductorTool, setConductorTool] = useState<{ title: string; status?: string } | undefined>();
+  const [buf, setBuf] = useState<InputState>(emptyInput);
+  const input = buf.text;
+  const setInput = (next: string) => setBuf(setInputText(next));
+  const [workersView, setWorkersView] = useState<WorkersView>("compact");
+  const [scrollOffset, setScrollOffset] = useState(0);
+  const historyRef = useRef<string[]>([]);
+  const [historyIndex, setHistoryIndex] = useState(-1);
+  const draftRef = useRef("");
   const [flows, setFlows] = useState<{ workflows: Array<{ name: string; description?: string }>; agent: string | null }>({ workflows: [], agent: null });
   const [models, setModels] = useState<ModelChoice[]>([]);
   const [pick, setPick] = useState<Pick>(fresh(""));
@@ -207,6 +221,7 @@ export function App({ gateway, title, initialMessages = [], openUrl, caps, backg
       switch (event.type) {
         case "chat.message":
           setStreaming("");
+          if (event.from === "conductor") setConductorTool(undefined);
           add({ who: event.from === "human" ? "you" : "conductor", text: event.text });
           break;
         case "chat.delta":
@@ -217,12 +232,17 @@ export function App({ gateway, title, initialMessages = [], openUrl, caps, backg
           break;
         case "chat.cleared":
           setStreaming("");
+          setConductorTool(undefined);
           // A new conversation starts on an empty pane. The earlier one is still in the web GUI.
           setEntries([{ who: "info", text: "new conversation · the earlier one is kept in the web GUI (/ui)" }]);
+          break;
+        case "conductor.tool":
+          setConductorTool({ title: event.title, status: event.status });
           break;
         case "conductor.state":
           setConductor(event.state);
           // The end of a silent busy spell is the conductor finishing something: the idle screen counts from there.
+          if (event.state === "idle" || event.state === "failed" || event.state === "off") setConductorTool(undefined);
           if (event.state === "idle") setLastActivity(Date.now());
           conductorSeen.current = { state: event.state, since: startOfThinking(conductorSeen.current, event.state, Date.parse(event.at)) };
           setThinkingSince(conductorSeen.current.since);
@@ -476,6 +496,36 @@ export function App({ gateway, title, initialMessages = [], openUrl, caps, backg
       appearanceCommand(name, args, parsed!.command.usage, tell);
     } else if (/^\/files(\s|$)/i.test(message.trim())) {
       listFiles(message.trim().slice("/files".length), tell);
+    } else if (name === "copy") {
+      const replies = entries.filter((e): e is { who: "conductor"; text: string } => e.who === "conductor");
+      const n = args ? Number(args.trim()) : 1;
+      if (!Number.isInteger(n) || n < 1) {
+        tell("usage: /copy [n] (1 is the latest conductor reply)");
+      } else if (replies.length === 0) {
+        tell("no conductor reply to copy yet");
+      } else if (n > replies.length) {
+        tell(`only ${replies.length} conductor repl${replies.length === 1 ? "y" : "ies"} in this session`);
+      } else {
+        const target = replies[replies.length - n]!.text;
+        const result = copyToClipboard(target, stdout);
+        if (result.ok) tell(`copied reply ${n} to clipboard (${target.length} chars)`);
+        else tell(`could not copy to clipboard: ${result.error ?? "no clipboard tool available"}`);
+      }
+    } else if (name === "workers") {
+      const mode = args.trim().toLowerCase();
+      if (!mode) {
+        setWorkersView((prev) => {
+          const next: WorkersView = prev === "compact" ? "all" : prev === "all" ? "hidden" : "compact";
+          tell(`workers strip: ${next}`);
+          return next;
+        });
+      } else if (mode === "compact" || mode === "all" || mode === "hidden" || mode === "hide") {
+        const next: WorkersView = mode === "hide" ? "hidden" : mode;
+        setWorkersView(next);
+        tell(`workers strip: ${next}`);
+      } else {
+        tell("usage: /workers [compact|all|hide]");
+      }
     } else if (name === "a") {
       if (!args) tell("usage: /a <text>");
       else if (!card) tell("there is no open card to answer");
@@ -567,57 +617,185 @@ export function App({ gateway, title, initialMessages = [], openUrl, caps, backg
     setLastActivity(Date.now());
     // The key that ends the idle screen is not typed anywhere.
     if (idle) return;
+    if (key.ctrl && typed === "w") {
+      setWorkersView((prev) => (prev === "compact" ? "all" : prev === "all" ? "hidden" : "compact"));
+      return;
+    }
+    if (key.ctrl && typed === "u") {
+      setBuf(emptyInput());
+      setHistoryIndex(-1);
+      return;
+    }
+    if (key.ctrl && typed === "k") {
+      setBuf(killToLineEnd);
+      return;
+    }
+    if ((key.ctrl && typed === "a") || key.home) {
+      setBuf(moveLineStart);
+      return;
+    }
+    if (key.ctrl && typed === "e") {
+      setBuf(moveLineEnd);
+      return;
+    }
+    if (key.ctrl && typed === "j") {
+      setBuf((state) => insertText(state, "\n"));
+      setHistoryIndex(-1);
+      return;
+    }
+    if (key.pageUp) {
+      setScrollOffset((offset) => offset + Math.max(3, chatHeight - 2));
+      return;
+    }
+    if (key.pageDown) {
+      setScrollOffset((offset) => Math.max(0, offset - Math.max(3, chatHeight - 2)));
+      return;
+    }
+    if (key.end) {
+      if (scrollOffset > 0) setScrollOffset(0);
+      else setBuf(moveLineEnd);
+      return;
+    }
+    if (key.leftArrow) {
+      setBuf(moveLeft);
+      return;
+    }
+    if (key.rightArrow) {
+      setBuf(moveRight);
+      return;
+    }
     if (open && key.tab) {
       if (highlighted) setInput(accepted(input, shown!, highlighted));
     } else if (open && (key.upArrow || key.downArrow)) {
       setPick(move(active, items.length, key.upArrow ? -1 : 1));
+    } else if (!open && key.upArrow && historyRef.current.length > 0) {
+      const next = historyIndex < 0 ? historyRef.current.length - 1 : Math.max(0, historyIndex - 1);
+      if (historyIndex < 0) draftRef.current = input;
+      setHistoryIndex(next);
+      setInput(historyRef.current[next]!);
+    } else if (!open && key.downArrow && historyIndex >= 0) {
+      const next = historyIndex + 1;
+      if (next >= historyRef.current.length) {
+        setHistoryIndex(-1);
+        setInput(draftRef.current);
+      } else {
+        setHistoryIndex(next);
+        setInput(historyRef.current[next]!);
+      }
     } else if (open && key.escape) {
       setDismissed(input);
     } else if (key.return) {
+      if (key.shift) {
+        setBuf((state) => insertText(state, "\n"));
+        setHistoryIndex(-1);
+        return;
+      }
+      const continued = continueWithBackslash(buf);
+      if (continued) {
+        setBuf(continued);
+        setHistoryIndex(-1);
+        return;
+      }
       if (open && highlighted && enterAccepts(input, shown!, highlighted)) {
         setInput(accepted(input, shown!, highlighted));
         return;
       }
       const message = input.trim();
-      setInput("");
-      if (message) submit(message);
+      setBuf(emptyInput());
+      setHistoryIndex(-1);
+      draftRef.current = "";
+      setScrollOffset(0);
+      if (message) {
+        if (historyRef.current.at(-1) !== message) historyRef.current.push(message);
+        submit(message);
+      }
     } else if (key.backspace || key.delete) {
-      setInput((text) => text.slice(0, -1));
+      setBuf(backspaceChar);
+      setHistoryIndex(-1);
     } else if (card && input === "" && /^[1-9]$/.test(typed) && card.options[Number(typed) - 1]) {
       // With an empty input line, a digit answers the card on screen.
       answer({ optionId: card.options[Number(typed) - 1]!.id });
     } else if (typed && !key.ctrl && !key.meta && !key.escape && !key.tab) {
-      setInput((text) => text + typed);
+      setBuf((state) => insertText(state, typed));
+      setHistoryIndex(-1);
     }
   });
-
-  const chatWidth = Math.max(20, size.columns - WORKER_PANE - 6);
-  const cardLines = useMemo(() => {
-    return card ? cardText(card, chatWidth, cards.length - 1, [...workers.values()]) : [];
-  }, [card, cards.length, chatWidth]);
-
-  // The list of commands takes its rows from the chat area, so nothing below it moves while it is open.
-  const popup = popupLines(input, shown, active, flows.agent ?? undefined, flows.workflows, size.columns - 2);
-  const chatHeight = Math.max(4, size.rows - 4 - stripRows - (card ? cardLines.length + 2 : 0) - popup.length);
-  const lines = useMemo(() => {
-    const all: Array<{ who: Entry["who"]; text: string }> = [];
-    const push = (entry: Entry) => {
-      if (entry.who === "block") {
-        // Drawn from current worker state on every render, so a workers block stays live.
-        for (const text of blockLines(entry.block, workers.values(), chatWidth, theme.glyphs)) all.push({ who: "block", text });
-        return;
-      }
-      const label = entry.who === "info" ? "" : `${entry.who}: `;
-      for (const text of wrap(label + entry.text, chatWidth)) all.push({ who: entry.who, text });
-    };
-    entries.forEach(push);
-    if (streaming.trim()) push({ who: "conductor", text: streaming });
-    return all.slice(-chatHeight);
-  }, [entries, streaming, workers, chatWidth, chatHeight, theme]);
 
   const now = Date.now();
   const list = [...workers.values()];
   const running = list.filter((w) => w.state === "running" || w.state === "starting").length;
+  // Prioritize active/waiting workers at the top of the compact strip, then most recent others.
+  const orderedWorkers = useMemo(() => {
+    const activeStates = new Set<DisplayState>(["running", "starting", "stopping", "waiting"]);
+    const activeList = list.filter((w) => activeStates.has(displayState(w)));
+    const otherList = list.filter((w) => !activeStates.has(displayState(w))).reverse();
+    return [...activeList, ...otherList];
+  }, [list]);
+  const shownWorkers = useMemo(() => {
+    if (workersView === "hidden" || orderedWorkers.length === 0) return [];
+    const cap = workersView === "all" ? Math.max(MAX_COMPACT_WORKERS, Math.floor(size.rows / 3)) : MAX_COMPACT_WORKERS;
+    return orderedWorkers.slice(0, cap);
+  }, [workersView, orderedWorkers, size.rows]);
+  const workerStripRows = shownWorkers.length > 0 ? shownWorkers.length + 1 : 0;
+
+  const chatWidth = Math.max(20, size.columns - 2);
+  const cardLines = useMemo(() => {
+    return card ? cardText(card, chatWidth, cards.length - 1, list) : [];
+  }, [card, cards.length, chatWidth, list]);
+
+  // The list of commands takes its rows from the chat area, so nothing below it moves while it is open.
+  const popup = popupLines(input, shown, active, flows.agent ?? undefined, flows.workflows, size.columns - 2);
+  const inputLines = useMemo(() => renderInputLines(buf).slice(-6), [buf]);
+  const showToolLine = (conductor === "thinking" || conductor === "starting") && Boolean(conductorTool);
+  const scrollHintRows = scrollOffset > 0 ? 1 : 0;
+  const extraInputRows = Math.max(0, inputLines.length - 1) + (showToolLine ? 1 : 0);
+  const chatHeight = Math.max(4, size.rows - 3 - stripRows - workerStripRows - (card ? cardLines.length + 2 : 0) - popup.length - scrollHintRows - extraInputRows);
+  const allLines = useMemo(() => {
+    const all: RenderLine[] = [];
+    const push = (entry: Entry, index: number) => {
+      if (index > 0 && (entry.who === "you" || entry.who === "conductor")) {
+        const prev = entries[index - 1];
+        if (prev && (prev.who === "you" || prev.who === "conductor" || prev.who === "block")) {
+          all.push({ who: "info", spans: [{ text: "" }] });
+        }
+      }
+      if (entry.who === "block") {
+        // Drawn from current worker state on every render, so a workers block stays live.
+        for (const text of blockLines(entry.block, workers.values(), chatWidth, theme.glyphs)) all.push({ who: "block", spans: [{ text }] });
+        return;
+      }
+      if (entry.who === "conductor") {
+        const rendered = renderMarkdown(entry.text, chatWidth, {
+          prefix: { text: "conductor: ", style: "label" },
+          bullet: theme.glyphs.bullet,
+        });
+        for (const line of rendered) all.push({ who: "conductor", spans: line.spans });
+        return;
+      }
+      if (entry.who === "you") {
+        const wrapped = wrap(`you: ${entry.text}`, chatWidth);
+        wrapped.forEach((text, i) => {
+          if (i === 0 && text.startsWith("you: ")) {
+            all.push({ who: "you", spans: [{ text: "you: ", style: "label" }, { text: text.slice(5) }] });
+          } else {
+            all.push({ who: "you", spans: [{ text }] });
+          }
+        });
+        return;
+      }
+      for (const text of wrap(entry.text, chatWidth)) all.push({ who: "info", spans: [{ text }] });
+    };
+    entries.forEach((entry, index) => push(entry, index));
+    if (streaming.trim()) push({ who: "conductor", text: streaming }, entries.length);
+    return all;
+  }, [entries, streaming, workers, chatWidth, theme]);
+  const maxScroll = Math.max(0, allLines.length - chatHeight);
+  const effectiveScroll = Math.min(scrollOffset, maxScroll);
+  const lines = useMemo(() => {
+    const end = allLines.length - effectiveScroll;
+    const start = Math.max(0, end - chatHeight);
+    return allLines.slice(start, end);
+  }, [allLines, effectiveScroll, chatHeight]);
   const thinking = motion !== "off" && (conductor === "thinking" || conductor === "starting");
   const bowing = motion !== "off" && bowAt !== undefined;
   const shownStates = list.map(displayState);
@@ -656,7 +834,9 @@ export function App({ gateway, title, initialMessages = [], openUrl, caps, backg
     { mascot: false, text: "/ for commands" },
   ];
   // The mascot is a fixed width, so fitting does not depend on which frame is showing.
-  const hint = hints.find((h) => (h.mascot ? theme.mascot.width + 1 : 0) + h.text.length + input.length + [...theme.glyphs.prompt].length + 4 <= size.columns) ?? { mascot: false, text: "" };
+  const lastInputLine = inputLines.at(-1);
+  const lastInputWidth = (lastInputLine?.before.length ?? 0) + (lastInputLine?.cursorChar ? 1 : 0) + (lastInputLine?.after.length ?? 0);
+  const hint = hints.find((h) => (h.mascot ? theme.mascot.width + 1 : 0) + h.text.length + lastInputWidth + [...theme.glyphs.prompt].length + 4 <= size.columns) ?? { mascot: false, text: "" };
   const mascotMoves = hint.mascot && mascotMoving(mascotNow, motion);
   const mascotBusy = mascotMoves && (mascotNow === "conducting" || mascotNow === "thinking" || mascotNow === "bow");
   // Ink's one shared timer redraws only while something is moving, so a quiet screen is never repainted.
@@ -697,9 +877,33 @@ export function App({ gateway, title, initialMessages = [], openUrl, caps, backg
     celebrate.current = false;
   }, [time, sceneShown]);
 
-  const chatPane = size.columns - WORKER_PANE;
   const edge = paint(theme, "border");
   const roleOf = (who: Entry["who"]) => paint(theme, who === "you" ? "accent" : who === "info" ? "textFaint" : "text");
+  const spanProps = (who: Entry["who"], style: Span["style"]) => {
+    switch (style) {
+      case "label":
+        return { ...paint(theme, who === "you" ? "accent" : "text"), bold: true };
+      case "heading":
+        return { ...paint(theme, "accent"), bold: true };
+      case "bold":
+        return { bold: true };
+      case "italic":
+        return { italic: true };
+      case "code":
+        return paint(theme, "accent");
+      case "dim":
+        return paint(theme, "textFaint");
+      default:
+        return {};
+    }
+  };
+  const hiddenWorkers = list.length - shownWorkers.length;
+  const workersTitle =
+    workersView === "all"
+      ? `Workers (${list.length} · Ctrl+W hides)`
+      : hiddenWorkers > 0
+        ? `Workers (${running} running · ${list.length} total · +${hiddenWorkers} more, Ctrl+W expands)`
+        : `Workers (${running} running · ${list.length} total · Ctrl+W)`;
 
   if (idle && grid) {
     return (
@@ -720,24 +924,34 @@ export function App({ gateway, title, initialMessages = [], openUrl, caps, backg
     <ThemeContext.Provider value={theme}>
       <Box flexDirection="column" width={size.columns} height={size.rows - 1} backgroundColor={bg}>
         {grid && stripRows > 0 ? <GridRows grid={grid} /> : null}
-        <Box flexGrow={1}>
-          <Box flexDirection="column" flexGrow={1}>
-            <Text {...edge} wrap="truncate">{titledTop(theme, title, chatPane)}</Text>
-            <Box flexDirection="column" flexGrow={1} {...borderProps(theme, "border")} borderTop={false} paddingX={1}>
-              {lines.map((line, index) => (
-                <Text key={index} {...roleOf(line.who)}>
-                  {line.text || " "}
-                </Text>
-              ))}
-            </Box>
+        <Text {...edge} wrap="truncate">{titledRule(theme, title, size.columns)}</Text>
+        <Box flexDirection="column" flexGrow={1} paddingX={1}>
+          {lines.map((line, index) => (
+            <Text key={index} {...roleOf(line.who)}>
+              {line.spans.length === 0 || (line.spans.length === 1 && !line.spans[0]!.text)
+                ? " "
+                : line.spans.map((span, sIdx) => (
+                    <Text key={sIdx} {...spanProps(line.who, span.style)}>
+                      {span.text}
+                    </Text>
+                  ))}
+            </Text>
+          ))}
+        </Box>
+        {effectiveScroll > 0 ? (
+          <Box paddingX={1}>
+            <Text {...paint(theme, "textFaint")} wrap="truncate">
+              ↑ {effectiveScroll} line{effectiveScroll === 1 ? "" : "s"} above bottom · PgUp/PgDn to scroll · End for latest
+            </Text>
           </Box>
-          <Box flexDirection="column" width={WORKER_PANE}>
-            <Text {...edge} wrap="truncate">{titledTop(theme, "Workers", WORKER_PANE)}</Text>
-            <Box flexDirection="column" flexGrow={1} {...borderProps(theme, "border")} borderTop={false} paddingX={1}>
-              {list.length === 0 ? <Text {...paint(theme, "textFaint")}>none yet</Text> : null}
-              {list.slice(-(Math.max(4, size.rows - 7 - stripRows))).map((worker) => {
-                const shown = displayState(worker);
-                const row = workerRow(theme, worker, workerGlyph(theme, shown, now, motion, finishes.get(worker.id)), WORKER_PANE - 4, workerName(worker, list).label);
+        ) : null}
+        {shownWorkers.length > 0 ? (
+          <Box flexDirection="column">
+            <Text {...edge} wrap="truncate">{titledRule(theme, workersTitle, size.columns)}</Text>
+            <Box flexDirection="column" paddingX={1}>
+              {shownWorkers.map((worker) => {
+                const shownState = displayState(worker);
+                const row = workerRow(theme, worker, workerGlyph(theme, shownState, now, motion, finishes.get(worker.id)), Math.max(20, size.columns - 2), workerName(worker, list).label);
                 const mark = paint(theme, row.role);
                 return (
                   <Text key={worker.id} wrap="truncate">
@@ -747,9 +961,9 @@ export function App({ gateway, title, initialMessages = [], openUrl, caps, backg
               })}
             </Box>
           </Box>
-        </Box>
+        ) : null}
         {card ? (
-          <Box flexDirection="column" {...borderProps(theme, "warning")} paddingX={1} backgroundColor={surface}>
+          <Box flexDirection="column" {...borderProps(theme, "warning")} borderLeft={false} borderRight={false} paddingX={1} backgroundColor={surface}>
             {cardLines.map((line, index) => (
               <Text key={index} bold={index === 0} {...(index === cardLines.length - 1 ? paint(theme, "textFaint") : {})}>
                 {line || " "}
@@ -758,17 +972,37 @@ export function App({ gateway, title, initialMessages = [], openUrl, caps, backg
           </Box>
         ) : null}
         <Popup lines={popup} background={surface} />
-        <Box paddingX={1} justifyContent="space-between">
-          <Text>
-            <Text {...paint(theme, "accent")}>{theme.glyphs.prompt}</Text>
-            {input}
-            <Text inverse> </Text>
-          </Text>
-          <Text {...paint(theme, thinking ? "textMuted" : "textFaint")}>
-            {hint.mascot ? <Text {...mascotPaint}>{mascot}</Text> : null}
-            {hint.mascot ? " " : ""}
-            {hint.text}
-          </Text>
+        {showToolLine && conductorTool ? (
+          <Box paddingX={1}>
+            <Text {...paint(theme, "textMuted")} wrap="truncate">
+              <Text {...paint(theme, "accent")}>{theme.glyphs.separator}</Text> {conductorTool.title}
+              {conductorTool.status ? ` (${conductorTool.status})` : ""}
+            </Text>
+          </Box>
+        ) : null}
+        <Box flexDirection="column" paddingX={1}>
+          {inputLines.map((line, index) => {
+            const isFirst = index === 0;
+            const isLast = index === inputLines.length - 1;
+            const lead = isFirst ? theme.glyphs.prompt : " ".repeat([...theme.glyphs.prompt].length);
+            return (
+              <Box key={index} justifyContent="space-between">
+                <Text>
+                  <Text {...paint(theme, "accent")}>{lead}</Text>
+                  {line.before}
+                  {line.cursorChar !== undefined ? <Text inverse>{line.cursorChar}</Text> : null}
+                  {line.after}
+                </Text>
+                {isLast ? (
+                  <Text {...paint(theme, thinking ? "textMuted" : "textFaint")}>
+                    {hint.mascot ? <Text {...mascotPaint}>{mascot}</Text> : null}
+                    {hint.mascot ? " " : ""}
+                    {hint.text}
+                  </Text>
+                ) : null}
+              </Box>
+            );
+          })}
         </Box>
       </Box>
     </ThemeContext.Provider>
