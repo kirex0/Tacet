@@ -7,6 +7,7 @@ import { Readable } from "node:stream";
 import { promisify } from "node:util";
 import type { WorkerFile } from "../core/types.js";
 import { workerBase, workerFileChanges, workerFileDiff } from "../git/changes.js";
+import { isCopiedWorktreePath, readWorktreeCopies } from "../git/bootstrap.js";
 import { slug } from "../git/worktree.js";
 import { mkdirLocalAsync } from "../git/local-dir.js";
 import type { StorageProvider } from "../providers/storage.js";
@@ -477,11 +478,12 @@ export class FileTracker {
     };
 
     // The two read different things and write nothing the other reads, so they run side by side.
-    const [changes, swept] = await Promise.all([
+    const [changes, swept, copiedWorktreePaths] = await Promise.all([
       worker.isolated && worker.branch
         ? workerFileChanges(this.options.projectRoot, { cwd: worker.cwd, branch: worker.branch, taskId: worker.taskId, baseCommit: worker.baseCommit }, MAX_FILES).catch(() => undefined)
         : undefined,
       sweep(worker.cwd, started, deadline),
+      readWorktreeCopies(this.options.projectRoot, worker.cwd),
     ]);
     checkpoint();
 
@@ -489,6 +491,7 @@ export class FileTracker {
     const status = new Map<string, "added" | "modified" | "deleted">();
     const seen = new Set<string>();
     for (const found of changes?.files ?? []) {
+      if (isCopiedWorktreePath(copiedWorktreePaths, found.path)) continue;
       const row = this.upsert(state, worker, join(worker.cwd, found.path), "git");
       if (!row) continue;
       seen.add(row.file.id);
@@ -499,6 +502,7 @@ export class FileTracker {
     }
     if (changes?.truncated) state.truncated = true;
     for (const found of swept) {
+      if (isCopiedWorktreePath(copiedWorktreePaths, found.path)) continue;
       const row = this.upsert(state, worker, join(worker.cwd, found.path), "scan");
       if (!row) continue;
       seen.add(row.file.id);
