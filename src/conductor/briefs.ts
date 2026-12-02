@@ -282,6 +282,10 @@ export const newConversationNote = (snapshot: string): string =>
 export const lostConversationNote = (snapshot: string): string =>
   `Tacet was restarted and your earlier conversation could not be restored.\n\n${snapshot}`;
 
+/** Placed before the queued items when the human moved the conductor to another agent after the first ran out of usage. */
+export const switchedAgentNote = (from: string, to: string, snapshot: string): string =>
+  `The agent you were running on (${from}) ran out of usage, and the human chose to continue here on ${to}. Your earlier conversation could not be carried over. Carry on from the snapshot below.\n\n${snapshot}`;
+
 /** Placed before the queued items when Tacet replaced a long, idle conductor session by itself. */
 export const rolloverNote = (snapshot: string): string =>
   `Tacet started a fresh session for you because the earlier one had grown long. The human saw no break in the chat. Carry on from the snapshot below.\n\n${snapshot}`;

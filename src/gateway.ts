@@ -9,7 +9,7 @@ import { MAX_BLOCKS_PER_TURN, parseBlock, type BlockBody, type BlockRequest } fr
 import { evaluateAccept, parseAccept } from "./acceptance.js";
 import { runCheck, type Check } from "./checks.js";
 import { formatSnapshot, resolveRollover, shouldRollOver, type RolloverConfig } from "./conductor/snapshot.js";
-import { composeTurn, followUp, lostConversationNote, newConversationNote, repeatNudge, rolloverNote, reviewBrief, STOP_PROMPT, WHERE_PROMPT, workerBrief, workflowBrief, type Inbound } from "./conductor/briefs.js";
+import { composeTurn, followUp, lostConversationNote, newConversationNote, repeatNudge, rolloverNote, reviewBrief, STOP_PROMPT, switchedAgentNote, WHERE_PROMPT, workerBrief, workflowBrief, type Inbound } from "./conductor/briefs.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { guiDir, nodeScript } from "./config.js";
 import { HEADLESS_TOOLS, HeadlessConductor, OMITTED_TOOLS, toInboxItem } from "./headless/conductor.js";
@@ -221,6 +221,8 @@ export interface GatewayOptions {
   setupApprovalsFile?: string;
   /** Opt-in: delete old worker.update text/thought deltas on startup, keeping the newest N. */
   pruneStreamingDeltas?: number;
+  /** How long the conductor waits before trying again after its agent reports a usage limit. Default 15 minutes. For tests. */
+  conductorLimitPauseMs?: number;
 }
 
 export interface StartWorkerRequest {
@@ -282,6 +284,8 @@ type CardAction =
   | { type: "rule_remove"; ruleId: string }
   | { type: "agent_choice"; taskId: string; scope: string; waiting: StartWorkerRequest[] }
   | { type: "conductor"; title: string }
+  /** The conductor's agent is out of usage: wait, or continue on another agent. `from` is the profile that ran out. */
+  | { type: "conductor_switch"; from: string }
   | { type: "budget"; limit: "task" | "day"; taskId?: string; extra: number }
   /** A workflow worker ended its turn without reporting: the human's reply is its next turn. */
   | { type: "workflow_input"; workerId: string }
@@ -555,6 +559,13 @@ export class Gateway {
     turnHuman: undefined as string | undefined,
     /** Lines for its next turn, as for a worker. */
     notices: [] as string[],
+    /** While the conductor's agent is out of usage: until when nothing but the human's own message starts a turn. */
+    pausedUntil: undefined as number | undefined,
+    pauseTimer: undefined as NodeJS.Timeout | undefined,
+    /** The outage has been announced in chat; a retry that fails again stays quiet. Reset by a turn that succeeds. */
+    limitNoted: false,
+    /** The human wrote during an outage, so a failure of the retry gets an answer in chat. */
+    humanTry: false,
     /** How long the current session has grown: turns taken, when the last one ended, and the latest context use it reported. */
     turns: 0,
     lastTurnAt: undefined as number | undefined,
@@ -1126,6 +1137,8 @@ export class Gateway {
       conductor.held = undefined;
       conductor.text = "";
       conductor.fresh = true;
+      // The human is acting, so an outage's wait is over: they get a try now.
+      this.endConductorPause();
       this.resetGrowth();
       // Saved before returning, so a restart from here on cannot resume the old session.
       await this.saveConductor();
@@ -1252,6 +1265,9 @@ export class Gateway {
         return;
       case "conductor":
         if (answer) this.toConductor({ from: "system", kind: "card_resolved", run: card.scheduleRun, text: `The human answered your card "${action.title}": ${this.answerLabel(card, answer)}` });
+        return;
+      case "conductor_switch":
+        if (answer?.optionId?.startsWith("switch:")) await this.switchConductorAgent(answer.optionId.slice("switch:".length), action.from, actor);
         return;
       case "budget":
         if (answer?.optionId !== "raise") return;
@@ -1902,6 +1918,7 @@ ${left}
    */
   async shutdown(): Promise<void> {
     this.closing = true;
+    this.endConductorPause();
     for (const abort of this.landChecking.values()) abort.abort();
     // A landing round may be running git in the project folder; let it finish before anything is torn down.
     await this.dashboard.idle();
@@ -4934,9 +4951,33 @@ ${left}
       return;
     }
     if (!this.options.conductorProfile) return;
-    this.conductor.queue.push(item);
+    const conductor = this.conductor;
+    conductor.queue.push(item);
     void this.saveConductor();
+    // The human writing means "try now"; reports and notices wait out an outage instead of failing against it again.
+    if (item.from === "human") {
+      if (conductor.limitNoted) conductor.humanTry = true;
+      this.endConductorPause();
+    }
     void this.pumpConductor();
+  }
+
+  private endConductorPause(): void {
+    clearTimeout(this.conductor.pauseTimer);
+    this.conductor.pauseTimer = undefined;
+    this.conductor.pausedUntil = undefined;
+  }
+
+  private pauseConductor(): void {
+    const conductor = this.conductor;
+    const ms = this.options.conductorLimitPauseMs ?? TROUBLE_MS.limit ?? 15 * 60_000;
+    clearTimeout(conductor.pauseTimer);
+    conductor.pausedUntil = Date.now() + ms;
+    conductor.pauseTimer = setTimeout(() => {
+      this.endConductorPause();
+      if (conductor.queue.length > 0) void this.pumpConductor();
+    }, ms);
+    conductor.pauseTimer.unref();
   }
 
   private setConductorState(state: ConductorState, error?: string): void {
@@ -5055,7 +5096,11 @@ ${left}
     this.conductor.resumeId = undefined;
     let session: AgentSession | undefined;
     if (resumeId) {
-      session = await start(resumeId).catch(() => undefined);
+      session = await start(resumeId).catch((error: unknown) => {
+        // Out of usage is not a lost conversation: the caller keeps the id and resumes it when the agent is back.
+        if (classifyFailure(error instanceof Error ? error.message : String(error)) === "limit") throw error;
+        return undefined;
+      });
       this.conductor.first = !session;
       if (!session) {
         // The earlier conversation is gone, so the new conductor is given where things stand.
@@ -5081,10 +5126,109 @@ ${left}
     while (calls.size > 200) calls.delete(calls.keys().next().value as string);
   }
 
+  /**
+   * The conductor's agent is out of usage. Nothing is dropped: the turn's items go back to the front of the queue, the
+   * conversation is kept for resume, and the next try waits (or happens when the human writes).
+   */
+  private async conductorOutOfUsage(
+    message: string,
+    agent: string | undefined,
+    taken: { items: Inbound[]; notices: string[]; fresh: boolean; first: boolean } | undefined,
+    resumeBefore: string | undefined,
+  ): Promise<void> {
+    const conductor = this.conductor;
+    if (taken) {
+      // Ahead of anything that arrived during the turn, so the order the human saw is the order the agent gets.
+      conductor.queue.unshift(...taken.items);
+      for (const line of [...taken.notices].reverse()) if (!conductor.notices.includes(line)) conductor.notices.unshift(line);
+      if (taken.fresh) conductor.fresh = true;
+      // The turn never happened.
+      conductor.first = taken.first;
+    }
+    const session = conductor.session;
+    conductor.resumeId = session?.sessionId ?? resumeBefore;
+    conductor.session = undefined;
+    await session?.close().catch(() => {});
+    await this.saveConductor();
+    this.pauseConductor();
+    // Marked like a worker's agent that hit its limit, so workers avoid it and it is not offered as the way out.
+    const profileName = this.options.conductorProfile;
+    if (profileName) {
+      const at = Date.now();
+      const span = TROUBLE_MS.limit;
+      this.trouble.set(profileName, { kind: "limit", reason: message, at, ...(span !== undefined ? { until: at + span } : {}) });
+    }
+    const again = new Date(conductor.pausedUntil!).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    const asked = conductor.humanTry;
+    conductor.humanTry = false;
+    this.setConductorState("failed", message);
+    const cardOpen = () => [...this.cardActions.values()].some((a) => a.type === "conductor_switch");
+    if (!conductor.limitNoted) {
+      conductor.limitNoted = true;
+      const waiting = conductor.queue.length;
+      const others = this.options.profiles.filter((p) => p.name !== profileName && this.available.includes(p.name) && !this.troubleOf(p.name));
+      let carded = false;
+      if (profileName && others.length > 0 && !cardOpen()) {
+        const from = agent ?? profileName;
+        this.raiseCard(
+          {
+            kind: "conductor_limit",
+            title: `${from} is out of usage`,
+            body: `${waiting} message${waiting === 1 ? " is" : "s are"} waiting for the conductor. Tacet tries ${from} again at ${again}. Continuing on another agent starts a new conversation there: it gets a summary of where things stand, not the old conversation.`,
+            options: [...others.map((p) => ({ id: `switch:${p.name}`, label: `Continue on ${p.name}` })), { id: "wait", label: `Wait for ${from}` }],
+            allowText: false,
+            defaultOption: "wait",
+          },
+          { type: "conductor_switch", from: profileName },
+        );
+        carded = true;
+      }
+      this.emit({
+        type: "chat.message",
+        from: "conductor",
+        text: `The conductor's agent (${agent ?? "unknown"}) is out of usage: ${shortError(message)}. Nothing was lost: ${waiting} waiting message${waiting === 1 ? "" : "s"} will be delivered when it comes back. Tacet tries again at ${again}, or send a message to try now.${carded ? " A card asks whether to continue on another agent." : ""}`,
+      });
+    } else if (asked) {
+      this.emit({ type: "chat.message", from: "conductor", text: `The conductor's agent is still out of usage. Your message is kept; Tacet tries again at ${again}.${cardOpen() ? " A card asks whether to continue on another agent." : ""}` });
+    }
+  }
+
+  /**
+   * The human chose to continue the conductor on another agent. The change lasts for this run of the gateway only:
+   * the configured agent is untouched on disk and comes back on restart. The new agent starts a new conversation.
+   */
+  private async switchConductorAgent(to: string, from: string, actor?: Actor): Promise<void> {
+    const conductor = this.conductor;
+    const say = (text: string) => this.emit({ type: "chat.message", from: "conductor", text });
+    // A retry may be in flight; what it finds decides whether there is anything to switch away from.
+    await conductor.loop;
+    if (this.closing) return;
+    if (!conductor.limitNoted) return say(`${from} is back, so the conductor stays on it.`);
+    const target = this.options.profiles.find((p) => p.name === to);
+    if (!target || !this.available.includes(to) || this.troubleOf(to)) return say(`${to} cannot take over right now, so the conductor stays on ${from}. Tacet keeps trying ${from}.`);
+    this.options.conductorProfile = to;
+    // The model name belongs to the old agent. In memory only: the config file keeps the human's choice for the agent it names.
+    this.models = { ...this.models, conductor: undefined };
+    this.emit({ type: "models.changed", models: this.modelSettings(), ...by(actor) });
+    conductor.session = undefined;
+    conductor.resumeId = undefined;
+    conductor.first = true;
+    this.resetGrowth();
+    conductor.queue.unshift({ from: "system", text: switchedAgentNote(from, to, await this.conductorSnapshot(8, conductor.queue)) });
+    this.endConductorPause();
+    conductor.limitNoted = false;
+    conductor.humanTry = false;
+    await this.saveConductor();
+    say(`The conductor continues on ${to} (${target.agent}) in a new conversation. ${from} is used again when Tacet restarts.`);
+    void this.pumpConductor();
+  }
+
   /** Delivers everything queued for the conductor, one batched turn at a time. */
   private pumpConductor(): Promise<void> {
     const conductor = this.conductor;
     if (conductor.busy || conductor.clearing || this.closing) return Promise.resolve();
+    // Every caller goes through here, so none of them can start a turn against an agent that is out of usage.
+    if (conductor.pausedUntil !== undefined && conductor.pausedUntil > Date.now()) return Promise.resolve();
     conductor.busy = true;
     conductor.loop = this.runConductor();
     return conductor.loop;
@@ -5092,14 +5236,20 @@ ${left}
 
   private async runConductor(): Promise<void> {
     const conductor = this.conductor;
+    // What the turn in flight took off the queue, kept so a usage limit can put it back.
+    let taken: { items: Inbound[]; notices: string[]; fresh: boolean; first: boolean } | undefined;
+    // openConductor clears the saved session id; a limit that hits while opening must not lose it.
+    let resumeBefore: string | undefined;
     try {
       while (conductor.queue.length > 0 && !conductor.clearing) {
+        taken = undefined;
         // A long session is replaced between turns, never during one; the new session below picks up the note this queues.
         if ((conductor.session || conductor.resumeId) && !conductor.fresh) {
           const reason = shouldRollOver(conductor, this.rollover, Date.now());
           if (reason) await this.rollOverConductor(reason);
           if (conductor.clearing) break;
         }
+        resumeBefore = conductor.resumeId;
         const session = conductor.session ?? (await this.openConductor());
         // A clear that began while the session was opening: what is queued waits for the new conversation.
         if (conductor.clearing) break;
@@ -5111,12 +5261,14 @@ ${left}
         // Reports that arrived together are delivered together: one turn, not one per report.
         const items = conductor.queue.splice(0);
         conductor.activeRuns = new Set(items.map(runOf).filter((id): id is string => id !== undefined && this.runs.has(id)));
+        const notices = conductor.notices.splice(0);
+        taken = { items: [...items], notices, fresh: conductor.fresh, first: conductor.first };
         if (conductor.fresh) {
           // The human asked for a new conversation, so the old messages are not replayed.
           items.unshift({ from: "system", text: newConversationNote(await this.conductorSnapshot(0, items)) });
           conductor.fresh = false;
         }
-        for (const text of conductor.notices.splice(0)) items.push({ from: "system", text });
+        for (const text of notices) items.push({ from: "system", text });
         const prompt = composeTurn(items, conductor.first);
         conductor.first = false;
         conductor.text = "";
@@ -5130,6 +5282,14 @@ ${left}
         conductor.turnHuman = undefined;
         conductor.calls.clear();
         if (this.closing) return;
+        taken = undefined;
+        this.endConductorPause();
+        conductor.limitNoted = false;
+        conductor.humanTry = false;
+        // The agent is back, so the offer to leave it has no point.
+        this.expireCards((card) => this.cardActions.get(card.id)?.type === "conductor_switch");
+        const name = this.options.conductorProfile;
+        if (name && this.trouble.get(name)?.kind === "limit") this.trouble.delete(name);
         conductor.turns += 1;
         conductor.lastTurnAt = Date.now();
         if (!conductor.clearing) await this.saveConductor();
@@ -5153,6 +5313,11 @@ ${left}
       if (this.closing) return;
       let message = error instanceof Error ? error.message : String(error);
       const profile = this.options.conductorProfile ? this.profile(this.options.conductorProfile) : undefined;
+      // Judged on the agent's own words, before any rewrite below.
+      if (classifyFailure(message) === "limit") {
+        await this.conductorOutOfUsage(message, profile?.agent, taken, resumeBefore);
+        return;
+      }
       const loginFailed = /authentication required/i.test(message);
       // The agent's own words stay: "not logged in" was once the answer for an install that was broken in another way.
       if (loginFailed) message = `${profile?.agent ?? "the conductor's agent"} could not log in (${shortError(message)})`;

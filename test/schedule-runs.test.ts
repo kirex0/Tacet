@@ -269,12 +269,12 @@ test("a conductor that fails leaves the run failed, with the error", async () =>
   await fresh();
   await addSchedule("fragile");
   world.boss = async () => {
-    throw new Error("the model is overloaded");
+    throw new Error("the agent process crashed");
   };
 
   gateway.runSchedules(hours(2));
   await until(() => run("fragile").status === "failed", "the run to fail");
-  assert.equal(run("fragile").error, "the model is overloaded");
+  assert.equal(run("fragile").error, "the agent process crashed");
   assert.ok(run("fragile").endedAt);
   assert.equal(info("fragile").lastRunStatus, "failed");
 });

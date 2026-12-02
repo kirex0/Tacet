@@ -57,6 +57,7 @@ const KIND: Record<Card["kind"], { label: string; icon: IconName }> = {
   permission: { label: "Permission", icon: "shield" },
   agent_choice: { label: "Choose an agent", icon: "agent" },
   conductor: { label: "The conductor is asking", icon: "question" },
+  conductor_limit: { label: "Conductor", icon: "agent" },
   budget: { label: "Budget", icon: "gauge" },
   workflow: { label: "A workflow is waiting", icon: "chat" },
   stuck: { label: "A worker may be stuck", icon: "bell" },
