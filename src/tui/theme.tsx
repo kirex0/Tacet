@@ -40,6 +40,16 @@ export function titledTop(theme: ResolvedTheme, title: string, width: number): s
   return topLeft + label + top.repeat(inner - cells(label).length) + topRight;
 }
 
+/** A horizontal rule with a title set into it: "─ Tacet ──────", with no corner/vertical walls. */
+export function titledRule(theme: ResolvedTheme, title: string, width: number): string {
+  const { top } = theme.borders;
+  if (width <= 0) return "";
+  if (!title || width < 4) return top.repeat(width);
+  const label = ` ${cutTo(theme, title, Math.max(1, width - 4))} `;
+  const rest = Math.max(0, width - 1 - cells(label).length);
+  return top + label + top.repeat(rest);
+}
+
 const STATE_ROLE: Record<DisplayState, Role> = {
   starting: "accent", running: "accent", stopping: "accent",
   waiting: "warning",

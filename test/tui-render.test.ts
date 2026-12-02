@@ -339,3 +339,48 @@ test("a sleep timer that fires a moment early is set again, so he still falls as
     globalThis.setTimeout = real;
   }
 });
+
+test("chat renders single-column without vertical box borders, styles markdown code, and toggles workers strip", async () => {
+  const ui = await mount(
+    [
+      event({ type: "worker.started", worker: worker("running", { taskId: "rebuild-auth" }) }, OLD),
+      event({ type: "chat.message", from: "conductor", text: "There is a card asking to merge into `main`." }, OLD),
+    ],
+    { whole: true },
+  );
+  try {
+    const screen = plain(ui.out.text);
+    const chatLine = screen.split(/\r?\n/).find((line) => line.includes("There is a card asking to merge into main."));
+    assert.ok(chatLine, "markdown inline code is rendered without raw backticks");
+    assert.ok(!chatLine!.includes("│"), "chat line has no vertical box borders");
+    assert.ok(!chatLine!.includes("rebuild-auth"), "worker text does not sit beside chat text on the same row");
+    assert.ok(screen.includes("rebuild-auth"), "worker still appears in the stacked workers strip");
+
+    const mark = ui.out.text.length;
+    await type(ui, "/workers hide");
+    const afterHide = drawnSince(ui, mark);
+    assert.ok(afterHide.includes("workers strip: hidden"));
+  } finally {
+    ui.stop();
+  }
+});
+
+test("sticky live conductor tool line shows while thinking and clears when idle", async () => {
+  const ui = await mount([], { whole: true });
+  try {
+    const mark = ui.out.text.length;
+    ui.emit(event({ type: "conductor.state", state: "thinking" }));
+    ui.emit(event({ type: "conductor.tool", title: "worker_list", status: "in_progress" }));
+    await sleep(250);
+    const during = drawnSince(ui, mark);
+    assert.ok(during.includes("worker_list (in_progress)"), "live tool line is shown while thinking");
+
+    const afterMark = ui.out.text.length;
+    ui.emit(event({ type: "conductor.state", state: "idle" }));
+    await sleep(250);
+    const afterIdle = drawnSince(ui, afterMark);
+    assert.ok(!afterIdle.includes("worker_list (in_progress)"), "live tool line clears when conductor returns to idle");
+  } finally {
+    ui.stop();
+  }
+});
