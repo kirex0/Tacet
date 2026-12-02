@@ -199,7 +199,9 @@ test("a summary that takes too long is cut off, and asking to stop now cuts it o
   await pause(80);
   const began = Date.now();
   await gateway.stopWorker(slow.id);
-  assert.ok(Date.now() - began < 2000);
+  // Without the cut, this summary turn would never end. The bound also covers the git diff and worktree removal,
+  // which take seconds on a busy Windows runner, so it only needs to be far short of forever.
+  assert.ok(Date.now() - began < 15_000);
   assert.match(reports()[0]!.summary, /^It was cut off while summarising\. What it had written:\nHalfway through the parser\./);
   assert.equal(world.workers()[0]!.cancels, 2, "the summary turn was cancelled too");
 

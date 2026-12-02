@@ -8,6 +8,7 @@ import { FilesScreen, InspectorTabs, useFileLists, WorkerPanels, type InspectorT
 import { accepted, enterAccepts, helpRows, knownWorkflows, LIST_ID, OPTION_ID, Suggestions, usageLine, useWorkflows } from "./complete.tsx";
 import { DOWN_HELP, DOWN_NOTE, RESTARTED_NOTE } from "./connection.ts";
 import { NavStrip } from "./navstrip.tsx";
+import { HEADLESS_NOTICE, initialView, navVisible, showComposer } from "./headless.ts";
 import { unknownCommand, unknownCommandLine } from "./slash.ts";
 import { modelNames, ModelPicker, useCatalogue } from "./modelpick.tsx";
 import { clock, ConfirmButton, DecisionCard, Icon, PHASE_TONE, phaseOf, Prose, RestMark, StatusDot, StopWorker, STATUS_LABEL, stoppedPhrase, stoppedWho, Tile, useAction, type IconName } from "./parts.tsx";
@@ -33,6 +34,9 @@ const STARTERS = ["Start on a ticket: paste its link", "Run two tasks in paralle
 export function App() {
   const { state, settings, connection, restarted, themes, setAppearance } = useGateway();
   const [view, setView] = useState<View>("conversation");
+  /** Headless settings arrive after the first render: the Dashboard opens once, unless a person has already moved. */
+  const navigated = useRef(false);
+  const modeKnown = useRef(false);
   const [selected, setSelected] = useState<string | null>(null);
   /** A file asked to be opened in the inspector, from a list, a chat row or a chat card. */
   const [reading, setReading] = useState<Reading | undefined>();
@@ -75,6 +79,12 @@ export function App() {
     writeSeen(seen);
   }, [seen]);
 
+  useEffect(() => {
+    if (!settings || modeKnown.current) return;
+    modeKnown.current = true;
+    if (!navigated.current) setView(initialView(settings.mode));
+  }, [settings]);
+
   const switchMode = () => {
     setAppearance({ mode: mode === "dark" ? "light" : "dark" }).catch(() => {});
   };
@@ -107,6 +117,7 @@ export function App() {
   const workers = Object.values(state.workers);
   const inspecting = selected ? state.workers[selected] : undefined;
   const go = (next: View, schedule?: string) => {
+    navigated.current = true;
     setView(next);
     setExpand(schedule);
     if (next !== "conversation") setSelected(null);
@@ -118,7 +129,7 @@ export function App() {
     ["rules", "Rules", "rules", state.rules.length],
     ["schedules", "Schedules", "clock", unseenRuns],
     ["settings", "Settings", "settings", 0],
-  ];
+  ].filter(([id]) => navVisible(id as View, settings.mode)) as Array<[View, string, IconName, number]>;
 
   return (
     <MotionContext.Provider value={motionValue}>
@@ -175,6 +186,7 @@ export function App() {
         {view === "conversation" && <Conversation
             state={state}
             linked={connection === "live"}
+            composer={showComposer(settings.mode)}
             models={state.models ?? settings.models}
             workers={workers}
             schedules={state.schedules}
@@ -333,8 +345,11 @@ function Conversation({
   onOpenWorker,
   onOpenFile,
   linked,
+  composer,
 }: {
   state: State;
+  /** False in headless mode: there is no conductor to message. */
+  composer: boolean;
   /** The page is in touch with the gateway: only then does a turn's clock mean anything. */
   linked: boolean;
   models: ModelSettings;
@@ -798,6 +813,11 @@ function Conversation({
         </div>
       </div>
 
+      {!composer ? (
+        <div className="composer-wrap">
+          <p className="card quiet composer-notice">{HEADLESS_NOTICE}</p>
+        </div>
+      ) : (
       <div className="composer-wrap">
         {(open || usage) && (
           <div className="suggest-anchor">
@@ -848,6 +868,7 @@ function Conversation({
           <ModelPicker models={models} busy={state.conductor === "thinking" || state.conductor === "starting"} />
         </div>
       </div>
+      )}
     </div>
   );
 }

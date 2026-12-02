@@ -269,7 +269,10 @@ export type Inbound =
   | { from: "worker"; worker: WorkerInfo; report: WorkerReport }
   | { from: "question"; worker: WorkerInfo; questionId: string; text: string; category: string; options: string[]; recommendation?: string }
   /** `run`: the schedule run this belongs to, so the turn that consumes it is counted as that run. */
-  | { from: "system"; text: string; run?: string };
+  /** `kind`, `workerId` and `taskId` are for a headless gateway's inbox, which cannot parse `text`; native rendering ignores them. */
+  | { from: "system"; kind?: SystemKind; workerId?: string; taskId?: string; text: string; run?: string };
+
+export type SystemKind = "overlap" | "pr_update" | "card_resolved" | "land" | "system";
 
 /** Placed before the first messages of a conversation the human started anew. */
 export const newConversationNote = (snapshot: string): string =>

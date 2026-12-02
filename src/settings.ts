@@ -7,6 +7,7 @@ import type { AgentProfile } from "./core/types.js";
 import type { RolloverConfig } from "./conductor/snapshot.js";
 import type { NotifyOptions } from "./notify.js";
 import { defaultApprovalsFile, defaultUserMcpFile, type McpServerConfig } from "./mcp/registry.js";
+import { defaultSetupApprovalsFile, validateWorktreeConfig, type WorktreeConfig } from "./git/bootstrap.js";
 import { Gateway, type Budget, type PullRequestOptions, type ReviewPolicy, type Watch } from "./gateway.js";
 import type { TrustMode } from "./policy/trust.js";
 import { LocalTokenAuth } from "./providers/auth.js";
@@ -78,6 +79,10 @@ export interface ProjectConfig {
    * Servers declared here need the human's approval before they start; see the README.
    */
   mcp?: Record<string, McpServerConfig>;
+  /** Files to copy and a setup command to run when a new git worktree is created. */
+  worktree?: WorktreeConfig;
+  /** Opt-in: delete old worker.update text/thought deltas on startup, keeping the newest N. */
+  pruneStreamingDeltas?: number;
 }
 
 export const configPath = (projectRoot: string) => join(projectRoot, ".tacet", "config.json");
@@ -114,6 +119,10 @@ export interface Flags {
   detached?: boolean;
   /** The server settings file that turns on hosted mode. */
   serverConfig?: string;
+  /** No conductor of its own: an MCP host is the conductor. */
+  headless?: boolean;
+  /** Headless only: minutes of nobody using it before it shuts down. 0: never. */
+  idleMinutes?: string;
 }
 
 const camel = (name: string) => name.replace(/-([a-z])/g, (_, c: string) => c.toUpperCase());
@@ -126,7 +135,8 @@ export function parseFlags(argv: string[]): { flags: Flags; rest: string[] } {
     const arg = argv[i]!;
     if (arg === "--memory") flags.memory = true;
     else if (arg === "--detached") flags.detached = true;
-    else if (/^--(conductor|worker|trust|cwd|port|conductor-model|server-config)$/.test(arg) && argv[i + 1] !== undefined) flags[camel(arg.slice(2))] = argv[++i]!;
+    else if (arg === "--headless") flags.headless = true;
+    else if (/^--(conductor|worker|trust|cwd|port|conductor-model|server-config|idle-minutes)$/.test(arg) && argv[i + 1] !== undefined) flags[camel(arg.slice(2))] = argv[++i]!;
     else rest.push(arg);
   }
   return { flags: flags as Flags, rest };
@@ -148,7 +158,8 @@ export function resolveSettings(flags: Flags): Resolved {
   const projectRoot = flags.cwd ?? process.cwd();
   const config = loadConfig(projectRoot);
   const conductor = flags.conductor ?? config.conductor ?? "kiro";
-  const workerSetting = flags.worker ?? config.worker ?? conductor;
+  // With no conductor to pick for it, a headless gateway chooses per task rather than stalling on a card.
+  const workerSetting = flags.worker ?? config.worker ?? (flags.headless ? "auto" : conductor);
   return {
     projectRoot,
     conductor,
@@ -176,6 +187,7 @@ export function serverConfigPath(flags: Flags, env: NodeJS.ProcessEnv = process.
  */
 export function createGateway(flags: Flags, options: { hosted?: boolean } = {}): { gateway: Gateway; settings: Resolved; token: string; server?: ServerSettings } {
   const settings = resolveSettings(flags);
+  if (flags.idleMinutes !== undefined && !(Number(flags.idleMinutes) >= 0)) throw new Error("--idle-minutes must be a number of minutes, 0 or more");
   const file = options.hosted ? serverConfigPath(flags) : undefined;
   // Read first, so a settings error is raised before anything is opened or started.
   const server = file ? loadServerSettings(file) : undefined;
@@ -200,7 +212,9 @@ export function createGateway(flags: Flags, options: { hosted?: boolean } = {}):
     profiles: settings.profiles,
     projectRoot: settings.projectRoot,
     trustMode: settings.trust,
-    conductorProfile: settings.conductor,
+    ...(flags.headless
+      ? { headless: true, ...(flags.idleMinutes !== undefined ? { idleMinutes: Number(flags.idleMinutes) } : {}) }
+      : { conductorProfile: settings.conductor }),
     defaultWorkerProfile: settings.worker,
     workerMode: settings.workerMode === "auto" ? "auto" : "ask",
     conductorModel: flags.conductorModel ?? config.conductorModel,
@@ -222,6 +236,9 @@ export function createGateway(flags: Flags, options: { hosted?: boolean } = {}):
     mcp: config.mcp,
     userMcpFile: defaultUserMcpFile(),
     mcpApprovalsFile: defaultApprovalsFile(),
+    worktree: config.worktree ? validateWorktreeConfig(settings.projectRoot, config.worktree) : undefined,
+    setupApprovalsFile: defaultSetupApprovalsFile(),
+    pruneStreamingDeltas: config.pruneStreamingDeltas,
     // An address in the environment is enough to turn notifications on.
     notify: config.notify ?? (process.env.TACET_NOTIFY_URL ? {} : undefined),
     ...(server

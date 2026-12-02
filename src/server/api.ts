@@ -251,7 +251,7 @@ function routeOf(method: string, pathname: string): { parts: string[]; key: stri
 }
 
 /** Routes for other `tacet` commands on the same machine, which the public listener refuses. */
-const MACHINE_ONLY = new Set(["POST /login-link", "POST /shutdown"]);
+const MACHINE_ONLY = new Set(["POST /login-link", "POST /shutdown", "POST /conductor/:id"]);
 
 /**
  * A site token accepted inside the clock allowance may already be past its expiry; its stream gets this
@@ -293,6 +293,12 @@ async function route(gateway: Gateway, req: IncomingMessage, res: ServerResponse
       return ok({ url: gateway.loginLink() });
     case "POST /shutdown":
       return ok({ stopping: gateway.requestShutdown() });
+    // A headless gateway's MCP bridge: a conductor token of its own, and where its inbox cursor stands.
+    // Keyed `/conductor/:id` because `routeOf` calls every second segment an id; only "token" is a route.
+    case "POST /conductor/:id":
+      if (id !== "token") throw new HttpError(404, "not found");
+      if (!gateway.isHeadless) throw new HttpError(409, "this gateway has its own conductor; headless MCP needs a gateway started with --headless");
+      return ok(gateway.registerConductor());
 
     case "GET /themes":
       return ok(gateway.listThemes());
@@ -616,12 +622,19 @@ function scheduleName(gateway: Gateway, encoded: string): string {
 
 /** `policy` replaces the page's own policy; given, it is sent on every answer, the "not built" one included. */
 function serveStatic(staticDir: string, path: string, res: ServerResponse, policy?: string): boolean {
+  let decodedPath: string;
+  try {
+    decodedPath = decodeURIComponent(path);
+  } catch {
+    sendJson(res, 400, { ok: false, error: "malformed URL path" });
+    return true;
+  }
   if (!existsSync(join(staticDir, "index.html"))) {
     res.writeHead(503, { "content-type": "text/plain; charset=utf-8", ...(policy ? { "content-security-policy": policy } : {}) });
     res.end("The Tacet web GUI has not been built yet. Run: npm run build:gui");
     return true;
   }
-  const requested = normalize(join(staticDir, decodeURIComponent(path)));
+  const requested = normalize(join(staticDir, decodedPath));
   const inside = requested === staticDir || requested.startsWith(staticDir + sep);
   const isFile = inside && existsSync(requested) && statSync(requested).isFile();
   // Unknown paths get the app shell, so a reload on any screen works.

@@ -355,7 +355,7 @@ export interface Stuck {
 /** A question or approval put to the human. Cards never block the chat. */
 export interface Card {
   id: string;
-  kind: "question" | "rule" | "permission" | "agent_choice" | "conductor" | "budget" | "workflow" | "stuck" | "pull_request" | "merge_review" | "land" | "schedule" | "mcp_server" | "mcp_call";
+  kind: "question" | "rule" | "permission" | "agent_choice" | "conductor" | "budget" | "workflow" | "stuck" | "pull_request" | "merge_review" | "land" | "schedule" | "mcp_server" | "mcp_call" | "setup";
   title: string;
   body: string;
   options: CardOption[];
