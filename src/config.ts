@@ -103,4 +103,13 @@ export const defaultProfiles: AgentProfile[] = [
     tags: ["backend", "frontend"],
     installHint: "npm install -g @google/gemini-cli, then run gemini once to sign in",
   },
+  {
+    name: "antigravity",
+    agent: "antigravity",
+    description: "Google's Antigravity CLI (agy); runs Gemini models",
+    command: "agy",
+    args: ["acp"],
+    tags: ["backend", "frontend", "review"],
+    installHint: "Install Antigravity CLI from https://antigravity.google/docs/ide/extensions/acp/, then run agy once to sign in",
+  },
 ];
