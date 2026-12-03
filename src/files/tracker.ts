@@ -90,6 +90,8 @@ type Source = WorkerFile["sources"][number];
 
 const isWindows = process.platform === "win32";
 const forward = (path: string) => path.replace(/\\/g, "/");
+// Some agents report Windows paths as file-URI pathnames ("/F:/x"); resolve() would read that as "F:\F:\x".
+const unslashDrive = (path: string) => (isWindows ? path.replace(/^[\\/]([A-Za-z]:[\\/])/, "$1") : path);
 const lower = (path: string) => (isWindows ? path.toLowerCase() : path);
 const now = () => new Date().toISOString();
 
@@ -164,7 +166,7 @@ export class FileTracker {
     for (const path of paths) {
       try {
         if (typeof path !== "string" || path === "" || path.length > MAX_PATH || path.includes("\0")) continue;
-        const abs = isAbsolute(path) ? resolve(path) : resolve(worker.cwd, path);
+        const abs = isAbsolute(unslashDrive(path)) ? resolve(unslashDrive(path)) : resolve(worker.cwd, path);
         if (abs.length > MAX_PATH) continue;
         try {
           if (statSync(abs).isDirectory()) continue;
@@ -234,7 +236,7 @@ export class FileTracker {
     } else {
       const given = input.path!;
       if (!given.trim() || given.length > MAX_PATH || given.includes("\0")) throw new Error(`"path" must be a file path of at most ${MAX_PATH} characters`);
-      const abs = isAbsolute(given) ? resolve(given) : resolve(worker.cwd, given);
+      const abs = isAbsolute(unslashDrive(given)) ? resolve(unslashDrive(given)) : resolve(worker.cwd, given);
       let found;
       try {
         found = statSync(abs);
