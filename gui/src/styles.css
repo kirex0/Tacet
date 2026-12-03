@@ -4086,3 +4086,133 @@ dialog.mockup-dialog {
     height: 55vh;
   }
 }
+
+/* ---- colours, apart from the style --------------------------------------- */
+
+.appearance-sub {
+  margin: 4px 0 10px;
+}
+.appearance-sub h3 {
+  font-size: 15px;
+  font-weight: 600;
+}
+.appearance-sub .quiet {
+  margin-top: 2px;
+}
+.palette-grid {
+  grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
+}
+.palette-item {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+  min-width: 0;
+}
+.palette-item > .ghost {
+  align-self: flex-start;
+  font-size: 13px;
+  padding: 4px 10px;
+}
+.palette-tile {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.palette-new {
+  border-style: dashed;
+  justify-content: center;
+}
+.palette-editor {
+  display: grid;
+  gap: 14px;
+  padding: 16px 18px;
+  margin-bottom: 16px;
+}
+.palette-editor-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px;
+}
+.palette-name {
+  display: grid;
+  gap: 4px;
+  flex: 1 1 200px;
+  min-width: 0;
+  font-size: 13px;
+  color: var(--text-2);
+}
+.palette-groups {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 14px 20px;
+}
+.palette-groups fieldset {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  border: 0;
+  padding: 0;
+  margin: 0;
+}
+.palette-groups legend {
+  padding: 0;
+  margin-bottom: 6px;
+  font-size: 12px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--text-3);
+}
+.colour-field {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-width: 0;
+}
+.colour-field label {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-width: 0;
+  font-size: 14px;
+}
+.colour-field input[type="color"] {
+  width: 36px;
+  height: 28px;
+  padding: 0;
+  flex: none;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  background: var(--field);
+}
+.colour-field input.hex {
+  width: 92px;
+  flex: none;
+  font-family: var(--mono);
+  font-size: 13px;
+  padding: 5px 8px;
+}
+.colour-field input.hex[aria-invalid="true"] {
+  border-color: var(--red);
+}
+.palette-warnings {
+  display: grid;
+  gap: 4px;
+  padding: 10px 14px;
+  list-style: none;
+  font-size: 13px;
+  color: var(--amber);
+  background: var(--amber-tint);
+  border-radius: var(--r-control);
+}
+.palette-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}

@@ -71,7 +71,7 @@ import { startPublicServer, startToolServer, type ToolServer } from "./server/ht
 import type { McpSources, ServerSettings, StandardRule } from "./server/settings.js";
 import { describeTickets, detectTickets } from "./tickets.js";
 import { workflowOf } from "./core/commands.js";
-import type { Appearance, AppearanceState } from "./theme/appearance.js";
+import { isPaletteChoice, MAX_CUSTOM_PALETTES, parseCustomPalettes, resolvePalette, type Appearance, type AppearanceState } from "./theme/appearance.js";
 import { ThemeStore, type ThemeEntry } from "./theme/store.js";
 
 /** Older runs of a schedule are deleted when a new one is made. */
@@ -853,7 +853,7 @@ export class Gateway {
     const oneOf = (field: string, value: unknown, allowed: string[]) => {
       if (typeof value !== "string" || !allowed.includes(value)) fail(field, `must be one of: ${allowed.join(", ")}`);
     };
-    const known = new Set(["theme", "mode", "motion", "scene", "idleMinutes", "paintBackground", "accent"]);
+    const known = new Set(["theme", "mode", "motion", "scene", "idleMinutes", "paintBackground", "accent", "palette", "customPalettes"]);
     for (const key of Object.keys(change)) if (!known.has(key)) fail(key, "is not an appearance setting");
     if (change.theme !== undefined && !this.themes.list().some((t) => t.id === change.theme && t.file)) fail("theme", `must be the id of a theme that loaded (${this.themes.list().filter((t) => t.file).map((t) => t.id).join(", ")})`);
     if (change.mode !== undefined) oneOf("mode", change.mode, ["auto", "dark", "light"]);
@@ -862,6 +862,19 @@ export class Gateway {
     if (change.idleMinutes !== undefined && !(typeof change.idleMinutes === "number" && Number.isInteger(change.idleMinutes) && change.idleMinutes >= 0)) fail("idleMinutes", "must be a whole number, 0 or more");
     if (change.paintBackground !== undefined && typeof change.paintBackground !== "boolean") fail("paintBackground", "must be true or false");
     if (change.accent !== undefined && change.accent !== null && !(typeof change.accent === "string" && /^#[0-9a-fA-F]{6}$/.test(change.accent))) fail("accent", 'must be null or a colour like "#7aa2f7"');
+    if (change.customPalettes !== undefined) {
+      const list = change.customPalettes as unknown;
+      if (!Array.isArray(list) || list.length > MAX_CUSTOM_PALETTES) fail("customPalettes", `must be a list of at most ${MAX_CUSTOM_PALETTES} palettes`);
+      const parsed = parseCustomPalettes(list);
+      if (parsed.length !== (list as unknown[]).length) fail("customPalettes", "has a palette with a bad or repeated id (a-z, 0-9, -), an empty name, no colours, or a colour that is not #rrggbb");
+      change = { ...change, customPalettes: parsed };
+    }
+    if (change.palette !== undefined) {
+      if (!isPaletteChoice(change.palette)) fail("palette", 'must be "theme", "from:<theme id>" or "custom:<id>"');
+      // The list sent in the same request counts, so a palette can be made and chosen in one go.
+      const customs = change.customPalettes ?? this.themes.state().appearance.customPalettes;
+      if (resolvePalette({ palette: change.palette, customPalettes: customs }, this.themes.list()) === null && change.palette !== "theme") fail("palette", `names ${change.palette}, which does not exist or did not load`);
+    }
     return this.themes.setAppearance(change);
   }
 

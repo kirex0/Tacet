@@ -405,11 +405,16 @@ export function App({ gateway, title, initialMessages = [], openUrl, caps, backg
         `${t.id === state.theme.id ? theme.glyphs.bullet : " "} ${t.id.padEnd(14)} ${t.name} ${theme.glyphs.separator} ${t.source}`,
         ...(t.problems?.length ? [`    ${brokenLine(t)}`] : []),
       ]);
-      tell([...rows, `mode ${appearance.mode} (drawn ${theme.mode}) ${theme.glyphs.separator} motion ${motionNow} ${theme.glyphs.separator} scene ${appearance.scene}`, `switch with ${usage}; /theme mode auto|dark|light`].join("\n"));
+      tell([...rows, `mode ${appearance.mode} (drawn ${theme.mode}) ${theme.glyphs.separator} motion ${motionNow} ${theme.glyphs.separator} scene ${appearance.scene}`, `colours ${state.palette?.name ?? "the theme's own"}`, `switch with ${usage}; /theme mode auto|dark|light; /theme colors theme|<id>`].join("\n"));
     } else if (name === "theme" && first === "mode") {
       const mode = second as Appearance["mode"];
       if (!["auto", "dark", "light"].includes(mode) || extra.length) tell("usage: /theme mode auto|dark|light");
       else change({ mode }, () => `mode is now ${mode}`);
+    } else if (name === "theme" && first === "colors") {
+      // A theme's colours by its id, a palette of your own by its id, or "theme" for the chosen theme's own.
+      const choice = !second || extra.length ? undefined : second === "theme" ? "theme" : state.appearance.customPalettes.some((p) => p.id === second) ? `custom:${second}` : `from:${second}`;
+      if (!choice) tell("usage: /theme colors theme|<theme id>|<your palette id>");
+      else change({ palette: choice }, (next) => `colours are now ${next.palette?.name ?? "the theme's own"}`);
     } else if (name === "theme") {
       if (second) tell(`usage: ${usage}`);
       else change({ theme: first! }, (next) => `theme is now ${next.theme.file.name}`);
@@ -576,8 +581,8 @@ export function App({ gateway, title, initialMessages = [], openUrl, caps, backg
   const shownTheme = previewing ?? { id: state.theme.id, file: state.theme.file };
   const mode = appearance.mode === "auto" ? (background ?? "dark") : appearance.mode;
   const theme = useMemo(
-    () => resolveTheme(shownTheme.id, shownTheme.file!, { mode, caps, accent: appearance.accent }),
-    [shownTheme.id, shownTheme.file, mode, caps, appearance.accent],
+    () => resolveTheme(shownTheme.id, shownTheme.file!, { mode, caps, accent: appearance.accent, palette: state.palette }),
+    [shownTheme.id, shownTheme.file, mode, caps, appearance.accent, state.palette],
   );
   const motion = effectiveMotion(appearance.motion, { ...signals, explicit: explicitMotion });
   bowMs.current = theme.mascot.bowMs;

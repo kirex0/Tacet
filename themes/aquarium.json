@@ -165,10 +165,7 @@
     "palette": {
       "w": "accent",
       "g": "success",
-      "k": {
-        "dark": "#2a6488",
-        "light": "#9cc3d2"
-      },
+      "k": "borderStrong",
       "y": "warning",
       "p": "accent2"
     },

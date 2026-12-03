@@ -25,7 +25,7 @@ import { nameLine, nameSpoken, workerName } from "./worker-name.ts";
 import { TurnLine } from "./turn-status.tsx";
 import { changedCheckPhrase } from "../../src/core/verification.ts";
 import { MotionContext, SceneBand, WorkerGlyph } from "./scene.tsx";
-import type { AppearanceState, Appearance } from "../../src/theme/appearance.ts";
+import type { AppearanceState, Appearance, ResolvedPalette } from "../../src/theme/appearance.ts";
 import { calmActive } from "../../src/theme/motion.ts";
 
 type View = "conversation" | "dashboard" | "files" | "rules" | "schedules" | "settings";
@@ -249,7 +249,7 @@ export function App() {
             }}
           />
         )}
-        {view === "settings" && <SettingsView settings={settings} appearance={state.appearance} themes={themes} mode={mode} onAppearance={setAppearance} onExplicitMotion={() => setExplicitMotion(true)} onPreviewAccent={(accent) => setPreview((now) => ({ ...now, accent }))} />}
+        {view === "settings" && <SettingsView settings={settings} appearance={state.appearance} themes={themes} mode={mode} onAppearance={setAppearance} onExplicitMotion={() => setExplicitMotion(true)} onPreviewAccent={(accent) => setPreview((now) => ({ ...now, accent }))} onPreviewPalette={(palette) => setPreview((now) => ({ ...now, palette }))} />}
       </main>
 
       {inspecting && (
@@ -1309,6 +1309,7 @@ function SettingsView({
   onAppearance,
   onExplicitMotion,
   onPreviewAccent,
+  onPreviewPalette,
 }: {
   settings: Settings;
   appearance: AppearanceState | null;
@@ -1317,6 +1318,7 @@ function SettingsView({
   onAppearance: (change: Partial<Appearance>) => Promise<AppearanceState>;
   onExplicitMotion: () => void;
   onPreviewAccent: (accent: string | null) => void;
+  onPreviewPalette: (palette: ResolvedPalette | null) => void;
 }) {
   const [permission, setPermission] = useState(typeof Notification === "undefined" ? "unsupported" : Notification.permission);
   const budget = settings.budget;
@@ -1368,7 +1370,7 @@ function SettingsView({
 
       <ModelsGroup />
 
-      {appearance && <AppearanceSection state={appearance} themes={themes} mode={mode} onChange={onAppearance} onExplicitMotion={onExplicitMotion} onPreviewAccent={onPreviewAccent} />}
+      {appearance && <AppearanceSection state={appearance} themes={themes} mode={mode} onChange={onAppearance} onExplicitMotion={onExplicitMotion} onPreviewAccent={onPreviewAccent} onPreviewPalette={onPreviewPalette} />}
 
       <h2 className="label">This browser</h2>
       <div className="rows">

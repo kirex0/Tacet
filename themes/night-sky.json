@@ -153,10 +153,7 @@
       "s": "textMuted",
       "a": "accent",
       "y": "warning",
-      "h": {
-        "dark": "#37408a",
-        "light": "#a9afdb"
-      },
+      "h": "borderStrong",
       "p": "accent2"
     },
     "layers": [

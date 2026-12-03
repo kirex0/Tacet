@@ -152,10 +152,7 @@
       "y": "warning",
       "c": "accent2",
       "g": "success",
-      "k": {
-        "dark": "#3c2f70",
-        "light": "#b3a7de"
-      }
+      "k": "borderStrong"
     },
     "layers": [
       {

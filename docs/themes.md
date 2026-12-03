@@ -26,6 +26,17 @@ The choice is shared by the terminal UI and the web GUI and by every project, an
 
 `paintBackground` makes the terminal UI paint the theme's `bg` and `surface` colours; by default it keeps your terminal's own background. `accent` replaces the theme's `accent` colour. A running Tacet picks up a change made by another Tacet, or by editing the file. If the chosen theme cannot be found, for example a project theme seen from another project, the `tacet` theme is shown and the file is left alone. A throwaway run (`--memory`) starts from your saved look but never writes it: what you change there lasts until it closes.
 
+### Colours apart from the theme
+
+A theme is a style (borders, glyphs, animations, scene) together with a set of colours. The two can be chosen separately. `appearance.json` takes two more fields, both optional; a file without them looks exactly as it did before:
+
+```json
+{ "theme": "aquarium", "palette": "from:forest",
+  "customPalettes": [{ "id": "mine", "name": "Mine", "colors": { "dark": { "bg": "#101010", "accent": "#ff00aa" } } }] }
+```
+
+`palette` is `"theme"` (the theme's own colours, the default), `"from:<theme id>"` (another theme's colours) or `"custom:<id>"` (one of your `customPalettes`, up to 24, each colour `#rrggbb`). A colour a custom palette leaves out comes from the theme; a palette with no light set leaves light mode to the theme. `accent` still replaces the accent of whichever colours are in use. A choice that points at a theme that fails to load is drawn in the theme's own colours and kept, so it returns when the theme does. Scene colours follow the colours in use, so any theme's scene is drawn in any palette; a `{ "dark": ..., "light": ... }` pair in a theme's `scene.palette` may name a role as well as a colour. In the web GUI, Settings has a Colours section with a tile for each choice and a **Make your own** editor that flags unreadable colours as you edit; in the terminal, `/theme colors theme|<theme id>|<your palette id>`.
+
 ## Motion
 
 | Level | What moves |
