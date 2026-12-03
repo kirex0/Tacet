@@ -139,6 +139,14 @@ export async function checkAgents(profiles: AgentProfile[]): Promise<AgentCheck[
   return Promise.all(profiles.filter((p) => p.agent !== "mock").map((profile) => checkAgent(profile)));
 }
 
+export function noAgentsFoundMessage(profiles: AgentProfile[]): string {
+  const names = profiles.filter((p) => p.agent !== "mock").map((p) => p.name);
+  const guidance = names.length > 0
+    ? ` Supported agents: ${names.join(", ")}. Run \`tacet doctor <agent>\` for install instructions.`
+    : "";
+  return `No supported coding agents were found.${guidance}`;
+}
+
 const LABEL: Record<AgentCheck["status"], string> = {
   ok: "OK",
   "not-installed": "not installed",
@@ -146,27 +154,31 @@ const LABEL: Record<AgentCheck["status"], string> = {
   error: "error",
 };
 
-/** Prints the report and returns the process exit code: 0 when the agents this project uses are ready. */
+/** Prints the report and returns 0 when at least one agent is ready and the requested checks pass. */
 export async function doctor(
   profiles: AgentProfile[],
   needed: string[],
   mcp?: Pick<McpCommandOptions, "projectRoot" | "project" | "userFile" | "approvalsFile" | "company">,
   /** Set for `--prompt`: the agents to send a prompt, or none named for all of them. */
   prompt?: { agents: string[]; adapter?: AgentAdapter; timeoutMs?: number },
+  requested: string[] = prompt?.agents ?? [],
 ): Promise<number> {
   const prompted = prompt?.agents ?? [];
-  const unknown = prompted.filter((name) => !profiles.some((p) => p.name === name && p.agent !== "mock"));
+  const unknown = requested.filter((name) => !profiles.some((p) => p.name === name && p.agent !== "mock"));
   if (unknown.length > 0) {
     console.error(`tacet doctor: no agent named ${unknown.join(", ")}. The agents are: ${profiles.filter((p) => p.agent !== "mock").map((p) => p.name).join(", ")}`);
     return 1;
   }
   console.log(prompt ? "Checking agents...\n" : "Checking agents (no prompts are sent)...\n");
   const checks = await checkAgents(profiles);
-  const width = Math.max(...checks.map((c) => c.profile.length), 7);
-  for (const check of checks) {
+  const found = checks.filter((c) => c.status !== "not-installed");
+  const shown = checks.filter((c) => c.status !== "not-installed" || needed.includes(c.profile) || requested.includes(c.profile));
+  const width = Math.max(...shown.map((c) => c.profile.length), 7);
+  for (const check of shown) {
     const extras = check.status === "ok" ? `  resume: ${check.canResume ? "yes" : "no"}, models: ${check.models || "no choice offered"}` : "";
     console.log(`${check.profile.padEnd(width)}  ${LABEL[check.status].padEnd(13)}  ${check.detail}${extras}`);
   }
+  if (found.length === 0) console.log(noAgentsFoundMessage(profiles));
   // A broken MCP server fails the run too: an agent that is given it would find it missing.
   const mcpChecks = mcp ? await checkMcpServers(mcp) : [];
   if (mcpChecks.length > 0) {
@@ -180,7 +192,7 @@ export async function doctor(
     // An agent whose handshake failed is already reported above; asking it a question would only repeat that.
     const targets = checks.filter((c) => c.status === "ok" && (prompted.length === 0 || prompted.includes(c.profile)));
     const skipped = prompted.filter((name) => !targets.some((c) => c.profile === name));
-    console.log("\nAsking each agent to answer one small prompt...\n");
+    if (targets.length > 0 || skipped.length > 0) console.log("\nAsking each agent to answer one small prompt...\n");
     const results = await Promise.all(targets.map((c) => probeAgent(prompt.adapter ?? new AcpAdapter(), profiles.find((p) => p.name === c.profile)!, prompt.timeoutMs)));
     for (const result of results) {
       const seconds = (result.ms / 1000).toFixed(1);
@@ -191,13 +203,18 @@ export async function doctor(
   }
   const missing = [...new Set(needed)].filter((name) => checks.find((c) => c.profile === name)?.status !== "ok");
   const ready = checks.filter((c) => c.status === "ok").map((c) => c.profile);
-  console.log(`\n${ready.length} of ${checks.length} agents are ready${ready.length ? `: ${ready.join(", ")}` : ""}.`);
-  if (!prompt) console.log("No prompts were sent, so this does not show that an agent can answer. `tacet doctor --prompt` checks that; it spends one small request per agent.");
+  if (found.length > 0) {
+    const count = ready.length === found.length
+      ? (ready.length === 1 ? "1 agent is ready" : `${ready.length} agents are ready`)
+      : `${ready.length} of ${found.length} found agents are ready`;
+    console.log(`\n${count}${ready.length ? `: ${ready.join(", ")}` : ""}.`);
+    if (!prompt) console.log("No prompts were sent, so this does not show that an agent can answer. `tacet doctor --prompt` checks that; it spends one small request per agent.");
+  }
   if (missing.length > 0) {
     console.log(`This project is set to use ${missing.join(" and ")}, which ${missing.length === 1 ? "is" : "are"} not ready.`);
     return 1;
   }
-  console.log("The agents this project uses are ready.");
+  if (needed.length > 0) console.log("The agents this project uses are ready.");
   if (probeFailed > 0) {
     console.log(`${probeFailed} agent${probeFailed === 1 ? "" : "s"} did not answer.`);
     return 1;
@@ -206,5 +223,5 @@ export async function doctor(
     console.log(`${mcpBroken} MCP server${mcpBroken === 1 ? " is" : "s are"} not working.`);
     return 1;
   }
-  return 0;
+  return ready.length === 0 || requested.some((name) => !ready.includes(name)) ? 1 : 0;
 }

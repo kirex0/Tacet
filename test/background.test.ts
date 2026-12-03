@@ -3,7 +3,8 @@
  */
 import assert from "node:assert/strict";
 import { execFile, execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, before, test } from "node:test";
@@ -33,7 +34,7 @@ before(() => {
 });
 after(async () => {
   await tacet("stop");
-  rmSync(repo, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  await rm(repo, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
 });
 
 test("start leaves a gateway running, a second one is refused, and stop closes it", async () => {

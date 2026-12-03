@@ -3,7 +3,8 @@
  * queued reports and the event log untouched, and the cleared state kept across a restart.
  */
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
+import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
@@ -118,7 +119,8 @@ const chatTypes = (events: GatewayEvent[]) =>
 before(() => {
   dir = mkdtempSync(join(tmpdir(), "tacet-clear-"));
 });
-after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5 }));
+// Asynchronous removal retries transient Windows sharing violations during fixture cleanup.
+after(() => rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }));
 
 test("after a clear the next chat starts a new session, briefed and told where things stand", async () => {
   world = new World();
