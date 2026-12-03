@@ -195,6 +195,23 @@ test("a path outside the working directory is recorded as outside, with its abso
   assert.equal(row?.path, elsewhere.replace(/\\/g, "/"));
 });
 
+test("a Windows path with a slash before the drive letter is the same file, not a phantom row", { skip: process.platform !== "win32" }, () => {
+  const { files } = tracker();
+  const worker = sharing("w-slash-drive");
+  writeFileSync(join(repo, "slash-drive.md"), "# made\n");
+  try {
+    const abs = join(repo, "slash-drive.md");
+    assert.equal(files.noteTool(worker, ["/" + abs.replace(/\\/g, "/")]), true);
+    const rows = files.list("w-slash-drive").files;
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0]?.path, "slash-drive.md");
+    assert.equal(rows[0]?.outside, false);
+    assert.notEqual(rows[0]?.change, "deleted");
+  } finally {
+    rmSync(join(repo, "slash-drive.md"), { force: true });
+  }
+});
+
 test("an ignored file written with no tool call is found by refresh, from the scan", async () => {
   const { files } = tracker();
   const worker = sharing("w-scan");
