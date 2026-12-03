@@ -307,6 +307,7 @@ type CardAction =
 
 interface LiveWorker {
   info: WorkerInfo;
+  requestedModel?: string;
   session?: AgentSession;
   /** True while a session is being started or resumed for this worker. */
   opening: boolean;
@@ -1551,7 +1552,11 @@ export class Gateway {
     }
     // Resolved before anything is created, so a name the agent does not know starts nothing.
     const target = { agent: profile!.agent, tags, phase: request.phase };
-    if (!model) model = await this.workerModelFor(profile!, request, this.rules.matching(target, "routing").find((r) => r.model && (!r.agent || r.agent === profile!.name))?.model);
+    const requestedModel = request.model || (
+      this.rules.matching(target, "routing").find((r) => r.model && (!r.agent || r.agent === profile!.name))?.model ??
+      (request.reviewOf ? this.options.review?.model : undefined)
+    );
+    if (!model && requestedModel) model = await this.resolveFor(profile!.name, requestedModel);
     const chosen: AgentProfile = profile!;
     const command = requested ?? workflowCommand(chosen.entry);
     const instructions = this.rules.matching(target, "instruction").map((r) => r.text);
@@ -1601,7 +1606,7 @@ export class Gateway {
       : command
         ? workflowBrief(command, request.taskId, text, extras)
         : workerBrief(request.taskId, text, extras);
-    const worker: LiveWorker = { info, opening: true, queue: [brief], pumping: false, transcript: "", turnText: "", handedOff: false, tools: new Map() };
+    const worker: LiveWorker = { info, requestedModel, opening: true, queue: [brief], pumping: false, transcript: "", turnText: "", handedOff: false, tools: new Map() };
     this.live.set(id, worker);
     // Stored before the caller is told it started, so an acknowledged start survives a crash.
     await this.saveWorker(worker);
@@ -1616,17 +1621,6 @@ export class Gateway {
     }
     void this.openWorker(worker, chosen, createdWorktree);
     return { worker: { ...info } };
-  }
-
-  /**
-   * First that is set wins: a routing rule, the reviewer model. (A model named in the request is resolved by requestWorker,
-   * because it can change the agent.) Otherwise Tacet selects nothing.
-   * There is deliberately no blanket default for workers: the human's agent and workflows are already set up
-   * with the models they want, and Tacet only goes over that for work the human named a model for.
-   */
-  private async workerModelFor(profile: AgentProfile, request: StartWorkerRequest, routed: string | undefined): Promise<string | undefined> {
-    const named = routed ?? (request.reviewOf ? this.options.review?.model : undefined);
-    return named ? this.resolveFor(profile.name, named) : undefined;
   }
 
   /** "auto" when Tacet picks an agent itself, "fixed" when the human's default decides, else "ask". */
@@ -3434,6 +3428,7 @@ ${left}
       cwd: info.cwd,
       runner: this.options.runner,
       model: info.model,
+      modelRequest: worker.requestedModel ? { name: worker.requestedModel, aliases: this.options.modelAliases } : undefined,
       mode: this.sessionModeFor(profile, this.trustMode),
       resumeSessionId,
       mcpServers: this.mcpServer({ role: "worker", workerId: info.id }),
@@ -5047,11 +5042,13 @@ ${left}
     const conductorProfile = this.profile(this.options.conductorProfile!);
     // Resolved first: a name the agent does not know fails the conductor with the list, not with a protocol error.
     const model = this.models.conductor ? await this.resolveFor(conductorProfile.name, this.models.conductor) : undefined;
+    const modelRequest = this.models.conductor ? { name: this.models.conductor, aliases: this.options.modelAliases } : undefined;
     const start = (resumeSessionId?: string) =>
       this.startAndNote(conductorProfile, {
         cwd: this.options.projectRoot,
         runner: this.options.runner,
         model,
+        modelRequest,
         // The conductor treats "ask" as "standard", as it does for permission decisions below.
         mode: this.sessionModeFor(conductorProfile, this.trustMode === "ask" ? "standard" : this.trustMode),
         resumeSessionId,

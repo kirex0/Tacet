@@ -53,6 +53,8 @@ export interface StartSessionOptions {
   mcpServers?: McpServerSpec[];
   /** Model to select for this session. Starting fails if the agent cannot run it. */
   model?: string;
+  /** Original model request and project aliases, for resolving a cached choice against the live list. */
+  modelRequest?: { name: string; aliases?: Record<string, string> };
   /**
    * Wait a few seconds for the model list when the agent does not send it with the new session.
    * Some agents announce it a moment later; a session opened only to read the list must not miss it.

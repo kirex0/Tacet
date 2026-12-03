@@ -8,7 +8,9 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
+import { AcpAdapter } from "../src/adapters/acp.js";
 import type { AgentAdapter, AgentSession, StartSessionOptions } from "../src/adapters/adapter.js";
+import { classifyFailure } from "../src/agents/health.js";
 import type { AgentProfile, GatewayEvent } from "../src/core/types.js";
 import { Gateway, type GatewayOptions } from "../src/gateway.js";
 import { resolveModel } from "../src/models.js";
@@ -18,6 +20,125 @@ import { MemoryStorage } from "../src/providers/storage.js";
 
 /** What a real Claude Code agent reports, in its order. */
 const CLAUDE = ["default", "opus", "claude-fable-5-2", "sonnet", "haiku", "claude-fable-5-1", "claude-haiku-4-5-20251001", "claude-sonnet-5", "claude-opus-5", "claude-fable-5", "claude-opus-4-8", "claude-opus-4-7", "claude-opus-4-6", "claude-sonnet-4-6"];
+
+function startupAgent(options: { crash?: boolean; missing?: boolean; rpcError?: { code: number; message: string } } = {}) {
+  const liveId = "claude-fable-5-2[1m]";
+  const selected: string[] = [];
+  let kills = 0;
+  let output!: ReadableStreamDefaultController<Uint8Array>;
+  let exit!: (result: { code: number | null; error?: Error }) => void;
+  let drain!: () => void;
+  let stderr!: (line: string) => void;
+  const exited = new Promise<{ code: number | null; error?: Error }>((resolve) => { exit = resolve; });
+  if (options.missing) exit({ code: null, error: new Error("spawn test-agent ENOENT") });
+  const stderrClosed = new Promise<void>((resolve) => { drain = resolve; });
+  const stdout = new ReadableStream<Uint8Array>({ start(controller) { output = controller; } });
+  const stdin = new WritableStream<Uint8Array>({
+    write(chunk) {
+      const { id, method, params } = JSON.parse(new TextDecoder().decode(chunk));
+      if (method === "session/new" && options.crash) {
+        output.close();
+        setTimeout(() => {
+          exit({ code: 7 });
+          setImmediate(() => {
+            stderr("native binary failed to initialize");
+            for (let i = 0; i < 50; i++) stderr(`[session/create] phase=timing-${i}`);
+            drain();
+          });
+        }, 10);
+        return;
+      }
+      if (method === "session/set_config_option") selected.push(params.value);
+      const result = method === "initialize" ? { protocolVersion: params.protocolVersion }
+        : method === "session/new" ? {
+          sessionId: "startup-test",
+          configOptions: [{ id: "model", category: "model", type: "select", name: "Model", currentValue: liveId, options: [{ value: liveId, name: "Fable 5.2 (1M context)" }] }],
+        } : { configOptions: [] };
+      const response = method === "session/set_config_option" && options.rpcError ? { error: options.rpcError } : { result };
+      output.enqueue(new TextEncoder().encode(JSON.stringify({ jsonrpc: "2.0", id, ...response }) + "\n"));
+    },
+  });
+  const start = (model?: string, modelRequest?: StartSessionOptions["modelRequest"]) => new AcpAdapter().start({
+    profile: { name: "claude", agent: "claude", command: "test-agent" },
+    cwd: process.cwd(),
+    model,
+    modelRequest,
+    runner: { async start() {
+      return {
+        stdin, stdout, exited, stderrClosed,
+        onStderrLine(listener) { stderr = listener; },
+        kill() { kills++; exit({ code: 1 }); drain(); },
+      };
+    } },
+    hooks: {
+      onLog() {},
+      onUpdate() {},
+      async onPermission() { return { outcome: "cancelled", reason: "unexpected permission request" }; },
+      async onQuestion() { return { action: "cancel" }; },
+    },
+  });
+  return { start, selected, liveId, get kills() { return kills; } };
+}
+
+test("ACP keeps the staged model RPC error when cleanup exits with code 1", async () => {
+  const agent = startupAgent({ rpcError: { code: -32602, message: "model is unavailable for this account" } });
+  await assert.rejects(agent.start(agent.liveId), { message: "model selection: model is unavailable for this account" });
+  assert.equal(agent.kills, 1);
+});
+
+test("ACP recognizes an authentication refusal during model selection", async () => {
+  const agent = startupAgent({ rpcError: { code: -32000, message: "renew your credentials" } });
+  await assert.rejects(agent.start(agent.liveId), (error: Error) => {
+    assert.match(error.message, /model selection: Authentication required: renew your credentials/);
+    assert.equal(classifyFailure(error.message), "login");
+    return true;
+  });
+});
+
+test("ACP reports a spontaneous startup exit and drains stderr after exit", async () => {
+  const agent = startupAgent({ crash: true });
+  await assert.rejects(agent.start(), /session creation: .*exited with code 7 during startup[\s\S]*native binary failed to initialize/);
+  assert.equal(agent.kills, 0);
+});
+
+test("ACP names a missing command and keeps the spawn failure", async () => {
+  const agent = startupAgent({ missing: true });
+  await assert.rejects(agent.start(), (error: Error) => {
+    assert.match(error.message, /initialization: could not start "test-agent": spawn test-agent ENOENT; "test-agent" is not installed or not on PATH/);
+    assert.equal(classifyFailure(error.message), "crash");
+    return true;
+  });
+  assert.equal(agent.kills, 0);
+});
+
+test("ACP does not guess when the live catalogue does not offer the request", async () => {
+  const agent = startupAgent();
+  await assert.rejects(agent.start("fable", { name: "fable 9" }), /model selection: claude has no model matching "fable 9"\. It offers: claude-fable-5-2\[1m\] \(Fable 5\.2/);
+  assert.deepEqual(agent.selected, []);
+  assert.equal(agent.kills, 1);
+});
+
+test("a context-window suffix does not hide a version, and two suffixes are not guessed between", () => {
+  const live = ["default", "claude-fable-5-2[1m]", "sonnet"];
+  assert.equal(resolveModel(live, "fable 5.2"), "claude-fable-5-2[1m]");
+  assert.equal(resolveModel(live, "claude-fable-5-2"), "claude-fable-5-2[1m]");
+  assert.equal(resolveModel(live, "fable"), "claude-fable-5-2[1m]");
+  assert.throws(() => resolveModel(["claude-fable-5-2", "claude-fable-5-2[1m]"], "fable 5.2"), /more than one model matching "fable 5\.2"\. It offers: claude-fable-5-2, claude-fable-5-2\[1m\]/);
+  assert.equal(resolveModel(["claude-fable-5-2", "claude-fable-5-2[1m]"], "claude-fable-5-2[1m]"), "claude-fable-5-2[1m]");
+  assert.throws(() => resolveModel(live, "fable 5.3"), /has no model matching/);
+});
+
+test("ACP resolves stale and absent cached IDs against the live model catalogue", async () => {
+  for (const [cached, name] of [["fable", "fable 5.2"], [undefined, "fable"], ["retired", "fast"]] as const) {
+    const agent = startupAgent();
+    const session = await agent.start(cached, { name, aliases: { fast: "fable 5.2" } });
+    try {
+      assert.deepEqual(agent.selected, [agent.liveId]);
+    } finally {
+      await session.close();
+    }
+  }
+});
 
 class Session implements AgentSession {
   readonly sessionId = `s-${Math.random().toString(36).slice(2, 8)}`;
@@ -155,6 +276,7 @@ test("a worker's model: the request, then a routing rule; otherwise Tacet select
   const named = await startWorker({ phase: "implementation", model: "fable" });
   assert.equal(named.model, "claude-fable-5-2", "what was said is resolved, and beats the rule");
   assert.equal(await workerModelOf(named.worker_id), "claude-fable-5-2");
+  assert.equal(world.of("alpha").find((session) => session.options.model === named.model)?.options.modelRequest?.name, "fable");
   const namedWorkflow = await startWorker({ command: "/design", model: "sonnet" });
   assert.equal(namedWorkflow.model, "sonnet", "a model named for a workflow is used");
 });
