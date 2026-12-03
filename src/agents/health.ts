@@ -1,7 +1,7 @@
 /** Why an agent stopped being usable, read from the error it failed with. */
 export type FailureKind = "login" | "limit" | "crash";
 
-const LOGIN = /authentication required|failed to authenticate|not logged in|needs? a login|oauth|unauthori[sz]ed|\b401\b|invalid api key/i;
+const LOGIN = /authentication required|failed to authenticate|not logged in|needs? a login|oauth|run \/login|re-?authenticate|unauthori[sz]ed|\b401\b|invalid api key/i;
 const LIMIT = /usage limit|rate limit|quota|\b429\b|too many requests|overloaded|out of credits/i;
 const CRASH = /exited with code|could not start|is not installed|failed during startup|connection closed/i;
 

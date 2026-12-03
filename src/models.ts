@@ -23,6 +23,13 @@ export function resolveModel(available: string[], name: string, aliases: Record<
   const named = available.find((id) => labels[id] !== undefined && plain(labels[id]!) === plain(query));
   if (named !== undefined) return named;
 
+  // Claude's long ids can carry a context-window suffix, while the same version is spoken with dots.
+  const version = (text: string) => plain(text).replace(/\[\d+[km]\]$/, "").replace(/[.\s-]+/g, "-");
+  // Two ids that differ only by that suffix are different models (context size), so a request that cannot tell them apart fails.
+  const versioned = available.filter((id) => version(id) === version(query));
+  if (versioned.length === 1) return versioned[0]!;
+  if (versioned.length > 1) throw new Error(`${agent} has more than one model matching "${name.trim()}". It offers: ${versioned.join(", ")}.`);
+
   // Agents list their preferred and newest models first, so the first token match is the one to take.
   const token = available.find((id) => norm(id).split(/[-.\s]+/).includes(query));
   if (token !== undefined) return token;
@@ -31,7 +38,7 @@ export function resolveModel(available: string[], name: string, aliases: Record<
   // name at some times and its full id at others. An id saved earlier ("claude-fable-5-2") must still find
   // the entry that now stands for it ("fable").
   const parts = query.split(/[-.\s]+/);
-  const digits = (text: string) => text.replace(/\D/g, "");
+  const digits = (text: string) => version(text).replace(/\D/g, "");
   const short = available.find((id) => {
     if (norm(id) === "default" || !parts.includes(norm(id))) return false;
     // Only for something shaped like an id, and never across versions: "claude-sonnet-9" is not today's "sonnet".

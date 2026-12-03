@@ -1,6 +1,9 @@
-import { client, ndJsonStream, PROTOCOL_VERSION } from "@agentclientprotocol/sdk";
+import { client, ndJsonStream, PROTOCOL_VERSION, RequestError } from "@agentclientprotocol/sdk";
 import type { InitializeRequest, LoadSessionRequest, NewSessionRequest, SessionNotification } from "@agentclientprotocol/sdk";
+import { setTimeout as delay } from "node:timers/promises";
+import { classifyFailure } from "../agents/health.js";
 import type { ModelChoice, WorkerUpdate } from "../core/types.js";
+import { resolveModel } from "../models.js";
 import type { AgentAdapter, AgentCommand, AgentQuestion, AgentQuestionField, AgentSession, StartSessionOptions } from "./adapter.js";
 
 const CLIENT_INFO = { name: "tacet", version: "0.0.1" };
@@ -273,9 +276,23 @@ export function commandMissing(spawnFailed: boolean, stderr: string): boolean {
   return spawnFailed || /is not recognized as an internal or external command|: command not found/i.test(stderr) || (/ENOENT/.test(stderr) && /spawn/i.test(stderr));
 }
 
+/**
+ * An RPC error's message is often only "Internal error"; the agent's actual reason travels in `data`.
+ * Used for startup and prompt failures alike, so the human sees why.
+ */
+export function describeError(error: unknown): string {
+  const message = error instanceof Error ? error.message : String(error);
+  if (!(error instanceof RequestError) || error.data === undefined || error.data === null) return message;
+  const data: unknown = error.data;
+  const details = typeof data === "string" ? data
+    : typeof (data as { details?: unknown }).details === "string" && (data as { details: string }).details.trim() ? (data as { details: string }).details
+    : JSON.stringify(data)?.slice(0, 500);
+  return details?.trim() && !message.includes(details.trim()) ? `${message}: ${details.trim()}` : message;
+}
+
 /** Drives any agent that speaks the Agent Client Protocol over stdio. */
 export class AcpAdapter implements AgentAdapter {
-  async start({ profile, cwd, runner, hooks, mcpServers = [], model, mode, resumeSessionId, awaitModels }: StartSessionOptions): Promise<AgentSession> {
+  async start({ profile, cwd, runner, hooks, mcpServers = [], model, modelRequest, mode, resumeSessionId, awaitModels }: StartSessionOptions): Promise<AgentSession> {
     const proc = await runner.start({
       command: profile.command,
       args: profile.args ?? [],
@@ -298,10 +315,12 @@ export class AcpAdapter implements AgentAdapter {
     };
     let replaying = false;
     const stderrTail: string[] = [];
+    let starting = true;
     proc.onStderrLine((line) => {
       hooks.onLog(line);
-      stderrTail.push(line);
-      if (stderrTail.length > 5) stderrTail.shift();
+      if (!starting || /^\[session\/create\]\s+phase=/.test(line.trim())) return;
+      stderrTail.push(line.slice(-OUTPUT_CHARS));
+      if (stderrTail.length > OUTPUT_LINES) stderrTail.shift();
     });
 
     const app = client({ name: "tacet" })
@@ -343,15 +362,15 @@ export class AcpAdapter implements AgentAdapter {
     const connection = app.connect(ndJsonStream(proc.stdin, proc.stdout));
 
     // If the process dies before or during the handshake, fail with its exit instead of hanging.
-    const diedEarly = proc.exited.then(({ code, error }) => {
+    let spontaneousExit: Awaited<typeof proc.exited> | undefined;
+    const diedEarly = proc.exited.then((exit) => {
+      spontaneousExit = exit;
+      const { code, error } = exit;
       throw new Error(
         error ? `could not start "${profile.command}": ${error.message}` : `agent exited with code ${code} during startup`,
       );
     });
     diedEarly.catch(() => {});
-    let gone = false;
-    void proc.exited.then(() => (gone = true));
-
     let sessionId: string;
     let resume = false;
     // What the agent is in once start is done; stays unset for an agent that announces no modes.
@@ -361,6 +380,7 @@ export class AcpAdapter implements AgentAdapter {
         ? connection.agent.request("session/set_config_option", { sessionId, configId: modelOption, value: id })
         : connection.agent.request("session/set_model", { sessionId, modelId: id });
     const needsLogin = false;
+    let stage = "initialization";
     try {
       const initRequest: InitializeRequest = {
         protocolVersion: PROTOCOL_VERSION,
@@ -383,6 +403,7 @@ export class AcpAdapter implements AgentAdapter {
         })),
       };
       let session: unknown;
+      stage = resumeSessionId ? "session resumption" : "session creation";
       if (resumeSessionId) {
         if (!resume) throw new ModelError(`${profile.agent} cannot resume an earlier session`);
         replaying = true;
@@ -399,6 +420,7 @@ export class AcpAdapter implements AgentAdapter {
       // Before the model: the mode is what makes the agent's permission requests reach Tacet, so it comes first.
       const modes = readModes(session);
       currentMode = modes?.current;
+      stage = "mode selection";
       if (mode && mode !== modes?.current) {
         try {
           if (modes?.optionId && modes.modes.includes(mode)) {
@@ -412,40 +434,57 @@ export class AcpAdapter implements AgentAdapter {
           }
         } catch (error) {
           // An agent that died is the start's failure; a refused mode is only worth a line.
-          if (gone) throw error;
+          if (spontaneousExit || classifyFailure(String(error)) === "login" ||
+              (error instanceof RequestError && error.code === -32000) ||
+              /connection closed|EPIPE/i.test(String(error))) throw error;
           hooks.onLog(`tacet: ${profile.agent} does not offer session mode "${mode}"; its own mode stays`);
         }
       }
 
       takeModels(session);
+      stage = "model selection";
       // The list may still be on its way. Wait for it only when it is needed: to select a model, or to read the list.
-      if (availableModels.length === 0 && (model || awaitModels)) {
+      if (availableModels.length === 0 && (model || modelRequest || awaitModels)) {
         const deadline = Date.now() + MODELS_WAIT_MS;
         while (availableModels.length === 0 && Date.now() < deadline) await Promise.race([new Promise((resolve) => setTimeout(resolve, 100)), diedEarly]);
       }
-      if (model) {
-        if (!availableModels.includes(model)) {
-          const detail = availableModels.length ? `available: ${availableModels.join(", ")}` : "it offers no model choice";
-          throw new ModelError(`${profile.agent} cannot run model "${model}" (${detail})`);
-        }
-        await Promise.race([selectModel(model), diedEarly]);
+      if (model || modelRequest) {
+        const id = model && availableModels.includes(model)
+          ? model
+          : resolveModel(
+            availableModels, modelRequest?.name ?? model!, modelRequest?.aliases, profile.agent,
+            Object.fromEntries(models.flatMap(({ id, name }) => name ? [[id, name]] : [])),
+          );
+        await Promise.race([selectModel(id), diedEarly]);
       }
     } catch (error) {
-      connection.close();
-      proc.kill();
-      if (error instanceof ModelError) throw error;
-      // The connection can report "closed" before the exit is observed; the exit says more.
-      const exit = await proc.exited;
-      const stderr = stderrTail.join(" ");
-      let message = error instanceof Error ? error.message : String(error);
-      if (commandMissing(Boolean(exit.error), stderr)) {
-        message = `"${profile.command}" is not installed or not on PATH`;
-      } else if (exit.code !== null && exit.code !== 0) {
-        message = `agent exited with code ${exit.code} during startup${stderr ? `: ${stderr}` : ""}`;
-      } else if (stderr) {
-        message = `agent failed during startup: ${message}: ${stderr.slice(-500)}`;
+      let message = describeError(error);
+      if (error instanceof RequestError && error.code === -32000 && classifyFailure(message) !== "login") {
+        message = `Authentication required: ${message}`;
       }
-      throw new Error(needsLogin ? `${message} (the agent reports that it needs a login)` : message);
+      // The transport can observe EOF before the runner observes exit. Give that exit a chance to arrive
+      // before doing anything that could terminate the process ourselves.
+      if (!spontaneousExit && /connection closed|EPIPE/i.test(message) && !(error instanceof RequestError)) {
+        await Promise.race([proc.exited, delay(100, undefined, { ref: false })]);
+      }
+      const exit = spontaneousExit;
+      connection.close();
+      if (!exit) {
+        proc.kill();
+        await proc.exited;
+      } else {
+        if (proc.stderrClosed) await Promise.race([proc.stderrClosed, delay(250, undefined, { ref: false })]);
+        const stderr = tailOf(stderrTail.join("\n"));
+        if (commandMissing(Boolean(exit.error), stderr ?? "")) {
+          message += `; "${profile.command}" is not installed or not on PATH`;
+        } else if (!exit.error && !message.includes("during startup")) {
+          message += `; agent exited with code ${exit.code} during startup`;
+        }
+        if (stderr) message += `\n${stderr}`;
+      }
+      throw new Error(`${stage}: ${message}`, { cause: error });
+    } finally {
+      starting = false;
     }
 
     return {
@@ -467,6 +506,9 @@ export class AcpAdapter implements AgentAdapter {
         const response = await connection.agent.request("session/prompt", {
           sessionId,
           prompt: [{ type: "text", text }],
+        }).catch((error: unknown) => {
+          const message = describeError(error);
+          throw message === (error as Error | undefined)?.message ? error : new Error(message, { cause: error });
         });
         return { stopReason: response.stopReason };
       },
