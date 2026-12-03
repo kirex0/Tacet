@@ -95,15 +95,6 @@ export const defaultProfiles: AgentProfile[] = [
     installHint: "Install Goose 1.8 or later, then run: goose configure",
   },
   {
-    name: "gemini",
-    agent: "gemini",
-    description: "Google's Gemini CLI; runs Gemini models",
-    command: "gemini",
-    args: ["--acp"],
-    tags: ["backend", "frontend"],
-    installHint: "npm install -g @google/gemini-cli, then run gemini once to sign in",
-  },
-  {
     name: "antigravity",
     agent: "antigravity",
     description: "Google's Antigravity CLI (agy); runs Gemini models",

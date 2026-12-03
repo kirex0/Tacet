@@ -39,8 +39,8 @@ test("two agents named, or none, name nothing", () => {
 });
 
 test("an agent that is not usable is not matched, and does not count as a second name", () => {
-  assert.equal(namedProfile("have gemini write it", usable), undefined);
-  assert.equal(namedProfile("have kiro write it, not gemini", usable), "kiro");
+  assert.equal(namedProfile("have goose write it", usable), undefined);
+  assert.equal(namedProfile("have kiro write it, not goose", usable), "kiro");
 });
 
 test("a negated name is not named: the one agent ruled out does not get the work", () => {
@@ -83,7 +83,7 @@ test("a negation holds only inside its sentence and its reach", () => {
 });
 
 test("a negation never adds a name", () => {
-  assert.equal(namedProfile("not gemini", usable), undefined);
+  assert.equal(namedProfile("not goose", usable), undefined);
   assert.equal(namedProfile("do not use anything", usable), undefined);
   assert.equal(namedProfile("not kiro, not codex, not claude-code", usable), undefined);
 });
