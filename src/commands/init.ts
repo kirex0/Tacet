@@ -3,7 +3,7 @@ import { dirname, join } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { detectChecks } from "../checks.js";
 import { configPath, mergeProfiles, type ProjectConfig } from "../settings.js";
-import { checkAgents } from "./doctor.js";
+import { checkAgents, noAgentsFoundMessage } from "./doctor.js";
 
 async function choose(question: string, options: string[]): Promise<string> {
   const prompt = createInterface({ input: process.stdin, output: process.stdout });
@@ -21,17 +21,21 @@ async function choose(question: string, options: string[]): Promise<string> {
 }
 
 /** Detects the agents on this machine and writes `.tacet/config.json`. Asks only when there is a real choice. */
-export async function init(projectRoot: string, force: boolean): Promise<number> {
+export async function init(projectRoot: string, force: boolean, profiles = mergeProfiles()): Promise<number> {
   const file = configPath(projectRoot);
   if (existsSync(file) && !force) {
     console.log(`${file} already exists. Use --force to write a new one.`);
     return 1;
   }
   console.log("Looking for coding agents on this machine (no prompts are sent)...");
-  const checks = await checkAgents(mergeProfiles());
+  const checks = (await checkAgents(profiles)).filter((c) => c.status !== "not-installed");
   const ready = checks.filter((c) => c.status === "ok").map((c) => c.profile);
   for (const check of checks) console.log(`  ${check.profile.padEnd(12)} ${check.status === "ok" ? "ready" : check.status.replace("-", " ")}`);
 
+  if (checks.length === 0) {
+    console.log(`\n${noAgentsFoundMessage(profiles)}`);
+    return 1;
+  }
   if (ready.length === 0) {
     console.log("\nNo agent is ready. Install or log in to one, then run this again. `tacet doctor` shows what each one needs.");
     return 1;
