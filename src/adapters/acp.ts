@@ -276,6 +276,20 @@ export function commandMissing(spawnFailed: boolean, stderr: string): boolean {
   return spawnFailed || /is not recognized as an internal or external command|: command not found/i.test(stderr) || (/ENOENT/.test(stderr) && /spawn/i.test(stderr));
 }
 
+/**
+ * An RPC error's message is often only "Internal error"; the agent's actual reason travels in `data`.
+ * Used for startup and prompt failures alike, so the human sees why.
+ */
+export function describeError(error: unknown): string {
+  const message = error instanceof Error ? error.message : String(error);
+  if (!(error instanceof RequestError) || error.data === undefined || error.data === null) return message;
+  const data: unknown = error.data;
+  const details = typeof data === "string" ? data
+    : typeof (data as { details?: unknown }).details === "string" && (data as { details: string }).details.trim() ? (data as { details: string }).details
+    : JSON.stringify(data)?.slice(0, 500);
+  return details?.trim() && !message.includes(details.trim()) ? `${message}: ${details.trim()}` : message;
+}
+
 /** Drives any agent that speaks the Agent Client Protocol over stdio. */
 export class AcpAdapter implements AgentAdapter {
   async start({ profile, cwd, runner, hooks, mcpServers = [], model, modelRequest, mode, resumeSessionId, awaitModels }: StartSessionOptions): Promise<AgentSession> {
@@ -444,7 +458,7 @@ export class AcpAdapter implements AgentAdapter {
         await Promise.race([selectModel(id), diedEarly]);
       }
     } catch (error) {
-      let message = error instanceof Error ? error.message : String(error);
+      let message = describeError(error);
       if (error instanceof RequestError && error.code === -32000 && classifyFailure(message) !== "login") {
         message = `Authentication required: ${message}`;
       }
@@ -492,6 +506,9 @@ export class AcpAdapter implements AgentAdapter {
         const response = await connection.agent.request("session/prompt", {
           sessionId,
           prompt: [{ type: "text", text }],
+        }).catch((error: unknown) => {
+          const message = describeError(error);
+          throw message === (error as Error | undefined)?.message ? error : new Error(message, { cause: error });
         });
         return { stopReason: response.stopReason };
       },

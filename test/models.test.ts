@@ -21,7 +21,7 @@ import { MemoryStorage } from "../src/providers/storage.js";
 /** What a real Claude Code agent reports, in its order. */
 const CLAUDE = ["default", "opus", "claude-fable-5-2", "sonnet", "haiku", "claude-fable-5-1", "claude-haiku-4-5-20251001", "claude-sonnet-5", "claude-opus-5", "claude-fable-5", "claude-opus-4-8", "claude-opus-4-7", "claude-opus-4-6", "claude-sonnet-4-6"];
 
-function startupAgent(options: { crash?: boolean; missing?: boolean; rpcError?: { code: number; message: string } } = {}) {
+function startupAgent(options: { crash?: boolean; missing?: boolean; rpcError?: { code: number; message: string; data?: unknown } } = {}) {
   const liveId = "claude-fable-5-2[1m]";
   const selected: string[] = [];
   let kills = 0;
@@ -84,6 +84,20 @@ test("ACP keeps the staged model RPC error when cleanup exits with code 1", asyn
   const agent = startupAgent({ rpcError: { code: -32602, message: "model is unavailable for this account" } });
   await assert.rejects(agent.start(agent.liveId), { message: "model selection: model is unavailable for this account" });
   assert.equal(agent.kills, 1);
+});
+
+test("ACP startup keeps the reason an agent sends in the error's data, and reads an expired login from it", async () => {
+  const details = "Unable to validate model: OAuth refresh token is no longer valid; run /login to re-authenticate";
+  const agent = startupAgent({ rpcError: { code: -32603, message: "Internal error", data: { details } } });
+  await assert.rejects(agent.start(agent.liveId), (error: Error) => {
+    assert.equal(error.message, `model selection: Internal error: ${details}`);
+    assert.equal(classifyFailure(error.message), "login");
+    return true;
+  });
+  const other = startupAgent({ rpcError: { code: -32603, message: "Internal error", data: { reason: "x" } } });
+  await assert.rejects(other.start(other.liveId), { message: 'model selection: Internal error: {"reason":"x"}' });
+  assert.equal(classifyFailure("Internal error: run /login"), "login");
+  assert.equal(classifyFailure("could not login to the build server"), undefined);
 });
 
 test("ACP recognizes an authentication refusal during model selection", async () => {
