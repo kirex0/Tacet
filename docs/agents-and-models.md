@@ -13,10 +13,9 @@ Tacet drives agents through the [Agent Client Protocol](https://agentclientproto
 | `codex` | `codex-acp` (`npm i -g @agentclientprotocol/codex-acp`) | Ran as a worker. As the conductor it sends no title with its permission requests for its MCP calls, which Tacet used to refuse; that is fixed. One run with a real Codex conductor started a worker, took its report and merged it; nothing longer has been tried. |
 | `opencode` | `opencode acp` | Untested |
 | `goose` | `goose acp` | Untested |
-| `gemini` | `gemini --acp` | Untested |
 | `antigravity` | `agy acp` | Untested |
 
-`tacet doctor` tells you which of these are ready on your machine and what the others need. `conductor` in the config file, or `--conductor`, names the profile the conductor runs on (default `kiro`); `worker` names the one workers use (default: the same as the conductor).
+`tacet doctor` reports the agents it finds and flags missing agents configured for the project. Run `tacet doctor <agent>` for an individual agent's status and install hint. `conductor` in the config file, or `--conductor`, names the profile the conductor runs on (default `kiro`); `worker` names the one workers use (default: the same as the conductor).
 
 ## Agent profiles
 

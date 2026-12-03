@@ -3,7 +3,8 @@
  * questions to the human, and treating a workflow that stops as waiting, not finished.
  */
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
+import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, beforeEach, test } from "node:test";
@@ -96,7 +97,7 @@ before(() => {
 beforeEach(() => fresh());
 after(async () => {
   await gateway.shutdown();
-  rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
+  await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
 });
 
 test("a worker started on a command gets the command first, alone on its line, with Tacet's note and rules after it", async () => {

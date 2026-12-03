@@ -306,7 +306,7 @@ test("project config is read, flags override it, and custom profiles replace bui
   assert.deepEqual(resolveSettings({ cwd: dir }).conductor, "kiro", "defaults apply without a config file");
   writeFileSync(join(project, ".tacet", "config.json"), "{ not json");
   assert.throws(() => loadConfig(project), /could not read .*config\.json/);
-  assert.deepEqual(mergeProfiles().map((p) => p.name), ["mock", "claude-code", "kiro", "codex", "opencode", "goose", "gemini"]);
+  assert.deepEqual(mergeProfiles().map((p) => p.name), ["mock", "claude-code", "kiro", "codex", "opencode", "goose", "antigravity"]);
 });
 
 test("doctor reports a working agent, a missing one with its install hint, and never sends a prompt", async () => {
