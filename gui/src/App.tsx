@@ -7,6 +7,7 @@ import { useDashboardData } from "./dashboard-data.ts";
 import { FilesScreen, InspectorTabs, useFileLists, WorkerPanels, type InspectorTab, type Reading } from "./files.tsx";
 import { accepted, enterAccepts, helpRows, knownWorkflows, LIST_ID, OPTION_ID, Suggestions, usageLine, useWorkflows } from "./complete.tsx";
 import { DOWN_HELP, DOWN_NOTE, RESTARTED_NOTE } from "./connection.ts";
+import { COMPOSER_DRAFT, useDraft, workerDraft } from "./draft.ts";
 import { NavStrip } from "./navstrip.tsx";
 import { HEADLESS_NOTICE, initialView, navVisible, showComposer } from "./headless.ts";
 import { unknownCommand, unknownCommandLine } from "./slash.ts";
@@ -24,7 +25,7 @@ import { nameLine, nameSpoken, workerName } from "./worker-name.ts";
 import { TurnLine } from "./turn-status.tsx";
 import { changedCheckPhrase } from "../../src/core/verification.ts";
 import { MotionContext, SceneBand, WorkerGlyph } from "./scene.tsx";
-import type { AppearanceState, Appearance } from "../../src/theme/appearance.ts";
+import type { AppearanceState, Appearance, ResolvedPalette } from "../../src/theme/appearance.ts";
 import { calmActive } from "../../src/theme/motion.ts";
 
 type View = "conversation" | "dashboard" | "files" | "rules" | "schedules" | "settings";
@@ -248,7 +249,7 @@ export function App() {
             }}
           />
         )}
-        {view === "settings" && <SettingsView settings={settings} appearance={state.appearance} themes={themes} mode={mode} onAppearance={setAppearance} onExplicitMotion={() => setExplicitMotion(true)} onPreviewAccent={(accent) => setPreview((now) => ({ ...now, accent }))} />}
+        {view === "settings" && <SettingsView settings={settings} appearance={state.appearance} themes={themes} mode={mode} onAppearance={setAppearance} onExplicitMotion={() => setExplicitMotion(true)} onPreviewAccent={(accent) => setPreview((now) => ({ ...now, accent }))} onPreviewPalette={(palette) => setPreview((now) => ({ ...now, palette }))} />}
       </main>
 
       {inspecting && (
@@ -366,7 +367,8 @@ function Conversation({
   onOpenWorker: (workerId: string) => void;
   onOpenFile: (workerId: string, file: { id?: string; path?: string }) => void;
 }) {
-  const [text, setText] = useState("");
+  // Kept outside this screen: opening Settings unmounts it, and the draft has to be there when it comes back.
+  const [text, setText] = useDraft(COMPOSER_DRAFT);
   const [local, setLocal] = useState<Local[]>([]);
   const [pick, setPick] = useState({ forInput: "", hi: 0 });
   /** The text Esc closed the list for; it stays closed until the text changes. */
@@ -379,6 +381,10 @@ function Conversation({
   const { error, run } = useAction();
   const end = useRef<HTMLDivElement>(null);
   const field = useRef<HTMLTextAreaElement>(null);
+  // A draft that comes back with several lines needs the box tall again.
+  useEffect(() => {
+    if (field.current && text) grow(field.current);
+  }, []);
   const first = state.cards[0];
   const live = useMemo(
     () => ({ plans: state.plans, tools: state.tools, filesSeq: state.filesSeq, turnStarts: state.turnStarts, ready: state.ready }),
@@ -892,7 +898,7 @@ function Inspector({
   const tab = reading ? "files" : chosen;
   const list = useFileLists([worker.id], state.filesSeq)[worker.id];
   const [output, setOutput] = useState("");
-  const [text, setText] = useState("");
+  const [text, setText] = useDraft(workerDraft(worker.id));
   const { error, busy, run } = useAction();
   const phase = phaseOf(worker);
   const name = workerName(worker, state.workers);
@@ -1303,6 +1309,7 @@ function SettingsView({
   onAppearance,
   onExplicitMotion,
   onPreviewAccent,
+  onPreviewPalette,
 }: {
   settings: Settings;
   appearance: AppearanceState | null;
@@ -1311,6 +1318,7 @@ function SettingsView({
   onAppearance: (change: Partial<Appearance>) => Promise<AppearanceState>;
   onExplicitMotion: () => void;
   onPreviewAccent: (accent: string | null) => void;
+  onPreviewPalette: (palette: ResolvedPalette | null) => void;
 }) {
   const [permission, setPermission] = useState(typeof Notification === "undefined" ? "unsupported" : Notification.permission);
   const budget = settings.budget;
@@ -1362,7 +1370,7 @@ function SettingsView({
 
       <ModelsGroup />
 
-      {appearance && <AppearanceSection state={appearance} themes={themes} mode={mode} onChange={onAppearance} onExplicitMotion={onExplicitMotion} onPreviewAccent={onPreviewAccent} />}
+      {appearance && <AppearanceSection state={appearance} themes={themes} mode={mode} onChange={onAppearance} onExplicitMotion={onExplicitMotion} onPreviewAccent={onPreviewAccent} onPreviewPalette={onPreviewPalette} />}
 
       <h2 className="label">This browser</h2>
       <div className="rows">

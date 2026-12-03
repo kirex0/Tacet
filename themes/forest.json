@@ -151,10 +151,7 @@
     "palette": {
       "g": "success",
       "a": "accent",
-      "t": {
-        "dark": "#3f5a40",
-        "light": "#aebb9c"
-      },
+      "t": "borderStrong",
       "y": "warning",
       "b": {
         "dark": "#8a6a4a",

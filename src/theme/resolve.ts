@@ -133,11 +133,19 @@ function resolveScene(scene: SceneFile, mode: "dark" | "light", colors: Record<R
   return out;
 }
 
-export function resolveTheme(id: string, theme: ThemeFile, options: { mode: "dark" | "light"; caps: Capabilities; accent?: string | null; forGui?: boolean }): ResolvedTheme {
+export function resolveTheme(id: string, theme: ThemeFile, options: { mode: "dark" | "light"; caps: Capabilities; accent?: string | null; forGui?: boolean; palette?: { colors: ThemeFile["colors"]; ansi16?: ThemeFile["ansi16"] } | null }): ResolvedTheme {
   const { caps, forGui = false } = options;
   const ascii = caps.ascii;
-  const mode = theme.colors[options.mode] ? options.mode : (modesOf(theme)[0] ?? options.mode);
-  const set: Partial<Record<Role, string>> = theme.colors[mode] ?? {};
+  // Colours come from the palette when one is given and the theme's own otherwise. A palette that lacks a mode or a role
+  // leaves the theme's colour for it, and the requested mode is never swapped for the other just because the palette has only one.
+  const palette = options.palette ?? undefined;
+  const has = (m: "dark" | "light") => theme.colors[m] !== undefined || palette?.colors[m] !== undefined;
+  const mode = has(options.mode) ? options.mode : (["dark", "light"] as const).find(has) ?? options.mode;
+  const set: Partial<Record<Role, string>> = { ...theme.colors[mode], ...palette?.colors[mode] };
+  // accent2 is optional and a palette that leaves it out means "same as accent", not the theme's second accent.
+  if (palette?.colors[mode] && palette.colors[mode]!.accent2 === undefined) delete set.accent2;
+  // A terminal's 16-colour table belongs to whichever colours it was written for.
+  const ansi16 = palette ? palette.ansi16 : theme.ansi16;
 
   // The override replaces accent only; accent2 follows the resolved accent when the theme gives none.
   const accent = options.accent || set.accent || "default";
@@ -148,7 +156,7 @@ export function resolveTheme(id: string, theme: ThemeFile, options: { mode: "dar
     if (forGui) return value === "default" ? (role ? GUI_DEFAULT[mode][role] : undefined) : isHex(value) ? value : ANSI_HEX[value];
     if (caps.depth === "none" || value === "default") return undefined;
     if (caps.depth !== "16") return value;
-    const themed = role && value === (set[role] ?? "") ? theme.ansi16?.[role] : undefined;
+    const themed = role && value === (set[role] ?? "") ? ansi16?.[role] : undefined;
     return themed ?? (isHex(value) ? nearestAnsi(value) : value);
   };
 

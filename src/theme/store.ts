@@ -6,7 +6,7 @@ import { mkdirSync, readFileSync, readdirSync, renameSync, watch, writeFileSync,
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { DEFAULT_APPEARANCE, parseAppearance, type Appearance, type AppearanceState } from "./appearance.js";
+import { DEFAULT_APPEARANCE, parseAppearance, resolvePalette, type Appearance, type AppearanceState } from "./appearance.js";
 import { modesOf } from "./resolve.js";
 import { parseTheme, type ThemeFile, type ThemeProblem } from "./schema.js";
 
@@ -66,13 +66,18 @@ export class ThemeStore {
     const wanted = this.entries.find((e) => e.id === this.appearance.theme && e.file);
     const chosen = wanted ?? this.entries.find((e) => e.id === FALLBACK_ID && e.file);
     if (!chosen?.file) throw new Error(`the built-in "${FALLBACK_ID}" theme could not be loaded`);
-    return { appearance: { ...this.appearance }, theme: { id: chosen.id, file: chosen.file } };
+    // A palette that points at nothing that loaded is not used, and what was saved is left as it is, so it returns with the file.
+    return { appearance: { ...this.appearance }, theme: { id: chosen.id, file: chosen.file }, palette: resolvePalette(this.appearance, this.entries) };
   }
 
   setAppearance(change: Partial<Appearance>): AppearanceState {
     const next: Appearance = { ...this.appearance, ...change };
     // A theme that cannot be loaded is not chosen; the other fields still apply.
     if (change.theme !== undefined && !this.entries.some((e) => e.id === change.theme && e.file)) next.theme = this.appearance.theme;
+    // Likewise a palette that does not exist. A theme that is merely broken right now is left chosen, so it returns with its file.
+    if (change.palette !== undefined && next.palette !== "theme" && !resolvePalette(next, this.entries)) next.palette = this.appearance.palette;
+    // Deleting the custom palette in use puts the theme's own colours back.
+    if (next.palette.startsWith("custom:") && !resolvePalette(next, this.entries)) next.palette = "theme";
     this.writeAppearance(next);
     this.appearance = next;
     const state = this.state();

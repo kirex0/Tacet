@@ -25,7 +25,7 @@ export const COMMANDS: CommandSpec[] = [
   { name: "clear", description: "Start a new conversation with the conductor", usage: "/clear", surfaces: both },
   { name: "model", description: "Show the conductor's model, or change it", usage: "/model conductor <name>", surfaces: both, aliases: ["models"] },
   { name: "schedules", description: "Show your schedules, or run, pause or resume one", usage: "/schedules [run|pause|resume] <name>", surfaces: both, aliases: ["schedule"] },
-  { name: "theme", description: "Show the themes, or switch to one", usage: "/theme [name]", surfaces: both },
+  { name: "theme", description: "Show the themes, or switch to one", usage: "/theme [name | mode auto|dark|light | colors theme|<id>]", surfaces: both },
   { name: "motion", description: "Set how much moves: off, calm or full", usage: "/motion off|calm|full", surfaces: both },
   { name: "scene", description: "Set the scene strip: off, small or tall", usage: "/scene off|small|tall", surfaces: both },
   { name: "stop", description: "Stop a worker; add now to skip its summary", usage: "/stop <worker> [now]", surfaces: both },
@@ -177,7 +177,12 @@ export function complete(input: string, context: CompletionContext): Completion 
         const modes = ["auto", "dark", "light"].map((m) => item(m, m, "Values"));
         return { from: argStart + afterMode[0].length, items: narrow(modes, args.slice(afterMode[0].length), (i) => [i.label]) };
       }
-      const items = [...(context.themes ?? []).map((t) => item(t.id, t.id, "Values", t.name, [t.name])), item("mode", "mode ", "Values", "auto, dark or light")];
+      const afterColors = /^colors\s+/i.exec(args);
+      if (afterColors) {
+        const own = [item("theme", "theme", "Values", "the chosen theme's own colours"), ...(context.themes ?? []).map((t) => item(t.id, t.id, "Values", `${t.name} colours`, [t.name]))];
+        return { from: argStart + afterColors[0].length, items: narrow(own, args.slice(afterColors[0].length), (i) => [i.label, ...(i.keys ?? [])]).slice(0, MAX_COMPLETIONS).map(stripKeys) };
+      }
+      const items = [...(context.themes ?? []).map((t) => item(t.id, t.id, "Values", t.name, [t.name])), item("mode", "mode ", "Values", "auto, dark or light"), item("colors", "colors ", "Values", "pick colours apart from the theme")];
       return { from: argStart, items: narrow(items, args, (i) => [i.label, ...(i.keys ?? [])]).slice(0, MAX_COMPLETIONS).map(stripKeys) };
     }
     case "motion":

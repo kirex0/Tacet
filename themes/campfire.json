@@ -153,10 +153,7 @@
     "palette": {
       "r": "danger",
       "y": "warning",
-      "b": {
-        "dark": "#8a6a4a",
-        "light": "#7a5a3a"
-      },
+      "b": "textFaint",
       "g": "success",
       "a": "accent",
       "s": "textFaint",

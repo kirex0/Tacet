@@ -82,6 +82,33 @@ test("a bad value is refused by name", () => {
   assert.throws(() => gateway.setAppearance({ idleMinutes: -1 }), /idleMinutes/);
 });
 
+const MINE = { id: "mine", name: "Mine", colors: { dark: { bg: "#101010", text: "#f0f0f0", accent: "#ff00aa" } } };
+
+test("colours are chosen apart from the theme: another theme's, or a palette of your own made in the same request", () => {
+  const forest = gateway.setAppearance({ theme: "aquarium", palette: "from:forest" });
+  assert.equal(forest.theme.id, "aquarium", "the style stays");
+  assert.equal(forest.palette?.id, "from:forest");
+  assert.equal(forest.palette?.name, "Forest");
+  const own = gateway.setAppearance({ customPalettes: [MINE], palette: "custom:mine" });
+  assert.equal(own.palette?.name, "Mine");
+  assert.equal(own.appearance.customPalettes.length, 1);
+  // Deleting the palette in use puts the theme's own colours back.
+  const gone = gateway.setAppearance({ customPalettes: [] });
+  assert.equal(gone.appearance.palette, "theme");
+  assert.equal(gone.palette, null);
+  gateway.setAppearance({ theme: "tacet", palette: "theme" });
+});
+
+test("a palette that is malformed or does not exist is refused by name", () => {
+  assert.throws(() => gateway.setAppearance({ palette: "forest" }), /palette/);
+  assert.throws(() => gateway.setAppearance({ palette: "from:nothing" }), /palette.*does not exist/);
+  assert.throws(() => gateway.setAppearance({ palette: "custom:ghost" }), /palette.*does not exist/);
+  assert.throws(() => gateway.setAppearance({ customPalettes: [{ ...MINE, colors: { dark: { bg: "red" } } }] }), /customPalettes/);
+  assert.throws(() => gateway.setAppearance({ customPalettes: [MINE, MINE] }), /customPalettes/);
+  assert.throws(() => gateway.setAppearance({ customPalettes: "x" as never }), /customPalettes/);
+  assert.equal(gateway.getAppearance().appearance.palette, "theme", "nothing changed");
+});
+
 test("the HTTP routes read and change it", async () => {
   const put = await call("PUT", "/v1/appearance", { motion: "full" });
   assert.equal(put.status, 200);

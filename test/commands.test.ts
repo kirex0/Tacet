@@ -112,9 +112,13 @@ test("/theme offers each theme and mode, then the modes; /motion and /scene offe
   const themes = [{ id: "tacet", name: "Tacet" }, { id: "forest", name: "Forest" }];
   const list = complete("/theme ", context({ themes }))!;
   assert.equal(list.from, "/theme ".length);
-  assert.deepEqual(list.items.map((i) => [i.label, i.insert, i.detail]), [["tacet", "tacet", "Tacet"], ["forest", "forest", "Forest"], ["mode", "mode ", "auto, dark or light"]]);
+  assert.deepEqual(list.items.map((i) => [i.label, i.insert, i.detail]), [["tacet", "tacet", "Tacet"], ["forest", "forest", "Forest"], ["mode", "mode ", "auto, dark or light"], ["colors", "colors ", "pick colours apart from the theme"]]);
   assert.deepEqual(labels("/theme fo", { themes }), ["forest"]);
-  assert.deepEqual(labels("/theme "), ["mode"], "no themes known yet");
+  assert.deepEqual(labels("/theme "), ["mode", "colors"], "no themes known yet");
+  const colors = complete("/theme colors ", context({ themes }))!;
+  assert.equal(colors.from, "/theme colors ".length);
+  assert.deepEqual(colors.items.map((i) => i.label), ["theme", "tacet", "forest"]);
+  assert.deepEqual(labels("/theme colors fo", { themes }), ["forest"]);
   const modes = complete("/theme mode ", context({ themes }))!;
   assert.equal(modes.from, "/theme mode ".length);
   assert.deepEqual(modes.items.map((i) => i.label), ["auto", "dark", "light"]);

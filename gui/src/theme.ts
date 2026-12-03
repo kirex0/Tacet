@@ -35,12 +35,13 @@ const tint = (colour: string, percent: number) => `color-mix(in srgb, ${colour} 
 /**
  * The CSS variables for a resolved theme: name to value. Pure, so it runs without a DOM.
  * A theme's accent is used as given in both modes. The light-mode darkening applies to the user's accent
- * override, and to the built-in tacet theme, whose look before themes existed was its accent darkened that way.
+ * override, and to the built-in tacet colours, whose look before themes existed was its accent darkened that way.
+ * `tacetColours` says the colours drawn are tacet's own; it follows the colours chosen, not the style, and defaults to the theme's id.
  */
-export function cssVariables(theme: ResolvedTheme, accentOverride: string | null): Record<VariableName, string> {
+export function cssVariables(theme: ResolvedTheme, accentOverride: string | null, tacetColours: boolean = theme.id === "tacet"): Record<VariableName, string> {
   const c = theme.colors as Record<Role, string>;
   const light = theme.mode === "light";
-  const legacyTacet = theme.id === "tacet" && light;
+  const legacyTacet = tacetColours && light;
   const accent = accentOverride ?? c.accent;
   const darkened = light && (accentOverride !== null || legacyTacet);
   return {
@@ -77,11 +78,11 @@ const PAINT_KEY = "tacet.paint";
 const MAX_PAINT = 4000;
 
 /** Paints the app: sets the variables on the root, and the resolved mode as data-theme for the rules that depend on it. `remember` false is for a preview, which the next page load must not start from. */
-export function applyResolved(theme: ResolvedTheme, accentOverride: string | null, remember = true): void {
+export function applyResolved(theme: ResolvedTheme, accentOverride: string | null, remember = true, tacetColours?: boolean): void {
   const { document, localStorage } = dom();
   const root = document?.documentElement;
   if (!root) return;
-  const vars = cssVariables(theme, accentOverride);
+  const vars = cssVariables(theme, accentOverride, tacetColours);
   for (const [name, value] of Object.entries(vars)) root.style.setProperty(name, value);
   root.dataset.theme = theme.mode;
   if (!remember) return;

@@ -141,15 +141,9 @@
   },
   "scene": {
     "palette": {
-      "b": {
-        "dark": "#414d5a",
-        "light": "#a9b4bf"
-      },
+      "b": "borderStrong",
       "l": "warning",
-      "r": {
-        "dark": "#5d7d99",
-        "light": "#7f9cb5"
-      },
+      "r": "textFaint",
       "a": "accent",
       "p": "accent2",
       "g": "success"

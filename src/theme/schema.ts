@@ -98,6 +98,8 @@ export function contrast(a: string, b: string): number {
 }
 
 const colour = z.string().refine(isColor, { message: "must be #rrggbb, an ANSI colour name such as brightBlue, or default" });
+// A { dark, light } pair in a scene palette may name a role, so the colour follows whatever colours are chosen.
+const sceneColour = z.union([colour, z.enum(ROLES)]);
 const interval = z.number().min(MIN_INTERVAL, { message: `interval must be at least ${MIN_INTERVAL} ms` });
 const unit = z.number().min(0).max(1);
 const range = z.tuple([z.number().min(0), z.number().min(0)]);
@@ -134,7 +136,7 @@ const themeSchema = z.strictObject({
   mascot: z.strictObject({ color: z.enum(ROLES).optional(), ...(Object.fromEntries(MASCOT_ANIMATIONS.map((a) => [a, animation.optional()])) as Record<MascotAnimation, z.ZodOptional<typeof animation>>) }).optional(),
   scene: z
     .strictObject({
-      palette: z.record(z.string(), z.union([z.string(), z.strictObject({ dark: colour, light: colour })])).optional(),
+      palette: z.record(z.string(), z.union([z.string(), z.strictObject({ dark: sceneColour, light: sceneColour })])).optional(),
       layers: z
         .array(
           z.strictObject({
@@ -286,18 +288,24 @@ type Report = (path: string, message: string) => void;
 
 const CONTRAST_MIN: Partial<Record<Role, number>> = { text: 7, textMuted: 4.5, textFaint: 3, accent: 3, success: 3, warning: 3, danger: 3, accent2: 3 };
 
+/** Roles in one colour set that are hard to read against its background. Only #rrggbb values can be measured. */
+export function contrastProblems(set: Partial<Record<Role, string>> | undefined): Array<{ role: Role; ratio: number; min: number }> {
+  const bg = set?.bg;
+  if (!set || !bg || !HEX.test(bg)) return [];
+  const out: Array<{ role: Role; ratio: number; min: number }> = [];
+  for (const [role, min] of Object.entries(CONTRAST_MIN) as Array<[Role, number]>) {
+    const value = set[role];
+    if (!value || !HEX.test(value)) continue;
+    const ratio = contrast(value, bg);
+    if (ratio < min) out.push({ role, ratio, min });
+  }
+  return out;
+}
+
 function checkColors(theme: ThemeFile, err: Report, warn: Report): void {
   if (!theme.colors.dark && !theme.colors.light) err("colors", "needs a dark set, a light set, or both");
   for (const mode of ["dark", "light"] as const) {
-    const set = theme.colors[mode];
-    const bg = set?.bg;
-    if (!set || !bg || !HEX.test(bg)) continue;
-    for (const [role, min] of Object.entries(CONTRAST_MIN) as Array<[Role, number]>) {
-      const value = set[role];
-      if (!value || !HEX.test(value)) continue;
-      const ratio = contrast(value, bg);
-      if (ratio < min) warn(`colors.${mode}.${role}`, `${role} has contrast ${ratio.toFixed(2)}:1 against bg; aim for at least ${min}:1`);
-    }
+    for (const { role, ratio, min } of contrastProblems(theme.colors[mode])) warn(`colors.${mode}.${role}`, `${role} has contrast ${ratio.toFixed(2)}:1 against bg; aim for at least ${min}:1`);
   }
 }
 
