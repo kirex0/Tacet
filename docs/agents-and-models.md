@@ -14,6 +14,7 @@ Tacet drives agents through the [Agent Client Protocol](https://agentclientproto
 | `opencode` | `opencode acp` | Untested |
 | `goose` | `goose acp` | Untested |
 | `gemini` | `gemini --acp` | Untested |
+| `antigravity` | `agy acp` | Untested |
 
 `tacet doctor` tells you which of these are ready on your machine and what the others need. `conductor` in the config file, or `--conductor`, names the profile the conductor runs on (default `kiro`); `worker` names the one workers use (default: the same as the conductor).
 
