@@ -281,6 +281,24 @@ export interface Rule {
   source?: "company";
 }
 
+export type RuleRole = "worker" | "reviewer" | "conductor";
+
+/** When a rule applies: every given field must fit, and any entry of a field is enough. Absent fields do not narrow it. */
+export interface RuleWhen {
+  /** Absent means worker and reviewer. */
+  roles?: RuleRole[];
+  tags?: string[];
+  phases?: string[];
+  agents?: string[];
+  /** Globs matched against the files a worker changed. */
+  paths?: string[];
+  /** Workflow commands, without the leading slash. */
+  commands?: string[];
+}
+
+/** What a caller gives to add or change a rule: a `when`, or an old scope string, or neither (every worker and reviewer). */
+export type RuleInput = Omit<Rule, "id" | "createdAt" | "when" | "scope"> & { when?: RuleWhen; scope?: string };
+
 export interface CardOption {
   id: string;
   label: string;

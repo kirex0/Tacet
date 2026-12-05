@@ -9,16 +9,7 @@ export interface RuleTarget {
   phase?: string;
 }
 
-const SCOPE = /^(all|(tag|agent|phase):[a-z0-9][a-z0-9._-]*)$/;
-
-/** Normalises a scope and rejects anything that is not one of the four forms. */
-export function parseScope(scope: string): string {
-  const clean = scope.trim().toLowerCase();
-  if (!SCOPE.test(clean)) {
-    throw new Error(`invalid scope "${scope}"; use "all", "tag:<name>", "agent:<name>" or "phase:<name>"`);
-  }
-  return clean;
-}
+export { parseScope } from "./when.js";
 
 export function ruleMatches(rule: Rule, target: RuleTarget): boolean {
   if (rule.scope === "all") return true;
