@@ -276,7 +276,7 @@ test("shares are written as counts", () => {
 - Test: `test/rules-when.test.ts`
 
 **Interfaces:**
-- Produces, in `src/core/types.ts`:
+- Produces, in `src/core/types.ts`. `RuleRole`, `RuleWhen` and `RuleInput` are added in this task; the `Rule` type is shown as it will be after Task 5, which is the task that changes it:
 
 ```ts
 export type RuleRole = "worker" | "reviewer" | "conductor";
