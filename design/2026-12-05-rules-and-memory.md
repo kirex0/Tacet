@@ -182,7 +182,9 @@ A rule fits when every field of `when` that is given matches, and within one fie
 - A rule with no `paths` and no `doc` that fits is written into the brief in full, as today.
 - A rule with `paths` cannot be decided when the worker starts, since nobody knows yet which files it will change. A short one (300 characters or fewer **(my call)**) is written into the brief with its condition: "For files matching `gui/**`: …". A longer one is named in one line: "Before changing files matching `gui/**`, read the rule 'UI style' with `rule_read`."
 - A rule with a `doc` is always named in one line and fetched, whether or not it has `paths`: "Read the rule 'UI style' with `rule_read` before you start", or the path form above.
-- `rule_read(rule)` is a new worker tool. It returns the rule's text, and the `doc` file's content when there is one, limited to files inside the project and to 20,000 characters **(my call)**. The file is read from the worker's own working directory, and from the project folder when it is not there **(my call)**: the worker then reads the same copy its agent would load, and a doc you have not committed yet is still found.
+- `rule_read(rule)` is a new worker tool. It returns the rule's text, and the `doc` file's content when there is one, limited to files inside the project and to 20,000 characters **(my call)**.
+- **Which copy of a `doc` is read (my call).** The file as it was at the commit the worker's branch started from (`WorkerInfo.baseCommit`), and the project folder's copy when the file is not in that commit or the worker has no base commit. A worker is then held to the rule as it stood before its own work, even if that work edits the file, and a doc you have not committed yet is still found.
+- **Work that changes a rule's `doc`.** When the files a worker changed include the `doc` of any rule, the `[Tacet]` line on its report says which rule, and its reviewer is told: "This work changes the file behind the rule 'UI style'. Say so in your findings." The change applies to later workers once it is merged, like any other edit to that file.
 - **When the worker reports done**, Tacet already knows the files it changed. If they match a path rule the worker was only pointed at and never read, the worker is sent back once with that rule's text and asked to bring its changes into line and report again. This is handled like a failing check and happens at most once per worker **(my call)**.
 
 **Files an agent loads by itself**
@@ -197,12 +199,17 @@ A rule fits when every field of `when` that is given matches, and within one fie
 - The same holds for a reviewer on that agent.
 - A rule whose words are in `text` is always delivered. There is no file for the agent to have loaded.
 
-**How a rule reaches a reviewer.** `reviewBrief` gains the instruction rules whose `roles` include `reviewer` and that fit the reviewed worker's tags, phase, workflow command and the files it changed, under "The human's standing rules. A change that breaks one is a finding; name the rule." A rule without a `doc` is given in full. A rule with a `doc` is named and read with `rule_read`, as for a worker. The reviewer's own agent is what `agents` and `loads` are compared with.
+**How a rule reaches a reviewer.** `reviewBrief` gains the instruction rules whose `roles` include `reviewer` and that fit the reviewed worker's tags, phase, workflow command and the files it changed, under "The human's standing rules. A change that breaks one is a finding; name the rule." A rule without a `doc` is given in full. A rule with a `doc` is named and read with `rule_read`, as for a worker, and the copy read is the one from the reviewed worker's base commit, so work is never judged against its own edit of a rule. The reviewer's own agent is what `agents` and `loads` are compared with.
 
 **How a rule reaches the conductor**
 
 - Rules with the `conductor` role and no `commands` are added after the conductor's brief and to the snapshot it is given after a rollover, a restart or `/clear`. A `doc` is read from the project folder and given in full, up to the same 20,000 characters. When one is added or removed during a conversation, the conductor is told on a `[tacet]` line.
-- Rules with the `conductor` role and `commands` are not in that standing list. They are given at two moments **(my call)**: with the `[tacet]` note that already tells the conductor a message starts with one of your workflows, when the command matches; and in the snapshot, for as long as a worker started on that command is open. Tags, phases, agents and paths on a conductor rule are ignored, since the conductor has none.
+- Rules with the `conductor` role and `commands` are not in that standing list. They are given at three moments **(my call)**:
+  - with the `[tacet]` note that already tells the conductor a message starts with one of your workflows, when the command matches;
+  - in the result of `worker_start`, when the worker it starts runs that command, whether the conductor passed the command or the profile's `entry` supplied it. This covers a workflow asked for in words, and one a schedule starts;
+  - in the snapshot, for as long as a worker started on that command is open.
+- Tags, phases, agents and paths on a conductor rule are ignored, since the conductor has none.
+- **On a headless gateway**, where the conductor is the person's own agent and gets no brief, snapshot or `[tacet]` lines, standing conductor rules are returned by `tacet_status`, and command rules in the result of `worker_start` as above **(my call)**. `rule_list` shows both.
 
 **Unchanged:** a new rule needs your confirmation on a card; company rules come first and cannot be edited or removed; routing works as it does now, with `when` in place of `scope`.
 
@@ -216,6 +223,7 @@ interface Note {
   text: string;                    // up to 600 characters (my call; 400 today)
   topic?: string;                  // one or two words: "testing", "release"
   paths?: string[];                // the files or folders it is about
+  when?: { tags?: string[]; phases?: string[]; agents?: string[] };   // which workers a pinned note is written into the brief of; absent: all
   status: "new" | "kept";          // new: a worker wrote it and nobody has looked. kept: you kept it.
   pinned?: boolean;                // kept notes only: written into briefs in full, as a lesson is today
   from: { workerId: string; taskId: string; agent: string; at: string; commit?: string };
@@ -239,7 +247,7 @@ A note is given to workers on every agent. A note written by a worker on one age
 
 ```
 Notes from earlier workers. They are hints, not orders, and may be out of date.
-- <pinned notes, in full, at most ten>
+- <pinned notes that fit this worker, in full, the newest twenty at most>
 There are more, about: testing (4), gui/ (6), src/server/ (3), release (1).
 Before you explore one of these, call recall with a path or a few words; it costs less than finding it out again.
 When you find out something the next worker would otherwise have to find out again, save it with note.
@@ -247,16 +255,24 @@ When you find out something the next worker would otherwise have to find out aga
 
 The list of what exists is built from topics and leading folders and stays under about 300 characters however many notes there are.
 
-**Out of date.** A note with `paths` and a `commit` is out of date when git shows a later commit touching those paths. This is worked out when `recall` is called. Such a note is still returned, last and labelled.
+A pinned note is written into the brief of the workers its `when` fits, matched as a rule's is. Twenty is today's limit for lessons and stays **(my call)**. When more than twenty pinned notes fit, the Notes section says which ones are not being sent, which today nobody is told (finding 10).
+
+**Out of date (my call).** Workers do not commit; `task_merge` commits their work. So:
+
+- `from.commit` starts as the commit the writing worker's branch started from. When that worker's work is merged with `task_merge`, the commit of its notes is moved to the merge, so a note is not made out of date by the very work that produced it.
+- A note with `paths` is out of date for a recalling worker when a commit after `from.commit`, and reachable from the commit the recalling worker started from, touches those paths.
+- When `from.commit` is not in the recalling worker's history at all, the note is labelled "written on work that is not in your branch" and is not counted as out of date.
+- This is worked out when `recall` is called. An out-of-date note is still returned, last and labelled.
+- The 60-day removal below is judged against the branch checked out in the project folder.
 
 **Looking notes over.** The Rules screen gains a Notes section (or becomes two tabs **(builder's choice)**). Each note shows its text, which worker wrote it on which task and when, how often it was used, and whether it is out of date or flagged. You can keep it, pin it, reword it or remove it. The Dashboard's "needs you" list gets one line, "N notes to look over", in place of N cards. A new note that is out of date and has not been used for 60 days is removed by itself; at most 500 new notes are held, least used going first **(my call)**.
 
-**Telling the conductor to remember something** works as now: `rule_set` with kind `lesson` is still accepted, still goes to a card, and becomes a kept, pinned note.
+**Telling the conductor to remember something** works as now: `rule_set` with kind `lesson` is still accepted, still goes to a card, and becomes a kept, pinned note. Its scope becomes the note's `when`. `rule_list` still returns kept notes, marked as notes, and `rule_remove` still removes one by its id, so "drop that lesson" keeps working **(my call)**. Notes nobody has looked at are not shown to the conductor.
 
 **The switch.** `memory.review` in `.tacet/config.json` is `later` or `card`.
 
 - `later` is the default **(owner)**: a note is saved at once and looked over in your own time.
-- `card` asks before every note is saved, as a lesson does today.
+- `card` asks before every note is saved, as a lesson does today. The card offers "Keep", "Keep and tell every worker" and "Don't", and takes your own wording. A note you approve is `kept`, so it is shared and is not asked about again; the second answer also pins it **(my call)**.
 - A hosted gateway, where everyone signed in shares one set of workers, defaults to `card` **(my call)**.
 - `memory.enabled: false` turns notes off: no tools, nothing in the brief.
 
@@ -278,9 +294,11 @@ Later, and only if section 1's numbers show notes are used:
 
 ### 5. Moving from the old file
 
-`.tacet/rules.json` gains `"version": 2`. A file without it is read as today's format: each `scope` becomes a `when`, and each `lesson` becomes a kept, pinned note, so on the day of the change every worker is told exactly what it was told the day before. The file is rewritten, and `.tacet/memory.json` created, on the first save after that, not on load. Events and API responses carry `when`; `scope` is still accepted on input for one release.
+`.tacet/rules.json` gains `"version": 2`. A file without it is read as today's format: each `scope` becomes a `when`, and each `lesson` becomes a kept, pinned note whose `when` is the lesson's scope, so on the day of the change every worker is told exactly what it was told the day before. The file is rewritten, and `.tacet/memory.json` created, on the first save after that, not on load. Events and API responses carry `when`; `scope` is still accepted on input for one release.
 
 A field of a rule or a note that this version does not know is kept as it is when the file is read and saved **(my call)**. Project 2 adds fields, and a file written by a newer Tacet must not lose them when an older one saves it.
+
+**A teammate on the release before this one (my call).** `rules.json` is committed and shared, and today's code fails on a rule that has no `scope`. So every rule is still written with a `scope` beside its `when`: the old string when the rule says no more than an old scope could, and otherwise a value today's code matches to nothing. An older Tacet then starts as before, applies the rules it can express, and ignores the rest instead of applying them wrongly. It does not see notes, which have moved to `.tacet/memory.json`. An older Tacet that saves the file drops the top-level `version`, so a rule is recognised as the new format by its `when`, not by the file's version alone.
 
 ## What the two later projects need from this one
 
@@ -315,6 +333,7 @@ Docs to change with them: `docs/rules-and-lessons.md`, `docs/agents-and-models.m
 - **Notes cost more than they save.** A `recall` that returns nothing useful is a wasted call, and a wrong note costs a wrong turn. Phase 0 is there to show it; `memory.enabled` is there to stop it.
 - **A pointed-at rule is not read.** The send-back at "done" and the reviewer's copy both catch it, at the price of one more round.
 - **A poisoned note.** Guarded as listed in section 3. It remains the largest change in what Tacet trusts, and it now crosses agents: a note one vendor's agent wrote from a ticket or a web page can be recalled by another's.
+- **A rule's `doc` can change without a card.** You confirm the rule that points at the file, not each later edit of the file. Edits arrive through merges, which are yours to land, and work that makes one is flagged on its report and to its reviewer. A worker is never held to its own edit.
 - **A wrong `loads` list.** Too long, and a worker is told its agent has a file it does not have; it reads the rule with `rule_read`, so nothing is missed. Too short, and a worker reads a file it already had; that is a duplicate, the lesser harm. An agent's behaviour can also change between versions, which is why the lists are checked against a real session and can be overridden in a profile.
 - **The outcome table is read as a ranking.** Agents get different work, so their figures are not like for like, and small counts mislead. The table says how many workers each row rests on, and nothing in this project acts on it.
 - **More tools for a worker.** Four become six (`note` in place of `lesson`, plus `recall` and `rule_read`). Each adds about a hundred tokens to every worker.
@@ -333,10 +352,15 @@ Docs to change with them: `docs/rules-and-lessons.md`, `docs/agents-and-models.m
 
 For checking while reading:
 
-1. A rule's `doc` is read from the worker's own working directory first, then the project folder.
+1. A rule's `doc` is read as it was at the commit the worker started from, then from the project folder. Work that changes a rule's `doc` is flagged on its report and to its reviewer.
 2. A rule its agent already loads is still named in the brief, with different words, and is not withheld.
-3. A conductor rule tied to a command is given with the note that the command was typed, and in the snapshot while a worker on that command is open.
+3. A conductor rule tied to a command is given with the note that the command was typed, in the result of `worker_start` for that command, and in the snapshot while a worker on that command is open. On a headless gateway, conductor rules come through `tacet_status` and `worker_start`.
 4. Outcomes are shown as a table by agent and model, with small counts marked, and nothing acts on them yet.
 5. A hosted gateway starts with `memory.review` set to `card`.
 6. Unknown fields in the rules and notes files are kept when saved.
 7. Recording which file a rule was copied from, and warning on drift, is left to project 2; this project only makes room for it.
+8. A pinned note keeps a `when`, so a lesson scoped to a tag today reaches the same workers after the change; twenty pinned notes at most per brief, as now.
+9. With `memory.review` set to `card`, an approved note is kept and shared, and pinned only if you choose that answer.
+10. A note is out of date only through commits other than the work that produced it, judged from the recalling worker's own starting commit.
+11. The conductor can still list and remove kept notes with `rule_list` and `rule_remove`.
+12. Rules are written so that the release before this one still starts and ignores what it cannot express.
