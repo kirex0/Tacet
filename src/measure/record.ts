@@ -38,3 +38,11 @@ export function noteCall(m: WorkerMeasure | undefined, tool: "rule_read" | "note
   calls[tool] = (calls[tool] ?? 0) + 1;
   return { ...m, calls };
 }
+
+export function noteFailure(m: WorkerMeasure | undefined, kind: "login" | "limit" | "crash"): WorkerMeasure {
+  return { ...m, failure: kind };
+}
+
+export function noteHandedOff(m: WorkerMeasure | undefined): WorkerMeasure {
+  return { ...m, handedOff: true };
+}

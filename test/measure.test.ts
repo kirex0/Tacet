@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { measureBrief, noteCall, notePeak, noteReview, noteSentBack, noteVerified } from "../src/measure/record.js";
+import { measureBrief, noteCall, noteFailure, noteHandedOff, notePeak, noteReview, noteSentBack, noteVerified } from "../src/measure/record.js";
 
 test("a brief's sizes add up to its length", () => {
   const sizes = measureBrief("INTRO\n\nRULES\n\nNOTES\n\nTASK", { rules: "RULES", notes: "NOTES", task: "TASK" });
@@ -30,4 +30,18 @@ test("reviews keep the first and the last verdict", () => {
 });
 test("calls are counted by tool", () => {
   assert.deepEqual(noteCall(noteCall(undefined, "rule_read"), "rule_read").calls, { rule_read: 2 });
+});
+
+test("noteFailure records why a worker failed and keeps the rest", () => {
+  const before = { peakContext: 7 };
+  assert.deepEqual(noteFailure(before, "limit"), { peakContext: 7, failure: "limit" });
+  assert.deepEqual(before, { peakContext: 7 }, "the input is not changed");
+  assert.deepEqual(noteFailure(undefined, "crash"), { failure: "crash" });
+});
+
+test("noteHandedOff marks a worker whose work was handed over and keeps the rest", () => {
+  const before = { checks: "failed" as const };
+  assert.deepEqual(noteHandedOff(before), { checks: "failed", handedOff: true });
+  assert.deepEqual(before, { checks: "failed" }, "the input is not changed");
+  assert.deepEqual(noteHandedOff(undefined), { handedOff: true });
 });

@@ -10,7 +10,7 @@ import { evaluateAccept, parseAccept } from "./acceptance.js";
 import { runCheck, type Check } from "./checks.js";
 import { formatSnapshot, resolveRollover, shouldRollOver, type RolloverConfig } from "./conductor/snapshot.js";
 import { composeTurn, followUp, lostConversationNote, newConversationNote, repeatNudge, rolloverNote, reviewBrief, STOP_PROMPT, switchedAgentNote, WHERE_PROMPT, workerBrief, workflowBrief, rulesSection, lessonsSection, type Inbound } from "./conductor/briefs.js";
-import { measureBrief, noteReview, noteSentBack, noteVerified, notePeak } from "./measure/record.js";
+import { measureBrief, noteFailure, noteHandedOff, noteReview, noteSentBack, noteVerified, notePeak } from "./measure/record.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { guiDir, nodeScript } from "./config.js";
 import { HEADLESS_TOOLS, HeadlessConductor, OMITTED_TOOLS, toInboxItem } from "./headless/conductor.js";
@@ -4739,7 +4739,7 @@ ${left}
       info.error = `${info.agent} is not logged in (${shortError(info.error)}). Check that ${info.agent} runs and is logged in (tacet doctor --prompt ${info.profile}), then retry`;
     }
     const kind = raw ?? classifyFailure(info.error);
-    if (kind) info.measure = { ...info.measure, failure: kind };
+    if (kind) info.measure = noteFailure(info.measure, kind);
     if (kind) {
       const at = Date.now();
       const span = TROUBLE_MS[kind];
@@ -4895,7 +4895,7 @@ ${left}
         },
       });
       if ("card" in outcome) throw new Error("the handover needs an agent choice; name a profile");
-      info.measure = { ...info.measure, handedOff: true };
+      info.measure = noteHandedOff(info.measure);
       await this.saveWorker(old);
       return outcome.worker;
     } finally {
