@@ -95,6 +95,22 @@ export interface WorkerReport {
   verification?: Verification;
 }
 
+/** Characters, not tokens. */
+export interface BriefSizes { fixed: number; rules: number; notes: number; task: number }
+export type ChecksOutcome = "passed_first" | "passed_after_fix" | "failed" | "not_checked";
+export type ReviewOutcome = "approved" | "changes_requested" | "unclear";
+export interface WorkerMeasure {
+  brief?: BriefSizes;
+  peakContext?: number;
+  calls?: { rule_read?: number; note?: number; recall?: number };
+  /** The first report this worker made as done, and nothing after it. */
+  checks?: ChecksOutcome;
+  sentBack?: { checks?: number; accept?: number; rule?: number };
+  reviews?: { rounds: number; first: ReviewOutcome; last: ReviewOutcome };
+  failure?: "login" | "limit" | "crash";
+  handedOff?: boolean;
+}
+
 export interface WorkerInfo {
   id: string;
   taskId: string;
@@ -138,6 +154,8 @@ export interface WorkerInfo {
   verification?: Verification;
   /** What "done" means for this worker, as the conductor stated it when starting it. */
   accept?: AcceptCondition[];
+  /** How this worker's work turned out: brief size, context peak, send-backs, checks, reviews. */
+  measure?: WorkerMeasure;
   /** How many times failing checks have been sent back to this worker to fix. */
   fixRounds?: number;
   /** What the conductor asked this worker to do, shortened. A reviewer is told this. */
