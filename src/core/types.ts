@@ -525,7 +525,36 @@ export interface TaskSummary {
   outcome: TaskOutcome;
   archived: boolean;
   lastActivity: string;
+  /** Measured across the task's workers. Absent when none of them has a measure. */
+  measure?: TaskMeasure;
 }
+
+/** The task's workers together: brief characters, the largest context peak, and the times they were sent back. */
+export interface TaskMeasure { briefChars: number; peakContext?: number; sentBack: number }
+
+/** One agent and model: how its ended workers turned out. Counts, not percentages. */
+export interface OutcomeRow {
+  agent: string;
+  /** Absent: the agent's own default. */
+  model?: string;
+  /** Ended workers that are not reviewers. */
+  workers: number;
+  /** Of those, how many had checks or conditions run. */
+  checked: number;
+  passedFirst: number;
+  /** Sent back at least once, for any reason. */
+  sentBack: number;
+  reviewed: number;
+  approvedFirst: number;
+  failed: number;
+  medianPeakContext?: number;
+  /** One entry per currency; empty when nothing was reported. */
+  cost: Money[];
+  small: boolean;
+}
+
+/** A worker that has neither failed nor been stopped. */
+export const isOpen = (info: Pick<WorkerInfo, "state">): boolean => info.state !== "failed" && info.state !== "stopped";
 
 /** The person behind a change that came through the API. Never set for the conductor, a worker, a timer or recovery. */
 export interface Actor {

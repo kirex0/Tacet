@@ -4216,3 +4216,22 @@ dialog.mockup-dialog {
   align-items: center;
   gap: 8px;
 }
+/* How work turned out: a table that scrolls inside its card on a narrow page. */
+.dash-outcomes {
+  overflow-x: auto;
+  padding: 4px 0;
+}
+.dash-outcomes table {
+  width: 100%;
+  border-collapse: collapse;
+}
+.dash-outcomes th,
+.dash-outcomes td {
+  padding: 6px 12px;
+  text-align: left;
+  white-space: nowrap;
+}
+.dash-outcomes thead th {
+  font-weight: 500;
+  color: var(--text-3);
+}

@@ -120,3 +120,19 @@ test("the integration branch is found by the task's branch name, as git sees it"
   const s = only(input({ workers: [worker("w1", "PAY/12 retry")], landing: landing("PAY/12 retry", "unlanded"), land: { integration: new Set(["tacet/pay-12-retry"]), branch: "main" } }));
   assert.equal(s.canLand, true);
 });
+
+test("a task's measure sums its workers' briefs and send-backs and takes the largest peak", () => {
+  const s = only(input({
+    workers: [
+      worker("w1", "T", { measure: { brief: { fixed: 10, rules: 20, notes: 0, task: 5 }, peakContext: 100, sentBack: { checks: 1, rule: 1 } } }),
+      worker("w2", "T", { measure: { brief: { fixed: 10, rules: 0, notes: 5, task: 5 }, peakContext: 300, sentBack: { accept: 2 } } }),
+      worker("w3", "T"),
+    ],
+  }));
+  assert.deepEqual(s.measure, { briefChars: 55, peakContext: 300, sentBack: 4 });
+});
+
+test("a task none of whose workers has a measure has none", () => {
+  assert.equal(only(input({ workers: [worker("w1", "T")] })).measure, undefined);
+  assert.deepEqual(only(input({ workers: [worker("w1", "T", { measure: {} })] })).measure, { briefChars: 0, sentBack: 0 });
+});

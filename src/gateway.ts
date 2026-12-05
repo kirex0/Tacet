@@ -46,6 +46,7 @@ import type {
   WorkerReport,
   WorkerUpdate,
 } from "./core/types.js";
+import { isOpen } from "./core/types.js";
 import { classifyFailure, TROUBLE_MS, type FailureKind } from "./agents/health.js";
 import { DashboardService } from "./dashboard/service.js";
 import { FileTracker, openLocated, type Located, type TrackedWorker } from "./files/tracker.js";
@@ -419,7 +420,6 @@ function mcpNames(value: unknown): string[] {
   if (!Array.isArray(value) || !value.every((v) => typeof v === "string" && v.trim() !== "")) throw new Error('"mcp" must be a list of MCP server names, such as ["figma"]');
   return value.map((v: string) => v.trim());
 }
-const isOpen = (info: WorkerInfo) => info.state !== "failed" && info.state !== "stopped";
 
 /** The unmet conditions as a list, in plain words. */
 const unmetList = (unmet: AcceptResult[]) => unmet.map((u) => `- ${u.condition}${u.detail ? ` (${u.detail})` : ""}`).join("\n");

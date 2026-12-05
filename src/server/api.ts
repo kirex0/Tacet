@@ -417,6 +417,9 @@ async function route(gateway: Gateway, req: IncomingMessage, res: ServerResponse
     }
     case "GET /artifacts":
       return ok(gateway.dashboard.artifacts({ limit: queryNumber(url, "limit"), before: queryDate(url, "before") }));
+    case "GET /dashboard/:id":
+      if (parts[1] !== "outcomes") throw new HttpError(404, "not found");
+      return ok(gateway.dashboard.outcomes());
     case "GET /metrics":
       return ok(await gateway.dashboard.metrics());
 
