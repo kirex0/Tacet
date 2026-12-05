@@ -9,7 +9,8 @@ import { MAX_BLOCKS_PER_TURN, parseBlock, type BlockBody, type BlockRequest } fr
 import { evaluateAccept, parseAccept } from "./acceptance.js";
 import { runCheck, type Check } from "./checks.js";
 import { formatSnapshot, resolveRollover, shouldRollOver, type RolloverConfig } from "./conductor/snapshot.js";
-import { composeTurn, followUp, lostConversationNote, newConversationNote, repeatNudge, rolloverNote, reviewBrief, STOP_PROMPT, switchedAgentNote, WHERE_PROMPT, workerBrief, workflowBrief, type Inbound } from "./conductor/briefs.js";
+import { composeTurn, followUp, lostConversationNote, newConversationNote, repeatNudge, rolloverNote, reviewBrief, STOP_PROMPT, switchedAgentNote, WHERE_PROMPT, workerBrief, workflowBrief, rulesSection, lessonsSection, type Inbound } from "./conductor/briefs.js";
+import { measureBrief, noteReview, noteSentBack, noteVerified, notePeak } from "./measure/record.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { guiDir, nodeScript } from "./config.js";
 import { HEADLESS_TOOLS, HeadlessConductor, OMITTED_TOOLS, toInboxItem } from "./headless/conductor.js";
@@ -1619,6 +1620,10 @@ export class Gateway {
       : command
         ? workflowBrief(command, request.taskId, text, extras)
         : workerBrief(request.taskId, text, extras);
+    // The contract and any handover are part of the task here; everything else outside the two sections is fixed text.
+    info.measure = {
+      brief: measureBrief(brief, request.rawBrief ? { task: brief } : { rules: rulesSection(instructions), notes: lessonsSection(lessons), task: text + (extras.contract ?? "") }),
+    };
     const worker: LiveWorker = { info, requestedModel, opening: true, queue: [brief], pumping: false, transcript: "", turnText: "", handedOff: false, tools: new Map() };
     this.live.set(id, worker);
     // Stored before the caller is told it started, so an acknowledged start survives a crash.
@@ -3143,6 +3148,9 @@ ${left}
     } else if (update.kind === "usage") {
       worker.info.usage = { ...worker.info.usage, ...update.usage };
       this.dashboard.noteUsage(worker.info, update.usage, new Date().toISOString());
+      const peak = worker.info.measure?.peakContext;
+      worker.info.measure = notePeak(worker.info.measure, update.usage.contextUsed);
+      if (worker.info.measure.peakContext !== peak) void this.saveWorker(worker);
     }
     worker.lastActivity = Date.now();
     worker.filesStale = true;
@@ -4545,6 +4553,7 @@ ${left}
     }
     const verdict = /^[\s*#>_-]*verdict[\s*_]*:[\s*_]*(approve|request changes|changes requested)/im.exec(report.summary)?.[1]?.toLowerCase();
     const status: Review["status"] = report.status !== "done" || !verdict ? "unclear" : verdict === "approve" ? "approved" : "changes_requested";
+    target.info.measure = noteReview(target.info.measure, status);
     this.setReview(target, { status, by: reviewer.info.id, agent: reviewer.info.agent, at: now(), summary: report.summary.slice(0, 3000) });
     if (status === "approved") return note(`Review of worker ${id}'s changes: approved. They can be merged with task_merge.`);
     if (status === "changes_requested") {
@@ -4672,6 +4681,8 @@ ${left}
       info.fixRounds = rounds + 1;
       const names = [...failed.map((c) => c.name), ...unmet.map((u) => u.condition)].join(", ");
       this.emit({ type: "worker.log", workerId: info.id, line: `tacet: ${unmet.length > 0 ? "not done" : "checks failed"} (${names}); sent back to the worker to fix` });
+      info.measure = noteSentBack(info.measure, unmet.length > 0 ? "accept" : "checks");
+      void this.saveWorker(worker);
       this.enqueue(worker, fixRequest(failed, unmet));
       return;
     }
@@ -4706,6 +4717,7 @@ ${left}
 [Tacet] This worker changed what a check runs: ${changedCheckPhrase(c)}. Confirm that is intended before merging.`;
     }
     info.fixRounds = 0;
+    info.measure = noteVerified(info.measure, verification.status);
     if (isOpen(info) || info.lastReport === report) this.deliverReport(worker, verified);
     await this.saveWorker(worker);
   }
@@ -4727,6 +4739,7 @@ ${left}
       info.error = `${info.agent} is not logged in (${shortError(info.error)}). Check that ${info.agent} runs and is logged in (tacet doctor --prompt ${info.profile}), then retry`;
     }
     const kind = raw ?? classifyFailure(info.error);
+    if (kind) info.measure = { ...info.measure, failure: kind };
     if (kind) {
       const at = Date.now();
       const span = TROUBLE_MS[kind];
@@ -4882,6 +4895,8 @@ ${left}
         },
       });
       if ("card" in outcome) throw new Error("the handover needs an agent choice; name a profile");
+      info.measure = { ...info.measure, handedOff: true };
+      await this.saveWorker(old);
       return outcome.worker;
     } finally {
       this.handingOff.delete(info.id);

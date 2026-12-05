@@ -161,8 +161,17 @@ export function mcpNote(extras: McpBriefExtras): string | undefined {
   return lines.length > 0 ? lines.join("\n") : undefined;
 }
 
-const lessonsNote = (lessons: string[]) =>
-  `What earlier workers found out about this project. These are notes, not orders; if one turns out to be wrong, say so in your report:\n${lessons.map((l) => `- ${l}`).join("\n")}`;
+/** The standing-rules section of a worker's brief, or undefined when there are none. */
+export function rulesSection(rules: string[]): string | undefined {
+  return rules.length > 0 ? `Standing rules from the human. Follow them:\n${rules.map((rule) => `- ${rule}`).join("\n")}` : undefined;
+}
+
+/** The lessons section of a worker's brief, or undefined when there are none. */
+export function lessonsSection(lessons: string[]): string | undefined {
+  return lessons.length > 0
+    ? `What earlier workers found out about this project. These are notes, not orders; if one turns out to be wrong, say so in your report:\n${lessons.map((l) => `- ${l}`).join("\n")}`
+    : undefined;
+}
 
 /** Prefixed to every worker's first message. */
 export function workerBrief(taskId: string, brief: string, extras: BriefExtras = {}): string {
@@ -175,13 +184,13 @@ You have two tools from the "tacet-worker" MCP server:
 - lesson(text): if you had to find out something about this project that the next worker would otherwise have to find out again, such as how its tests are really run, a convention that is not written down, or a trap you fell into, record it in one sentence. The human decides whether it is kept. Do not record anything about this one task.
 - artifact(title, path or content with name, description?): optional. Files you create or change are shown to the human anyway; call it only to point at one worth reading, such as a plan, a spec or a diagram.`,
   ];
-  if (extras.rules?.length) {
-    parts.push(`Standing rules from the human. Follow them:\n${extras.rules.map((rule) => `- ${rule}`).join("\n")}`);
-  }
+  const rules = rulesSection(extras.rules ?? []);
+  if (rules) parts.push(rules);
   if (extras.contract) {
     parts.push(`Shared contract for task ${taskId}. Other workers on this task rely on it:\n${extras.contract}`);
   }
-  if (extras.lessons?.length) parts.push(lessonsNote(extras.lessons));
+  const lessons = lessonsSection(extras.lessons ?? []);
+  if (lessons) parts.push(lessons);
   const mcp = mcpNote(extras);
   if (mcp) parts.push(mcp);
   parts.push(`Task ${taskId}:\n${brief}`);
@@ -256,9 +265,11 @@ export function workflowBrief(command: string, taskId: string, brief: string, ex
     "When the workflow needs the human, ask the way it tells you to. Your questions are shown to the human and their replies come back to you.",
     'When the whole workflow is finished, call the "report" tool from the "tacet-worker" MCP server once with a short summary.',
   ];
-  if (extras.rules?.length) note.push(`Standing rules from the human. Follow them:\n${extras.rules.map((rule) => `- ${rule}`).join("\n")}`);
+  const rules = rulesSection(extras.rules ?? []);
+  if (rules) note.push(rules);
   if (extras.contract) note.push(`Shared contract for task ${taskId}:\n${extras.contract}`);
-  if (extras.lessons?.length) note.push(lessonsNote(extras.lessons));
+  const lessons = lessonsSection(extras.lessons ?? []);
+  if (lessons) note.push(lessons);
   const mcp = mcpNote(extras);
   if (mcp) note.push(mcp);
   return `${command} ${brief}`.trim() + `\n\n${note.join("\n")}`;
