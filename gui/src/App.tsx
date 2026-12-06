@@ -1270,11 +1270,11 @@ function RuleForm({ settings, rule, card = false, onDone }: { settings: Settings
     <>
       <label className="wide">
         <span>Rule</span>
-        <input value={text} onChange={(e) => setText(e.target.value)} placeholder="Only use Angular Material for UI" required autoFocus={Boolean(rule)} />
+        <textarea value={text} onChange={(e) => setText(e.target.value)} placeholder="Only use Angular Material for UI" rows={4} maxLength={4000} required autoFocus={Boolean(rule)} />
       </label>
       <label className="wide">
         <span>Title (optional)</span>
-        <input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="UI style" />
+        <input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="UI style" maxLength={80} />
       </label>
       <label className="wide">
         <span>Read this file as the rule's full text (optional)</span>

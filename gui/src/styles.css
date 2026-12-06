@@ -2375,6 +2375,10 @@ button.command-line[data-expanded="false"] code {
   font-size: 12px;
   color: var(--text-3);
 }
+.rule-form textarea {
+  resize: vertical;
+  min-height: 88px;
+}
 .rule-form fieldset {
   display: flex;
   flex-wrap: wrap;
