@@ -722,7 +722,7 @@ test("a workflow worker is told exactly what it was before this feature", async 
   const full =
     '/review\n\n[Tacet] You were started on this workflow for task APP-2 by a conductor acting for a human. Follow the workflow as it is written.\nWhen the workflow needs the human, ask the way it tells you to. Your questions are shown to the human and their replies come back to you.\nWhen the whole workflow is finished, call the "report" tool from the "tacet-worker" MCP server once with a short summary.\nStanding rules from the human. Follow them:\n- Be brief\nShared contract for task APP-2:\nAPI is v1\nWhat earlier workers found out about this project. These are notes, not orders; if one turns out to be wrong, say so in your report:\n- Run npm test\nTools from these MCP servers are also available to you: figma (Design). If the task needs a server you were not given, say which one in your report instead of working around it.';
   assert.equal(workflowBrief("/sdlc", "APP-1", "build it"), bare);
-  assert.equal(workflowBrief("/review", "APP-2", "", { rules: ["Be brief"], contract: "API is v1", lessons: ["Run npm test"], mcp: [{ name: "figma", description: "Design" }] }), full);
+  assert.equal(workflowBrief("/review", "APP-2", "", { rules: "Standing rules from the human. Follow them:\n- Be brief", contract: "API is v1", lessons: ["Run npm test"], mcp: [{ name: "figma", description: "Design" }] }), full);
 
   await fresh();
   const w = await begin("APP-1", { command: "/sdlc", brief: "build it" });

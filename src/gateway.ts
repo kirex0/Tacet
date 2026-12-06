@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -9,7 +9,7 @@ import { MAX_BLOCKS_PER_TURN, parseBlock, type BlockBody, type BlockRequest } fr
 import { evaluateAccept, parseAccept } from "./acceptance.js";
 import { runCheck, type Check } from "./checks.js";
 import { formatSnapshot, resolveRollover, shouldRollOver, type RolloverConfig } from "./conductor/snapshot.js";
-import { composeTurn, followUp, lostConversationNote, newConversationNote, repeatNudge, rolloverNote, reviewBrief, STOP_PROMPT, switchedAgentNote, WHERE_PROMPT, workerBrief, workflowBrief, rulesSection, lessonsSection, type Inbound } from "./conductor/briefs.js";
+import { composeTurn, followUp, lostConversationNote, newConversationNote, repeatNudge, rolloverNote, reviewBrief, STOP_PROMPT, switchedAgentNote, WHERE_PROMPT, workerBrief, workflowBrief, lessonsSection, type Inbound } from "./conductor/briefs.js";
 import { measureBrief, noteCall, noteFailure, noteHandedOff, noteReview, noteSentBack, noteVerified, notePeak } from "./measure/record.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { guiDir, nodeScript } from "./config.js";
@@ -68,7 +68,8 @@ import { EnvSecrets, type SecretsProvider } from "./providers/secrets.js";
 import type { StorageProvider } from "./providers/storage.js";
 import { sendNotice, type NotifyOptions } from "./notify.js";
 import { resolveModel } from "./models.js";
-import { DOC_LIMIT, findRule, readRuleDoc, ruleName } from "./rules/doc.js";
+import { DOC_LIMIT, findRule, parseDoc, readRuleDoc, ruleName } from "./rules/doc.js";
+import { changedDocLine, planDelivery, pointedPathRules, ruleFixRequest, rulesWithChangedDoc, unreadPathRules, workerRulesSection } from "./rules/deliver.js";
 import { COMPANY_RULE_FIXED, RuleStore } from "./rules/store.js";
 import { ruleInput, whenFromScope } from "./rules/when.js";
 import { whenSummary } from "./core/rule-label.js";
@@ -428,6 +429,15 @@ function mcpNames(value: unknown): string[] {
 
 /** The unmet conditions as a list, in plain words. */
 const unmetList = (unmet: AcceptResult[]) => unmet.map((u) => `- ${u.condition}${u.detail ? ` (${u.detail})` : ""}`).join("\n");
+
+/** Whether a regular file is at this project-relative path inside `cwd`. A path that is not one is not there. */
+function regularFileIn(cwd: string, path: string): boolean {
+  try {
+    return statSync(join(cwd, parseDoc(path)), { throwIfNoEntry: false })?.isFile() ?? false;
+  } catch {
+    return false;
+  }
+}
 
 /** What a worker is told when the gateway's checks, or the conditions it was given, contradict its "done". */
 function fixRequest(failed: Array<{ name: string; command: string; exitCode: number | null; output: string; timedOut?: boolean }>, unmet: AcceptResult[] = []): string {
@@ -1585,7 +1595,8 @@ export class Gateway {
     if (!model && requestedModel) model = await this.resolveFor(profile!.name, requestedModel);
     const chosen: AgentProfile = profile!;
     const command = requested ?? workflowCommand(chosen.entry);
-    const instructions = this.rules.matching(target, "instruction").map((r) => r.text);
+    const fitting = this.rules.matching(target, "instruction");
+    const pathRules = this.rules.pathRules(target);
     // The newest are kept when there are many: a brief is not the place for a whole wiki.
     const lessons = this.rules.matching(target, "lesson").map((r) => r.text).slice(-20);
     // Like the model: a name that cannot be given fails here, before a worktree or a session exists.
@@ -1599,6 +1610,10 @@ export class Gateway {
         : await prepareWorkspace(this.options.projectRoot, request.taskId, id);
     // Only newly created worktrees are bootstrapped; handed-off worktrees keep their existing files and branch.
     const createdWorktree = !request.continueOf?.workspace && !request.cwd && workspace.isolated;
+    // Whether the agent already has a rule's file is decided in the folder it will work in, so only once that exists.
+    const deliveries = request.rawBrief ? [] : planDelivery(fitting, pathRules, { loads: chosen.loads ?? [], exists: (path) => regularFileIn(workspace.cwd, path) });
+    const rulesText = workerRulesSection(deliveries);
+    const pointed = pointedPathRules(deliveries);
 
     const info: WorkerInfo = {
       id,
@@ -1623,10 +1638,11 @@ export class Gateway {
       reviewOf: request.reviewOf,
       ...(request.continueOf ? { continues: request.continueOf.workerId } : {}),
       ...(accept ? { accept } : {}),
+      ...(pointed.length > 0 ? { rulesPointed: pointed } : {}),
     };
     // A handover goes after the brief the first agent was given, which stays as the task's own text in `info.brief`.
     const text = request.continueOf ? `${request.brief}\n\n${request.continueOf.handover}` : request.brief;
-    const extras = { rules: instructions, contract: this.ledger.get(request.taskId)?.contract, lessons, mcp: mcp.servers, mcpLeft: mcp.left };
+    const extras = { rules: rulesText, contract: this.ledger.get(request.taskId)?.contract, lessons, mcp: mcp.servers, mcpLeft: mcp.left };
     const brief = request.rawBrief
       ? text
       : command
@@ -1634,7 +1650,7 @@ export class Gateway {
         : workerBrief(request.taskId, text, extras);
     // The contract and any handover are part of the task here; everything else outside the two sections is fixed text.
     info.measure = {
-      brief: measureBrief(brief, request.rawBrief ? { task: brief } : { rules: rulesSection(instructions), notes: lessonsSection(lessons), task: text + (extras.contract ?? "") }),
+      brief: measureBrief(brief, request.rawBrief ? { task: brief } : { rules: rulesText, notes: lessonsSection(lessons), task: text + (extras.contract ?? "") }),
     };
     const worker: LiveWorker = { info, requestedModel, opening: true, queue: [brief], pumping: false, transcript: "", turnText: "", handedOff: false, tools: new Map() };
     this.live.set(id, worker);
@@ -3631,10 +3647,11 @@ ${left}
     // "Done" is the worker's claim. It is checked before anyone is told.
     // A worker with conditions is verified even with no checks configured and no worktree of its own.
     const checkable = (this.options.checks?.length ?? 0) > 0 && worker.info.isolated && existsSync(worker.info.cwd);
-    if (report.status === "done" && (checkable || worker.info.accept)) {
+    const checks = checkable || worker.info.accept !== undefined;
+    if (report.status === "done" && (checks || this.watchesRules(worker.info))) {
       // Marked before any waiting begins, so the gateway never looks idle while a report is held.
       worker.verifying = true;
-      void this.verifyThenDeliver(worker, report).finally(() => (worker.verifying = false));
+      void this.verifyThenDeliver(worker, report, { checks }).finally(() => (worker.verifying = false));
       this.touchRun(worker.info.scheduleRun);
       return;
     }
@@ -4621,15 +4638,7 @@ ${left}
     // A check that was stopped part-way says nothing about the conditions either.
     if (!info.accept || (base.status === "skipped" && base.checks.length > 0)) return base;
 
-    let changedFiles: string[] | undefined;
-    let whyBlind: string | undefined;
-    if (info.isolated && info.branch && existsSync(info.cwd)) {
-      try {
-        changedFiles = (await workerFileChanges(this.options.projectRoot, { ...info, branch: info.branch }, 100_000)).files.map((f) => f.path);
-      } catch {
-        whyBlind = "its changes could not be read from git";
-      }
-    }
+    const { files: changedFiles, whyBlind } = await this.changedFilesOf(info);
     const acceptance = evaluateAccept(info.accept, { cwd: info.cwd, changedFiles, whyBlind });
     const unmet = acceptance.filter((a) => !a.passed);
     if (base.status === "failed" || unmet.length > 0) {
@@ -4637,6 +4646,46 @@ ${left}
     }
     // Only the conditions could be judged here, and they hold.
     return { ...base, status: "passed", acceptance, note: base.status === "passed" ? base.note : `no project checks were run (${base.note ?? base.status})` };
+  }
+
+  /** The files a worker changed on its own branch. `files` is undefined when they cannot be known; `whyBlind` says why when git failed. */
+  private async changedFilesOf(info: WorkerInfo): Promise<{ files?: string[]; whyBlind?: string }> {
+    if (!info.isolated || !info.branch || !existsSync(info.cwd)) return {};
+    try {
+      return { files: (await workerFileChanges(this.options.projectRoot, { ...info, branch: info.branch }, 100_000)).files.map((f) => f.path) };
+    } catch {
+      return { whyBlind: "its changes could not be read from git" };
+    }
+  }
+
+  /**
+   * Whether a worker's "done" needs its changed files for the standing rules: it may be sent back for a rule it was
+   * pointed at, or a rule's file may be among its changes. Only a worker on a branch of its own has changes to read.
+   */
+  private watchesRules(info: WorkerInfo): boolean {
+    if (!info.isolated || !info.branch) return false;
+    return ((info.rulesPointed?.length ?? 0) > 0 && !info.ruleSentBack) || this.rules.list().some((r) => r.doc !== undefined);
+  }
+
+  /**
+   * Sends a worker back, once, when it changed files covered by a rule it was pointed at and never read.
+   * True when it was sent back. Rules removed since it started are not held against it.
+   */
+  private async sendBackForRules(worker: LiveWorker, changedFiles: string[]): Promise<boolean> {
+    const { info } = worker;
+    if (info.ruleSentBack || !isOpen(info) || info.stopping) return false;
+    const all = this.rules.list();
+    const pointed = (info.rulesPointed ?? []).flatMap((id) => all.filter((r) => r.id === id));
+    const unread = unreadPathRules(pointed, info.rulesRead ?? [], changedFiles);
+    if (unread.length === 0) return false;
+    const rules = await Promise.all(unread.map(async (rule) => ({ rule, doc: rule.doc === undefined ? undefined : await readRuleDoc(this.options.projectRoot, info, rule.doc) })));
+    if (this.closing || !isOpen(info) || info.stopping) return false;
+    info.ruleSentBack = true;
+    info.measure = noteSentBack(info.measure, "rule");
+    this.emit({ type: "worker.log", workerId: info.id, line: `tacet: changed files match a rule the worker did not read (${unread.map(ruleName).join(", ")}); sent back once` });
+    void this.saveWorker(worker);
+    this.enqueue(worker, ruleFixRequest(rules));
+    return true;
   }
 
   /** Runs the project's checks in a directory, after any run already waiting or running. */
@@ -4695,29 +4744,47 @@ ${left}
   /**
    * Checks a worker's "done" before it is believed. A failure goes back to the worker to fix first;
    * the conductor hears of it only if that does not work. Whatever happens, the report that is
-   * delivered carries the gateway's own finding.
+   * delivered carries the gateway's own finding. Then the standing rules: a worker that changed files
+   * a rule covers without reading it is sent back once. `checks: false` is a worker with nothing to check,
+   * held only for the rules; its report is delivered as it is, with any note about a rule's file.
    */
-  private async verifyThenDeliver(worker: LiveWorker, report: WorkerReport): Promise<void> {
+  private async verifyThenDeliver(worker: LiveWorker, report: WorkerReport, options: { checks?: boolean } = {}): Promise<void> {
     const { info } = worker;
-    let verification: Verification;
-    try {
-      verification = await this.runChecks(worker);
-    } catch (error) {
-      verification = { status: "skipped", checks: [], note: `the checks could not be run (${error instanceof Error ? error.message : String(error)})`, at: now() };
+    let verification: Verification | undefined;
+    if (options.checks !== false) {
+      try {
+        verification = await this.runChecks(worker);
+      } catch (error) {
+        verification = { status: "skipped", checks: [], note: `the checks could not be run (${error instanceof Error ? error.message : String(error)})`, at: now() };
+      }
+      this.setVerification(worker, verification);
     }
-    this.setVerification(worker, verification);
     if (this.closing) return;
 
-    const failed = verification.checks.filter((c) => !c.passed);
-    const unmet = (verification.acceptance ?? []).filter((a) => !a.passed);
+    const failed = verification?.checks.filter((c) => !c.passed) ?? [];
+    const unmet = (verification?.acceptance ?? []).filter((a) => !a.passed);
     const rounds = info.fixRounds ?? 0;
-    if (verification.status === "failed" && rounds < (this.options.maxFixRounds ?? 1) && isOpen(info) && !info.stopping) {
+    if (verification?.status === "failed" && rounds < (this.options.maxFixRounds ?? 1) && isOpen(info) && !info.stopping) {
       info.fixRounds = rounds + 1;
       const names = [...failed.map((c) => c.name), ...unmet.map((u) => u.condition)].join(", ");
       this.emit({ type: "worker.log", workerId: info.id, line: `tacet: ${unmet.length > 0 ? "not done" : "checks failed"} (${names}); sent back to the worker to fix` });
       info.measure = noteSentBack(info.measure, unmet.length > 0 ? "accept" : "checks");
       void this.saveWorker(worker);
       this.enqueue(worker, fixRequest(failed, unmet));
+      return;
+    }
+
+    // Unknown changes (no branch of its own, or git could not say) send nobody back.
+    const changedFiles = this.watchesRules(info) ? (await this.changedFilesOf(info)).files : undefined;
+    if (this.closing) return;
+    if (changedFiles && (await this.sendBackForRules(worker, changedFiles))) return;
+
+    const ruleNotes = changedFiles ? rulesWithChangedDoc(this.rules.list(), changedFiles).map((rule) => `\n\n${changedDocLine(rule)}`).join("") : "";
+    if (!verification) {
+      info.fixRounds = 0;
+      const delivered: WorkerReport = { ...report, summary: report.summary + ruleNotes };
+      if (isOpen(info) || info.lastReport === report) this.deliverReport(worker, delivered);
+      await this.saveWorker(worker);
       return;
     }
 
@@ -4750,6 +4817,7 @@ ${left}
 
 [Tacet] This worker changed what a check runs: ${changedCheckPhrase(c)}. Confirm that is intended before merging.`;
     }
+    verified.summary += ruleNotes;
     info.fixRounds = 0;
     info.measure = noteVerified(info.measure, verification.status);
     if (isOpen(info) || info.lastReport === report) this.deliverReport(worker, verified);

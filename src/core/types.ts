@@ -14,6 +14,11 @@ export interface AgentProfile {
   entry?: string;
   /** Capability tags used for routing, e.g. "frontend", "backend". */
   tags?: string[];
+  /**
+   * Globs, relative to the project, of files this agent loads by itself when a session starts. A rule whose file
+   * matches one, and is in the worker's folder, is named in the brief as already loaded. Unset: nothing is treated as loaded.
+   */
+  loads?: string[];
   /** One line on what this agent is, shown to the conductor when it chooses an agent. */
   description?: string;
   /** At most this many workers open on this profile at once. Unset: only the global limit applies. */
@@ -158,6 +163,10 @@ export interface WorkerInfo {
   measure?: WorkerMeasure;
   /** Ids of the rules this worker has read in full with rule_read. */
   rulesRead?: string[];
+  /** Ids of the rules its brief pointed it at for some files, which its agent does not load by itself. Only these can send it back. */
+  rulesPointed?: string[];
+  /** True once it was sent back for changing files a rule covers without reading that rule. It happens once. */
+  ruleSentBack?: boolean;
   /** How many times failing checks have been sent back to this worker to fix. */
   fixRounds?: number;
   /** What the conductor asked this worker to do, shortened. A reviewer is told this. */

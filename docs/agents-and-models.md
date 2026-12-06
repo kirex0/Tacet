@@ -35,6 +35,7 @@ Add an agent of your own, or replace a built-in profile of the same name, under 
 | `agent` | Which agent it is. Several profiles can share one agent. |
 | `command`, `args` | How the agent is started. It must speak ACP over stdio. |
 | `tags` | The kinds of work it suits, such as `backend` or `review`. Used by `auto` mode and by rules with a `tag:` scope. |
+| `loads` | Globs, relative to the project, of files this agent loads by itself when a session starts; see [Files an agent loads by itself](#files-an-agent-loads-by-itself) |
 | `description` | One line on what the agent is. The conductor reads it when choosing. |
 | `maxWorkers` | How many workers this agent may have open at once |
 | `entry` | A workflow command every worker of this profile starts on; see [Running your own workflows](automation.md#running-your-own-workflows) |
@@ -47,6 +48,26 @@ Add an agent of your own, or replace a built-in profile of the same name, under 
 A profile's `description` is one line on what the agent is; the conductor reads it in `worker_list`. `maxWorkers` limits how many workers that agent has open at once. Work that was sent to a full agent by name or by a rule fails with that said; otherwise, in `auto` mode, it goes to another agent.
 
 A named model or workflow picks its agent when nothing firmer does. If you ask for a model only one of your agents offers, or a workflow only one of them defines, the worker starts on that agent. A name you give in the request or in a routing rule is never overridden. The `/` menu lists the workflows of every agent, and says which agents offer each.
+
+## Files an agent loads by itself
+
+Some agents read certain project files at the start of every session without being asked, such as steering or memory files. A profile's `loads` lists them as globs relative to the project:
+
+```json
+{ "name": "my-agent", "agent": "my-agent", "command": "my-agent", "args": ["acp"], "loads": [".my-agent/context/**"] }
+```
+
+When a standing rule's `doc` matches one of these globs and the file is in the worker's folder, the worker's brief does not ask it to read the rule first. It says the agent normally loads that file by itself, and to read the rule with `rule_read` only if it does not have it. Such a rule never sends a worker back for not reading it; see [Rules and lessons](rules-and-lessons.md#sent-back-once-for-a-rule-it-did-not-read). Without `loads`, no file is treated as loaded.
+
+Tacet ships no built-in `loads` list. A list is added for an agent only once its own documentation says which project files it loads unasked, and one real session has quoted a marker file committed at such a path when asked about nothing else. You can set `loads` on a profile yourself.
+
+Not confirmed:
+
+| Agent | What remains to be checked |
+| --- | --- |
+| `kiro` | Its documentation on which project files it loads unasked, and one real session quoting a marker file at such a path |
+| `claude-code` | Its documentation on which project files it loads unasked, and one real session quoting a marker file at such a path |
+| `codex` | Its documentation on which project files it loads unasked, and one real session quoting a marker file at such a path |
 
 ## Session modes
 

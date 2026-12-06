@@ -50,6 +50,27 @@ A routing rule applies to the work it routes whatever its `roles` say, since a w
 
 The older scope strings still work, in chat, the API and the settings file: `all`, `tag:<name>`, `agent:<name>` and `phase:<name>` mean the same as a `when` with that one field. Give `when` and the scope is ignored.
 
+## How a rule reaches a worker
+
+Each instruction rule that fits a worker is in its brief, under "Standing rules from the human". What the brief says depends on the rule:
+
+| Rule | What the brief says |
+| --- | --- |
+| No `doc` and no `paths` | The rule's text, as it is |
+| `paths`, no `doc`, and at most 300 characters | The text with its condition: "For files matching \`gui/**\`: Use Tailwind classes, never inline styles" |
+| `paths`, and a `doc` or a longer text | "Before changing files matching \`gui/**\`, read the rule 'UI style' with rule_read." |
+| A `doc` and no `paths` | "Read the rule 'UI style' with rule_read before you start." |
+
+A rule with `paths` reaches every worker its other fields fit, whatever it was tagged, because which files a worker will change is not known when it starts. A rule with a `doc` is named, not written out: the worker reads it, with its file, with `rule_read`. The file is read as it was at the commit the worker's branch started from.
+
+Some agents load certain project files by themselves when a session starts, such as steering or memory files. When a rule's `doc` matches one of the agent profile's [`loads`](agents-and-models.md#agent-profiles) globs, and the file is in the worker's folder, the brief says the agent normally loads that file by itself, and to read the rule with `rule_read` only if it does not have it.
+
+### Sent back once for a rule it did not read
+
+When a worker reports done, Tacet looks at the files it changed on its branch. If they match the `paths` of a rule its brief pointed it at, and it never read that rule with `rule_read`, Tacet sends it back once, with the rule's text and its file, and asks it to bring its changes into line and report again. This happens after the project's checks, and only when the checks did not send it back on that report. A second report is delivered whatever it changed. A rule written out in the brief, or one whose file the agent loads by itself, never sends a worker back. A worker that has no branch of its own, such as one working in the main checkout, is not sent back, because Tacet cannot tell what it changed. A worker that takes over through a handover can be sent back once of its own.
+
+When a worker changes a rule's file, its report to the conductor says so: "This worker changed \`docs/ui-style.md\`, the file behind the rule 'UI style'. The change applies to later workers once it is merged."
+
 ## Managing rules
 
 Ask the conductor ("what rules are active?", "drop the Angular rule"), or use the Rules screen of the web GUI, which lists rules and lessons and can add, edit and remove them. An edited rule keeps its place in the list. Rules are stored in `.tacet/rules.json`, which is meant to be committed so a team shares them.

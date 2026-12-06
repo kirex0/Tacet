@@ -201,6 +201,8 @@ test("at the base, a folder and a committed symlink are not returned as listings
 });
 
 async function reviewerOf(id: string): Promise<string> {
+  // A report from a worker on its own branch is held while Tacet reads what it changed for the rules with a file.
+  for (let i = 0; i < 200 && !gateway.isQuiet(); i++) await pause(25);
   const before = world.sessions.length;
   const started = (await gateway.handleTool({ role: "conductor" }, "review_start", { worker_id: id })) as { reviewer_id: string };
   for (let i = 0; i < 200 && world.sessions.length === before; i++) await pause(25);

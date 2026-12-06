@@ -141,7 +141,8 @@ export interface McpBriefExtras {
 }
 
 export interface BriefExtras extends McpBriefExtras {
-  rules?: string[];
+  /** The standing-rules section, written in full. */
+  rules?: string;
   contract?: string;
   /** Facts about the project that earlier workers found out and the human chose to keep. */
   lessons?: string[];
@@ -159,11 +160,6 @@ export function mcpNote(extras: McpBriefExtras): string | undefined {
     lines.push(`These MCP servers would normally have been given to you but cannot be used now, so do not count on them: ${extras.mcpLeft.map((s) => `${s.name} (${s.reason})`).join(", ")}.`);
   }
   return lines.length > 0 ? lines.join("\n") : undefined;
-}
-
-/** The standing-rules section of a worker's brief, or undefined when there are none. */
-export function rulesSection(rules: string[]): string | undefined {
-  return rules.length > 0 ? `Standing rules from the human. Follow them:\n${rules.map((rule) => `- ${rule}`).join("\n")}` : undefined;
 }
 
 /** The lessons section of a worker's brief, or undefined when there are none. */
@@ -185,8 +181,7 @@ You have two tools from the "tacet-worker" MCP server:
 - rule_read(rule): read one of the human's standing rules in full when your brief names it.
 - artifact(title, path or content with name, description?): optional. Files you create or change are shown to the human anyway; call it only to point at one worth reading, such as a plan, a spec or a diagram.`,
   ];
-  const rules = rulesSection(extras.rules ?? []);
-  if (rules) parts.push(rules);
+  if (extras.rules) parts.push(extras.rules);
   if (extras.contract) {
     parts.push(`Shared contract for task ${taskId}. Other workers on this task rely on it:\n${extras.contract}`);
   }
@@ -266,8 +261,7 @@ export function workflowBrief(command: string, taskId: string, brief: string, ex
     "When the workflow needs the human, ask the way it tells you to. Your questions are shown to the human and their replies come back to you.",
     'When the whole workflow is finished, call the "report" tool from the "tacet-worker" MCP server once with a short summary.',
   ];
-  const rules = rulesSection(extras.rules ?? []);
-  if (rules) note.push(rules);
+  if (extras.rules) note.push(extras.rules);
   if (extras.contract) note.push(`Shared contract for task ${taskId}:\n${extras.contract}`);
   const lessons = lessonsSection(extras.lessons ?? []);
   if (lessons) note.push(lessons);
