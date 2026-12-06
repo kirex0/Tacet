@@ -390,3 +390,41 @@ test("two done reports at once send a worker back only once", async () => {
   assert.equal(session.prompts.filter((p) => SEND_BACK.test(p)).length, 1);
   assert.equal(find(started.id).measure!.sentBack!.rule, 1);
 });
+
+test("of two done reports at once, neither is delivered once the worker is sent back for a rule; the report after it is", async () => {
+  await fresh(repoWith({ "docs/ui.md": "Use the design tokens.\n" }), [UI_RULE]);
+  world.onPrompt = async (session) => {
+    const worker = await me(session);
+    if (session.prompts.length > 1) return void (await report(worker.id, "Done, brought into line."));
+    write(worker.cwd, "gui/a.ts", "x\n");
+    // Two reports in one turn, both held at once.
+    await Promise.all([report(worker.id, "Done, first."), report(worker.id, "Done, second.")]);
+  };
+  const started = await gateway!.startWorker({ taskId: "R-16b", brief: "build the screen" });
+  await until(() => reports(started.id).length > 0 && find(started.id).turns === 2, "the fix turn's report");
+  await settle();
+  assert.equal(world.sessions[0]!.prompts.filter((p) => SEND_BACK.test(p)).length, 1);
+  assert.deepEqual(reports(started.id).map((r) => r.summary), ["Done, brought into line."], "only the report made after the send-back reaches the conductor");
+  assert.equal(find(started.id).reportHeld, undefined);
+});
+
+test("of two done reports at once, neither is delivered once the worker is sent back for failing checks; the report after it is", async () => {
+  const check = { name: "unit", command: `node -e "process.exit(require('fs').existsSync('fixed.txt') ? 0 : 1)"` };
+  await fresh(repoWith({ "app.txt": "base\n" }), [], { checks: [check] });
+  world.onPrompt = async (session) => {
+    const worker = await me(session);
+    if (session.prompts.length > 1) {
+      write(worker.cwd, "fixed.txt", "x\n");
+      return void (await report(worker.id, "Done, fixed."));
+    }
+    write(worker.cwd, "src/a.ts", "x\n");
+    // Two reports in one turn, both held at once.
+    await Promise.all([report(worker.id, "Done, first."), report(worker.id, "Done, second.")]);
+  };
+  const started = await gateway!.startWorker({ taskId: "R-16c", brief: "build it" });
+  await until(() => reports(started.id).length > 0 && find(started.id).turns === 2, "the fix turn's report");
+  await settle();
+  assert.equal(find(started.id).measure!.sentBack!.checks, 1, "sent back once");
+  assert.deepEqual(reports(started.id).map((r) => r.summary.split("\n")[0]), ["Done, fixed."], "only the report made after the send-back reaches the conductor");
+  assert.equal(reports(started.id)[0]!.verification?.status, "passed");
+});

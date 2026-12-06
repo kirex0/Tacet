@@ -344,6 +344,11 @@ interface LiveWorker {
   abortChecks?: AbortController;
   /** True from the moment a "done" report is held for checking until it is delivered or sent back. */
   verifying?: boolean;
+  /**
+   * How many times the worker has been sent back from a held report. A hold notes it when it begins; a hold that finds
+   * it moved on is over a report the worker was sent back over, and delivers nothing: the worker reports again.
+   */
+  sentBacks?: number;
   /** When the worker last produced anything, and when its turn began: what the watchdog measures from. */
   lastActivity?: number;
   turnBegan?: number;
@@ -3817,7 +3822,7 @@ ${left}
     worker.verifying = true;
     worker.info.reportHeld = { checks };
     void this.saveWorker(worker);
-    void this.verifyThenDeliver(worker, report, { checks }).finally(() => (worker.verifying = false));
+    void this.verifyThenDeliver(worker, report, { checks, sentBacks: worker.sentBacks ?? 0 }).finally(() => (worker.verifying = false));
   }
 
   // ---- MCP servers --------------------------------------------------------
@@ -4870,6 +4875,7 @@ ${left}
     // Checked again: another report may have sent it back while the files were read.
     if (this.closing || info.ruleSentBack || !isOpen(info) || info.stopping) return false;
     info.ruleSentBack = true;
+    worker.sentBacks = (worker.sentBacks ?? 0) + 1;
     info.reportHeld = undefined;
     info.measure = noteSentBack(info.measure, "rule");
     this.emit({ type: "worker.log", workerId: info.id, line: `tacet: changed files match a rule the worker did not read (${unread.map(ruleName).join(", ")}); sent back once` });
@@ -4938,8 +4944,11 @@ ${left}
    * a rule covers without reading it is sent back once. `checks: false` is a worker with nothing to check,
    * held only for the rules; its report is delivered as it is, with any note about a rule's file.
    */
-  private async verifyThenDeliver(worker: LiveWorker, report: WorkerReport, options: { checks?: boolean } = {}): Promise<void> {
+  private async verifyThenDeliver(worker: LiveWorker, report: WorkerReport, options: { checks?: boolean; sentBacks?: number } = {}): Promise<void> {
     const { info } = worker;
+    // Another hold sent the worker back while this one waited: this report is the one it is redoing. Nothing is
+    // delivered or marked, as the hold of the report it makes next owns the marker.
+    const overtaken = () => (worker.sentBacks ?? 0) !== (options.sentBacks ?? 0);
     let verification: Verification | undefined;
     if (options.checks !== false) {
       try {
@@ -4947,6 +4956,7 @@ ${left}
       } catch (error) {
         verification = { status: "skipped", checks: [], note: `the checks could not be run (${error instanceof Error ? error.message : String(error)})`, at: now() };
       }
+      if (overtaken()) return;
       this.setVerification(worker, verification);
     }
     if (this.closing) return;
@@ -4956,6 +4966,7 @@ ${left}
     const rounds = info.fixRounds ?? 0;
     if (verification?.status === "failed" && rounds < (this.options.maxFixRounds ?? 1) && isOpen(info) && !info.stopping) {
       info.fixRounds = rounds + 1;
+      worker.sentBacks = (worker.sentBacks ?? 0) + 1;
       info.reportHeld = undefined;
       const names = [...failed.map((c) => c.name), ...unmet.map((u) => u.condition)].join(", ");
       this.emit({ type: "worker.log", workerId: info.id, line: `tacet: ${unmet.length > 0 ? "not done" : "checks failed"} (${names}); sent back to the worker to fix` });
@@ -4968,9 +4979,9 @@ ${left}
     // Unknown changes (no branch of its own, or git could not say) send nobody back.
     const changedFiles = this.watchesRules(info) ? (await this.changedFilesOf(info)).files : undefined;
     if (this.closing) return;
-    if (changedFiles && (await this.sendBackForRules(worker, changedFiles))) return;
+    if (overtaken() || (changedFiles && (await this.sendBackForRules(worker, changedFiles)))) return;
     // Stopping while the rule's file was read: the report stays held, to be run through again on restart.
-    if (this.closing) return;
+    if (this.closing || overtaken()) return;
 
     const ruleNotes = changedFiles ? rulesWithChangedDoc(this.rules.list(), changedFiles).map((rule) => `\n\n${changedDocLine(rule)}`).join("") : "";
     if (!verification) {

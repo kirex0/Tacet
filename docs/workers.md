@@ -62,6 +62,8 @@ When a worker reports that it is done, Tacet runs your project's checks on that 
 - **Failed:** the failing output is sent back to the worker to fix, once. If it still fails, the conductor is told the work is not done, with the output.
 - **Not checked:** the report says so and why, for example because the worker changed no files.
 
+A worker sent back is asked to report again, and only the report it makes after that reaches the conductor. If it reported done more than once before it was sent back, none of those reports is delivered.
+
 Work whose checks fail cannot be merged into the task's integration branch.
 
 Checks are listed in `.tacet/config.json`. If you list none, Tacet uses the `typecheck`, `lint` and `test` scripts it finds in `package.json`. An empty list turns checking off.
