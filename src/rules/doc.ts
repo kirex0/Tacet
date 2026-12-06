@@ -1,11 +1,7 @@
 import { readFile, realpath, stat } from "node:fs/promises";
 import { isAbsolute, join, relative, sep } from "node:path";
 import type { Rule, WorkerInfo } from "../core/types.js";
-import { execFile } from "node:child_process";
-import { promisify } from "node:util";
-import { fileAtBase, workerBase } from "../git/changes.js";
-
-const run = promisify(execFile);
+import { regularFileAtBase } from "../git/changes.js";
 
 /** Most characters of a rule's file given to a worker. */
 export const DOC_LIMIT = 20_000;
@@ -15,7 +11,11 @@ export function parseDoc(doc: string): string {
   const path = doc.trim().replace(/\\/g, "/");
   if (path === "") throw new Error("doc must not be empty");
   if (path.startsWith("/") || /^[A-Za-z]:/.test(path)) throw new Error("doc must be a path inside the project, not an absolute one");
-  if (path.split("/").includes("..")) throw new Error('doc must stay inside the project; it may not contain ".."');
+  const parts = path.split("/");
+  if (parts.includes("..")) throw new Error('doc must stay inside the project; it may not contain ".."');
+  if (parts.includes(".")) throw new Error('doc must name a file; it may not contain a "." part');
+  if (path.endsWith("/")) throw new Error("doc must name a file, not a folder; it may not end in a slash");
+  if (parts.includes("")) throw new Error("doc may not contain an empty part such as //");
   return path;
 }
 
@@ -27,17 +27,6 @@ export interface DocText {
 
 const cut = (content: string, from: DocText["from"]): DocText =>
   content.length > DOC_LIMIT ? { content: content.slice(0, DOC_LIMIT), truncated: true, from } : { content, truncated: false, from };
-
-async function isRegularAtBase(projectRoot: string, worker: Parameters<typeof workerBase>[1], path: string): Promise<boolean> {
-  try {
-    const base = await workerBase(projectRoot, worker);
-    const { stdout } = await run("git", ["ls-tree", base, "--", path], { cwd: projectRoot });
-    const [mode, type] = stdout.split("\t")[0]!.split(" ");
-    return type === "blob" && (mode === "100644" || mode === "100755");
-  } catch {
-    return false;
-  }
-}
 
 /**
  * The file as it was at the commit the worker's branch started from, else the project folder's copy.
@@ -55,12 +44,9 @@ export async function readRuleDoc(
     return undefined;
   }
   if (worker?.baseCommit && worker.branch) {
-    const at = { cwd: worker.cwd, branch: worker.branch, taskId: worker.taskId, baseCommit: worker.baseCommit };
     // Only a regular file counts: git shows a folder as a listing and a symlink as its target's name.
-    if (await isRegularAtBase(projectRoot, at, path)) {
-      const atBase = await fileAtBase(projectRoot, at, path);
-      if (atBase !== undefined) return cut(atBase, "base");
-    }
+    const atBase = await regularFileAtBase(projectRoot, { cwd: worker.cwd, branch: worker.branch, taskId: worker.taskId, baseCommit: worker.baseCommit }, path);
+    if (atBase !== undefined) return cut(atBase, "base");
   }
   try {
     const real = await realpath(join(projectRoot, path));

@@ -96,6 +96,8 @@ before(async () => {
   workerCwd = w.cwd;
   // The worker rewrites the file in its own worktree.
   writeFileSync(join(workerCwd, "docs/style.md"), "EDITED");
+  // The project folder's copy differs from the committed one, so base and project give different text.
+  writeFileSync(join(repo, "docs/style.md"), "PROJECT EDIT");
 });
 after(async () => {
   await gateway.shutdown();
@@ -104,7 +106,7 @@ after(async () => {
 });
 
 test("a doc path must stay inside the project", () => {
-  for (const bad of ["", "/etc/passwd", "../x.md", "docs/../../x.md", "C:\\x.md"]) assert.throws(() => parseDoc(bad));
+  for (const bad of ["", "/etc/passwd", "../x.md", "docs/../../x.md", "C:\\x.md", "docs/", ".", "./x.md", "docs//x.md"]) assert.throws(() => parseDoc(bad));
   assert.equal(parseDoc("docs\\style.md"), "docs/style.md");
 });
 
@@ -191,10 +193,11 @@ test("at the base, a folder and a committed symlink are not returned as listings
   const w = await info(workerId);
   assert.ok(w.baseCommit);
   assert.equal(await readRuleDoc(repo, w, "docs"), undefined);
+  assert.equal(await readRuleDoc(repo, w, "docs/"), undefined);
   assert.equal(await readRuleDoc(repo, w, "docs/linked.md"), undefined, "a symlink out of the project");
   // A symlink inside the project is read through the project folder, never as its target's name.
   const inside = await readRuleDoc(repo, w, "docs/inside.md");
-  assert.ok(inside === undefined || (inside.from === "project" && inside.content === "original\n"));
+  assert.deepEqual([inside?.from, inside?.content], ["project", "PROJECT EDIT"]);
 });
 
 async function reviewerOf(id: string): Promise<string> {
@@ -220,7 +223,7 @@ test("a reviewer whose worker is gone reads the project folder's copy", async ()
   const reviewer = await reviewerOf(started.id);
   (gateway as any).live.delete(started.id);
   const got = await asWorker(reviewer, "UI style");
-  assert.equal(got.doc.content, "original\n", "the project folder still has the committed text");
+  assert.equal(got.doc.content, "PROJECT EDIT", "the project folder's copy, not the base");
   const r = await info(reviewer);
   assert.deepEqual(r.rulesRead, [ruleId]);
   assert.equal(r.measure!.calls!.rule_read, 1);
