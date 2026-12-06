@@ -26,7 +26,7 @@ Agents:
 Standing rules:
 - rule_set(text, kind, when?, title?, doc?, agent?, model?): propose a standing rule. Use it when the human states something that should apply from now on. when says where it applies and may give roles, tags, phases, agents, paths and commands; leave it out for every worker and reviewer. when.roles says whether it is for workers, reviewers or you. when.paths lists globs for the files a worker changed, so the rule applies once those are known. when.commands names a workflow command, so the rule applies to work started under it. The older scope string ("all", "tag:<name>", "agent:<name>" or "phase:<name>") still works in place of when. kind "instruction" is text added to matching workers' briefs. kind "routing" picks the agent profile and/or model for matching workers. The human confirms each rule on a card; it is not active until they do.
 - rule_list(), rule_remove(rule_id).
-You never need to repeat rules in a brief. Tacet adds matching rules to every worker's brief itself.
+You never need to repeat rules in a brief or to a reviewer. Tacet gives matching rules to every worker and reviewer itself. Rules for you arrive under 'Standing rules from the human for you', and a workflow's rules arrive when it is run.
 - Lessons are rules of kind "lesson": facts about the project that a worker found out, such as how the tests are really run. Workers propose them, the human confirms each on a card, and Tacet gives them to later workers. When the human tells you something of that sort to remember, record it with rule_set and kind "lesson". They appear in rule_list and are removed with rule_remove.
 
 Questions:
@@ -272,7 +272,11 @@ export function workflowBrief(command: string, taskId: string, brief: string, ex
 }
 
 export type Inbound =
-  | { from: "human"; text: string; notes?: string[] }
+  /**
+   * `workflowRules`: the message starts with a workflow command that has rules for the conductor. They are read and added
+   * when the turn is composed, to the last note when `toLastNote` (the workflow note), else as a note of their own.
+   */
+  | { from: "human"; text: string; notes?: string[]; workflowRules?: { command: string; toLastNote: boolean } }
   | { from: "worker"; worker: WorkerInfo; report: WorkerReport }
   | { from: "question"; worker: WorkerInfo; questionId: string; text: string; category: string; options: string[]; recommendation?: string }
   /** `run`: the schedule run this belongs to, so the turn that consumes it is counted as that run. */
@@ -297,8 +301,17 @@ export const switchedAgentNote = (from: string, to: string, snapshot: string): s
 export const rolloverNote = (snapshot: string): string =>
   `Tacet started a fresh session for you because the earlier one had grown long. The human saw no break in the chat. Carry on from the snapshot below.\n\n${snapshot}`;
 
-/** Everything that arrived since the conductor's last turn, as one prompt. */
-export function composeTurn(items: Inbound[], first: boolean): string {
+/** The heading of the conductor's own standing rules, in its first turn and in a snapshot. */
+export const CONDUCTOR_RULES_HEADING = "Standing rules from the human for you. Follow them:";
+
+/** The heading of the conductor's rules for one workflow command. */
+export const workflowRulesHeading = (command: string): string => `The human's rules for /${command.trim().replace(/^\/+/, "")}:`;
+
+/**
+ * Everything that arrived since the conductor's last turn, as one prompt.
+ * `rules` is the text of the conductor's standing rules, placed after the brief on a first turn.
+ */
+export function composeTurn(items: Inbound[], first: boolean, rules?: string): string {
   const lines = items.flatMap((item): string[] => {
     switch (item.from) {
       case "human":
@@ -320,5 +333,6 @@ export function composeTurn(items: Inbound[], first: boolean): string {
     }
   });
   const body = `New messages:\n${lines.join("\n")}`;
-  return first ? `${CONDUCTOR_BRIEF}\n\n${body}` : body;
+  if (!first) return body;
+  return rules ? `${CONDUCTOR_BRIEF}\n\n${CONDUCTOR_RULES_HEADING}\n${rules}\n\n${body}` : `${CONDUCTOR_BRIEF}\n\n${body}`;
 }

@@ -9,7 +9,7 @@ import { MAX_BLOCKS_PER_TURN, parseBlock, type BlockBody, type BlockRequest } fr
 import { evaluateAccept, parseAccept } from "./acceptance.js";
 import { runCheck, type Check } from "./checks.js";
 import { formatSnapshot, resolveRollover, shouldRollOver, type RolloverConfig } from "./conductor/snapshot.js";
-import { composeTurn, followUp, lostConversationNote, newConversationNote, repeatNudge, rolloverNote, reviewBrief, STOP_PROMPT, switchedAgentNote, WHERE_PROMPT, workerBrief, workflowBrief, lessonsSection, type Inbound } from "./conductor/briefs.js";
+import { composeTurn, CONDUCTOR_RULES_HEADING, followUp, lostConversationNote, newConversationNote, repeatNudge, rolloverNote, reviewBrief, STOP_PROMPT, switchedAgentNote, WHERE_PROMPT, workerBrief, workflowBrief, workflowRulesHeading, lessonsSection, type Inbound } from "./conductor/briefs.js";
 import { measureBrief, noteCall, noteFailure, noteHandedOff, noteReview, noteSentBack, noteVerified, notePeak } from "./measure/record.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { guiDir, nodeScript } from "./config.js";
@@ -71,6 +71,7 @@ import { resolveModel } from "./models.js";
 import { DOC_LIMIT, findRule, parseDoc, readRuleDoc, ruleName } from "./rules/doc.js";
 import { changedDocLine, planDelivery, pointedPathRules, ruleFixRequest, rulesWithChangedDoc, reviewerRulesSection, unreadPathRules, workerRulesSection } from "./rules/deliver.js";
 import { COMPANY_RULE_FIXED, RuleStore } from "./rules/store.js";
+import { commandConductorRules, conductorCommands, conductorRulesText, isStandingConductorRule, standingConductorRules } from "./rules/conductor.js";
 import { ruleInput, whenFromScope } from "./rules/when.js";
 import { whenSummary } from "./core/rule-label.js";
 import { describeSchedule, isDue, nextDue, parseSchedule, ScheduleStore, type Schedule } from "./schedules.js";
@@ -664,6 +665,7 @@ export class Gateway {
               .filter((p) => this.available.includes(p.name) || p.name === this.options.defaultWorkerProfile)
               .map((p) => ({ name: p.name, agent: p.agent, ...(p.description ? { description: p.description } : {}), tags: p.tags ?? [], active: this.activeOn(p.name), default: p.name === this.options.defaultWorkerProfile })),
           workerMode: () => this.workerMode(),
+          conductorRules: () => this.standingConductorText(),
           subscribers: () => this.listeners.size,
           issueToken: () => this.issueToken({ role: "conductor" }),
           revokeToken: (token) => void this.tokens.delete(token),
@@ -1083,7 +1085,22 @@ export class Gateway {
   chat(text: string, actor?: Actor): void {
     if (!this.options.conductorProfile) throw new Error("this gateway was started without a conductor");
     this.emit({ type: "chat.message", from: "human", text, ...by(actor) });
-    this.toConductor({ from: "human", text, notes: [...describeTickets(detectTickets(text)), ...this.workflowNote(text)] });
+    const workflow = this.workflowNote(text);
+    // Read when the turn is composed, so a rule's file is read then; known now from the rules alone, so the note never waits.
+    const command = this.conductorWorkflowOf(text);
+    this.toConductor({
+      from: "human",
+      text,
+      notes: [...describeTickets(detectTickets(text)), ...workflow],
+      ...(command ? { workflowRules: { command, toLastNote: workflow.length > 0 } } : {}),
+    });
+  }
+
+  /** The workflow command a message starts with, when the human has rules for the conductor tied to it. */
+  private conductorWorkflowOf(text: string): string | undefined {
+    if (!text.startsWith("/")) return undefined;
+    const commands = conductorCommands(this.rules.list());
+    return commands.length > 0 ? workflowOf(text, commands.map((name) => ({ name })))?.name : undefined;
   }
 
   /**
@@ -1422,8 +1439,12 @@ export class Gateway {
   }
 
   async removeRule(ruleId: string, actor?: Actor): Promise<boolean> {
+    const before = this.rules.list().find((r) => r.id === ruleId);
     const removed = await this.rules.remove(ruleId);
-    if (removed) this.emit({ type: "rule.changed", rules: this.rules.list(), ...by(actor) });
+    if (removed) {
+      this.emit({ type: "rule.changed", rules: this.rules.list(), ...by(actor) });
+      await this.tellConductorOfRule(before, undefined);
+    }
     return removed;
   }
 
@@ -1431,14 +1452,91 @@ export class Gateway {
   async addRule(rule: RuleInput, actor?: Actor): Promise<Rule> {
     const saved = await this.rules.add(rule);
     this.emit({ type: "rule.changed", rules: this.rules.list(), ...by(actor) });
+    await this.tellConductorOfRule(undefined, saved);
     return saved;
   }
 
   /** Edits a rule in place. Undefined when the id is unknown; a fixed rule throws, as in removeRule. */
   async updateRule(ruleId: string, rule: RuleInput, actor?: Actor): Promise<Rule | undefined> {
+    const before = this.rules.list().find((r) => r.id === ruleId);
     const saved = await this.rules.update(ruleId, rule);
-    if (saved) this.emit({ type: "rule.changed", rules: this.rules.list(), ...by(actor) });
+    if (saved) {
+      this.emit({ type: "rule.changed", rules: this.rules.list(), ...by(actor) });
+      await this.tellConductorOfRule(before, saved);
+    }
     return saved;
+  }
+
+  /** Whether the conductor has a conversation a "[tacet]" line can reach. Without one, its first turn carries the rules. */
+  private conductorHasConversation(): boolean {
+    if (this.headless) return true;
+    return Boolean(this.options.conductorProfile && (this.conductor.session || this.conductor.resumeId));
+  }
+
+  /**
+   * Tells an open conductor that one of its standing rules was added, changed or removed. A rule tied to a command says
+   * nothing here: it arrives when the workflow is run.
+   */
+  private async tellConductorOfRule(before: Rule | undefined, after: Rule | undefined): Promise<void> {
+    const was = before !== undefined && isStandingConductorRule(before);
+    const is = after !== undefined && isStandingConductorRule(after);
+    if ((!was && !is) || !this.conductorHasConversation()) return;
+    if (!is) {
+      this.toConductor({ from: "system", text: `A standing rule for you was removed: ${ruleName(before!)}` });
+      return;
+    }
+    const block = await this.conductorRulesFor([after!]);
+    this.toConductor({ from: "system", text: `A standing rule for you was ${was ? "changed" : "added"}: ${ruleName(after!)}\n\n${block}` });
+  }
+
+  /** The conductor's rules written out, each with its file read from the project folder. */
+  private async conductorRulesFor(rules: Rule[]): Promise<string> {
+    const read = await Promise.all(
+      rules.map(async (rule) => ({ rule, doc: rule.doc === undefined ? undefined : await readRuleDoc(this.options.projectRoot, undefined, rule.doc) })),
+    );
+    return conductorRulesText(read);
+  }
+
+  /** The conductor's standing rules written out, or undefined when there are none. */
+  private async standingConductorText(): Promise<string | undefined> {
+    const rules = standingConductorRules(this.rules.list());
+    return rules.length > 0 ? this.conductorRulesFor(rules) : undefined;
+  }
+
+  /** The conductor's rules for one workflow command written out, or undefined when there are none. */
+  private async workflowConductorText(command: string): Promise<string | undefined> {
+    const rules = commandConductorRules(this.rules.list(), command);
+    return rules.length > 0 ? this.conductorRulesFor(rules) : undefined;
+  }
+
+  /** The human's messages that start with a workflow, with the conductor's rules for it added to their notes. New objects: a failed turn requeues the originals. */
+  private async withWorkflowRules(items: Inbound[]): Promise<Inbound[]> {
+    return Promise.all(
+      items.map(async (item): Promise<Inbound> => {
+        if (item.from !== "human" || !item.workflowRules) return item;
+        const { command, toLastNote } = item.workflowRules;
+        const text = await this.workflowConductorText(command);
+        if (!text) return item;
+        const section = `${workflowRulesHeading(command)}\n${text}`;
+        const notes = [...(item.notes ?? [])];
+        if (toLastNote && notes.length > 0) notes[notes.length - 1] = `${notes[notes.length - 1]}\n\n${section}`;
+        else notes.push(section);
+        return { ...item, notes };
+      }),
+    );
+  }
+
+  /** What a snapshot keeps whole: the conductor's standing rules, then the rules of every command an open worker was started on. */
+  private async snapshotRules(workers: WorkerInfo[]): Promise<string | undefined> {
+    const parts: string[] = [];
+    const standing = await this.standingConductorText();
+    if (standing) parts.push(`${CONDUCTOR_RULES_HEADING}\n${standing}`);
+    const commands = [...new Set(workers.flatMap((w) => (w.command ? [w.command.replace(/^\/+/, "").toLowerCase()] : [])))];
+    for (const command of commands) {
+      const text = await this.workflowConductorText(command);
+      if (text) parts.push(`${workflowRulesHeading(command)}\n${text}`);
+    }
+    return parts.length > 0 ? parts.join("\n\n") : undefined;
   }
 
   private describeRule(rule: Pick<Rule, "text" | "title" | "doc" | "kind" | "agent" | "model"> & { when?: RuleWhen }): string {
@@ -2587,7 +2685,20 @@ ${left}
           return { pending_card: outcome.card.id, message: "The human is being asked which agent to use. The worker starts when they answer." };
         }
         const { worker } = outcome;
-        return { worker_id: worker.id, label: worker.label ?? null, state: worker.state, agent: worker.agent, model: worker.model ?? null, branch: worker.branch ?? null, workflow: worker.command ?? null, mcp: worker.mcp ?? [], ...(worker.accept ? { accept: worker.accept } : {}) };
+        // Whether the conductor named the command or the profile's entry supplied it, the conductor's rules for it come back here.
+        const rules = worker.command ? await this.workflowConductorText(worker.command) : undefined;
+        return {
+          worker_id: worker.id,
+          label: worker.label ?? null,
+          state: worker.state,
+          agent: worker.agent,
+          model: worker.model ?? null,
+          branch: worker.branch ?? null,
+          workflow: worker.command ?? null,
+          mcp: worker.mcp ?? [],
+          ...(worker.accept ? { accept: worker.accept } : {}),
+          ...(rules ? { rules_for_this_workflow: rules } : {}),
+        };
       }
       case "mcp_list":
         // Never the tool schemas: this is for choosing, and the worker carries the tools.
@@ -5163,12 +5274,15 @@ ${left}
         else messages.unshift({ from: event.from, text: event.text });
       }
     }
+    const workers = [...this.live.values()].map((w) => w.info).filter(isOpen);
+    const rules = await this.snapshotRules(workers);
     return formatSnapshot({
       tasks: [...this.ledger.values()],
-      workers: [...this.live.values()].map((w) => w.info).filter(isOpen),
+      workers,
       cards: [...this.cards.values()].filter((c) => c.status === "open").map((c) => ({ id: c.id, title: c.title })),
       pullRequests: [...this.prs.values()].filter((pr) => pr.state === "open"),
       messages,
+      ...(rules ? { rules } : {}),
     });
   }
 
@@ -5422,7 +5536,7 @@ ${left}
           conductor.fresh = false;
         }
         for (const text of notices) items.push({ from: "system", text });
-        const prompt = composeTurn(items, conductor.first);
+        const prompt = composeTurn(await this.withWorkflowRules(items), conductor.first, conductor.first ? await this.standingConductorText() : undefined);
         conductor.first = false;
         conductor.text = "";
         conductor.turnHuman = items.findLast((item) => item.from === "human")?.text;

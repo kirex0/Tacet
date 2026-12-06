@@ -375,7 +375,7 @@ What `personalSecrets` does in this version:
 - A personal key is therefore personal because the gateway is: start each person's gateway with that person's key. A person who has not set it sees the server unavailable with the reason "JIRA_TOKEN is not set". It does not fall back to anyone else's key.
 - Saving a key in the GUI, and filling it from a secret store, are not here yet.
 
-Company rules are shown as the company's on the Rules page, with no Remove button, and they are never written to the project's `.tacet/rules.json`. The project's own rules keep working beside them. Only the settings file can make a rule the company's: a rule in `.tacet/rules.json` that says it is the company's is treated as the project's own, and can be removed.
+Company rules are shown as the company's on the Rules page, with no Remove button, and they are never written to the project's `.tacet/rules.json`. The project's own rules keep working beside them. A company rule for the conductor (`when: { roles: ["conductor"] }`) reaches Tacet's own conductor like a project's, and a headless conductor reads the standing ones from `tacet_status` as `rules`. Only the settings file can make a rule the company's: a rule in `.tacet/rules.json` that says it is the company's is treated as the project's own, and can be removed.
 
 ### Which MCP servers may run: `policy.mcpSources`
 

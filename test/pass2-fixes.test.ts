@@ -292,8 +292,11 @@ test("a person stopping an idle worker is reported to the conductor and shown in
   assert.equal(gw().readWorker(id).worker.stoppedBy, "human");
   await until(() => world.bossPrompts().includes("status stopped"), "the conductor to hear");
   assert.ok(world.bossPrompts().includes(STOPPED_LINE), world.bossPrompts());
-  const reports = events.filter((e) => e.type === "worker.report" && e.workerId === id);
-  assert.equal(reports.length, 1);
+  // Events reach subscribers after the conductor may already have heard; the idle worker's earlier "done" is not counted.
+  const stops = () => events.filter((e) => e.type === "worker.report" && e.workerId === id && e.report.status === "stopped");
+  await until(() => stops().length > 0, "the stopped report to be emitted");
+  await pause(50);
+  assert.equal(stops().length, 1);
   assert.equal(gw().readWorker(id).worker.lastReport?.status, "stopped");
 });
 

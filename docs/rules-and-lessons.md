@@ -75,6 +75,24 @@ When a worker reports done, Tacet looks at the files it changed on its branch. I
 
 When a worker changes a rule's file, its report to the conductor says so: "This worker changed \`docs/ui-style.md\`, the file behind the rule 'UI style'. The change applies to later workers once it is merged."
 
+### The conductor
+
+A rule for the conductor is an instruction rule whose `roles` include `conductor`. Its `tags`, `phases`, `agents` and `paths` are not looked at. Routing rules and lessons are never the conductor's. A rule with the roles `worker` and `conductor` is both.
+
+A rule with no `commands` is a standing rule for the conductor:
+
+- Its first turn carries them after its brief, under "Standing rules from the human for you. Follow them:".
+- When a rule is added, changed or removed while the conductor has a conversation open, it is told on a "[tacet]" line: "A standing rule for you was added: Reviews", then the rule; "was changed", then the rule; or "was removed". A change that makes a rule the conductor's counts as added, and one that stops it being the conductor's counts as removed. With no conversation open, nothing is sent: the next first turn carries the rules.
+- After a rollover, a restart that lost the conversation, or a new conversation, the snapshot it is given starts with them. The snapshot never drops or cuts them to fit its limit; the rest is trimmed around them.
+
+A rule with `commands` is the conductor's rule for those workflows. It reaches the conductor when the workflow is run:
+
+- When your message starts with the command, such as `/ai-sdlc add rate limiting`, the note Tacet adds to it ends with "The human's rules for /ai-sdlc:" and the rules. This happens even before Tacet knows the agent's list of workflows.
+- When the conductor starts a worker on the command, whether it named the command or the profile's `entry` supplied it, `worker_start` returns the rules as `rules_for_this_workflow`.
+- A snapshot holds the rules for every command an open worker was started on.
+
+Each rule is given in full: its title (or id), its text and, when it has a `doc`, the file from the project folder, cut at 20,000 characters with a note saying so. A file that cannot be read is named as such. A command rule sends no "[tacet]" line when it changes.
+
 ## Managing rules
 
 Ask the conductor ("what rules are active?", "drop the Angular rule"), or use the Rules screen of the web GUI, which lists rules and lessons and can add, edit and remove them. An edited rule keeps its place in the list. Rules are stored in `.tacet/rules.json`, which is meant to be committed so a team shares them.

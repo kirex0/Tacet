@@ -12,7 +12,7 @@ import { promisify } from "node:util";
 import { findRunning, stateFile } from "../src/commands/background.js";
 import { SqliteStorage } from "../src/providers/sqlite.js";
 import { makeRepo, removeRepo, sleep, until } from "./fixtures/headless.js";
-import { existsSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 
 const run = promisify(execFile);
 const cli = fileURLToPath(new URL("../src/cli.ts", import.meta.url));
@@ -180,6 +180,7 @@ test("starts a headless gateway quietly, says nothing but JSON-RPC on stdout, an
   assert.equal(status.json.active_conductors, 1);
   assert.match(status.json.gui_url, /^http:\/\/127\.0\.0\.1:\d+$/);
   assert.equal(status.json.gui_url, running.url);
+  assert.equal("rules" in status.json, false, "left out when the human has no rules for the conductor");
 
   assert.deepEqual(first.strays, [], "stdout held something that is not JSON-RPC");
   assert.ok(first.lines.length >= 2);
@@ -387,6 +388,28 @@ test("two workers, a review, a merge and a landing, driven end to end through th
   // The landing waits for a person in the web GUI; the host cannot approve it.
   assert.ok(!(await h.tools()).includes("card_approve"));
   for (const text of [...h.lines, h.errText]) assert.doesNotMatch(text, SIGN_IN, "a sign-in link came out");
+  assert.deepEqual(h.strays, []);
+});
+
+test("tacet_status carries the conductor's standing rules", { timeout: 120_000 }, async () => {
+  const repo = await project();
+  mkdirSync(join(repo, ".tacet"), { recursive: true });
+  const rule = (id: string, text: string, when: Record<string, unknown>) => ({ id, text, kind: "instruction", when, createdAt: "2026-01-01T00:00:00.000Z" });
+  writeFileSync(
+    join(repo, ".tacet", "rules.json"),
+    JSON.stringify({
+      rules: [
+        rule("reviewed", "Always have changes reviewed before merging.", { roles: ["conductor"] }),
+        rule("on-review", "Offer a pull request once the review passes.", { roles: ["conductor"], commands: ["review"] }),
+        rule("workers", "Workers use pnpm.", { roles: ["worker"] }),
+      ],
+    }),
+  );
+  const h = host(repo, ...mockFlags);
+  await h.initialize();
+  const status = await h.tool("tacet_status");
+  assert.equal(status.isError, false, status.text);
+  assert.equal(status.json.rules, "Rule 'reviewed':\nAlways have changes reviewed before merging.");
   assert.deepEqual(h.strays, []);
 });
 

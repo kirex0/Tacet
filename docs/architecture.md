@@ -16,7 +16,7 @@
 - Each **worker** is another agent session with five tools: `report`, `ask`, `lesson`, `rule_read` and `artifact`.
 - Agents are driven through the [Agent Client Protocol](https://agentclientprotocol.com), so any ACP agent can be a conductor or a worker.
 
-Rules are applied by the gateway, not left to the conductor's memory: when a worker starts, matching rules are written into its brief.
+Rules are applied by the gateway, not left to the conductor's memory: when a worker starts, matching rules are written into its brief, and a reviewer's brief has the rules that fit the work it reviews. The conductor's own rules are put in its first turn and at the head of any snapshot it is given, sent on a "[tacet]" line when they change, and a workflow's rules come with the note on a message that starts with it and in `worker_start`'s result. A headless conductor reads its standing rules from `tacet_status`. See [The conductor](rules-and-lessons.md#the-conductor).
 
 ## What the conductor can do
 

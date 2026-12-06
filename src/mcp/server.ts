@@ -46,7 +46,7 @@ if (role === "conductor") {
     "worker_start",
     {
       description:
-        "Start a worker agent on a task. Returns at once with a worker_id; the worker's report arrives later as a new message. The brief must stand alone: the worker sees nothing of the chat.",
+        "Start a worker agent on a task. Returns at once with a worker_id; the worker's report arrives later as a new message. The brief must stand alone: the worker sees nothing of the chat. When the human has rules for you tied to the workflow it runs, they come back as rules_for_this_workflow: follow them.",
       inputSchema: {
         task: z.string().describe("Short task id or title, e.g. a ticket key"),
         brief: z.string().describe("Complete instructions for the worker"),

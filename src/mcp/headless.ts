@@ -153,7 +153,7 @@ interface Def {
 const TOOLS: Record<string, Def> = {
   tacet_status: {
     description:
-      "Where Tacet stands for this project: its web GUI address, how many MCP hosts are attached, the agent profiles, every worker, the open cards and how many inbox items you have not read. Cheap; call it when you start, and when you have lost track.",
+      "Where Tacet stands for this project: its web GUI address, how many MCP hosts are attached, the agent profiles, every worker, the open cards, how many inbox items you have not read, and the human's standing rules for you as rules, which you follow. Cheap; call it when you start, and when you have lost track.",
     inputSchema: {},
   },
   worker_wait: {
@@ -176,7 +176,7 @@ const TOOLS: Record<string, Def> = {
   },
   worker_start: {
     description:
-      "Start a worker agent on a task in its own git worktree. Returns at once with a worker_id; its report arrives in the inbox, so call worker_wait next. The brief must stand alone: the worker sees nothing of your chat.",
+      "Start a worker agent on a task in its own git worktree. Returns at once with a worker_id; its report arrives in the inbox, so call worker_wait next. The brief must stand alone: the worker sees nothing of your chat. When the human has rules for you tied to the workflow it runs, they come back as rules_for_this_workflow: follow them.",
     inputSchema: {
       task: z.string().describe("Short task id or title, e.g. a ticket key"),
       brief: z.string().describe("Complete instructions for the worker"),
