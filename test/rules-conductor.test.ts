@@ -61,9 +61,10 @@ class Session implements AgentSession {
   readonly availableModels: string[] = [];
   readonly exited = new Promise<{ code: number | null }>(() => {});
   readonly prompts: string[] = [];
-  constructor(readonly options: StartSessionOptions, readonly commands: AgentCommand[]) {}
+  constructor(readonly options: StartSessionOptions, readonly commands: AgentCommand[], private readonly world?: World) {}
   async prompt(text: string) {
     this.prompts.push(text);
+    if (this.world?.outOfUsage && this.options.profile.name === "boss") throw new Error("You've hit your usage limit");
     this.options.hooks.onUpdate({ kind: "text", text: `reply ${this.prompts.length}` });
     return { stopReason: "end_turn" };
   }
@@ -74,8 +75,18 @@ class Session implements AgentSession {
 class World implements AgentAdapter {
   sessions: Session[] = [];
   commands: AgentCommand[] = [];
+  /** The conductor's agent refuses every prompt as out of usage. */
+  outOfUsage = false;
+  /** While set, the conductor's next session waits for it to settle before it is open; `opening` says one is waiting. */
+  hold?: Promise<void>;
+  opening = false;
   async start(options: StartSessionOptions) {
-    const session = new Session(options, this.commands);
+    if (this.hold && options.profile.name === "boss") {
+      this.opening = true;
+      await this.hold;
+      this.opening = false;
+    }
+    const session = new Session(options, this.commands, this);
     this.sessions.push(session);
     return session;
   }
@@ -263,4 +274,64 @@ test("a worker started after the agent card brings its workflow's rules with the
   await g.answerCard(pending.pending_card!, { optionId: "use:alpha" });
   await settle();
   assert.match(last(), /The human chose alpha for task W-1; 1 worker\(s\) started\.\n\nThe human's rules for \/review:\nRule 'Review flow':\nOffer a pull request once the review passes\./);
+});
+
+// ---- a snapshot read before a rule changed ------------------------------------
+
+const RULE_TEXT = "Always have changes reviewed before merging.";
+const times = (text: string, part: string) => text.split(part).length - 1;
+
+test("a rule added while a rolled-over turn waits out a usage limit reaches the conductor once", async () => {
+  const g = await open({ conductorRollover: { turns: 1, idleMinutes: 0 }, conductorLimitPauseMs: 60_000 });
+  await say("hello");
+  // The next message rolls the conductor over; the snapshot is read now, with no rule, and the new session is out of usage.
+  world.outOfUsage = true;
+  g.chat("again");
+  // Paused, the queue is not empty, so the gateway is never quiet: wait for the pause itself.
+  const paused = () => (g as unknown as { conductor: { pausedUntil?: number } }).conductor.pausedUntil !== undefined;
+  for (let i = 0; i < 200 && !paused(); i++) await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.ok(paused(), "the conductor waits out the limit");
+  assert.equal(world.conductor.length, 2, "rolled over");
+  assert.match(last(), /Tacet started a fresh session for you/);
+  assert.equal(times(last(), RULE_TEXT), 0);
+
+  // The turn and its snapshot wait on the queue; the rule changes after the snapshot was read.
+  await g.addRule({ ...REVIEWED, title: "Reviews" });
+  world.outOfUsage = false;
+  await say("go on");
+  const turn = last();
+  assert.match(turn, /Tacet started a fresh session for you/, "the snapshot put back is sent");
+  assert.match(turn, /\[human\] go on/);
+  assert.equal(times(turn, RULE_TEXT), 1, "the rule is in the turn once, on its tacet line");
+  assert.match(turn, /\[tacet\] A standing rule for you was added: Reviews/);
+});
+
+test("a rule added while a rolled-over conductor's new session opens reaches it once", async () => {
+  const g = await open({ conductorRollover: { turns: 1, idleMinutes: 0 } });
+  await say("hello");
+  let release!: () => void;
+  world.hold = new Promise<void>((resolve) => (release = resolve));
+  g.chat("again");
+  for (let i = 0; i < 200 && !world.opening; i++) await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.ok(world.opening, "the new session is opening, with the snapshot already read");
+  await g.addRule({ ...REVIEWED, title: "Reviews" });
+  world.hold = undefined;
+  release();
+  await settle();
+  assert.equal(world.conductor.length, 2, "rolled over");
+  const turn = last();
+  assert.match(turn, /Tacet started a fresh session for you/);
+  assert.equal(times(turn, RULE_TEXT), 1, "the rule is in the turn once, on its tacet line");
+});
+
+test("a rule added before the rollover is in the snapshot alone, not also on a tacet line", async () => {
+  const g = await open({ conductorRollover: { turns: 1, idleMinutes: 0 } });
+  await say("hello");
+  // The rule's line is queued first; the turn that would carry it rolls the conductor over and reads the snapshot after it.
+  await g.addRule({ ...REVIEWED, title: "Reviews" });
+  await settle();
+  assert.equal(world.conductor.length, 2, "rolled over");
+  const turn = last();
+  assert.equal(times(turn, RULE_TEXT), 1);
+  assert.doesNotMatch(turn, /A standing rule for you was added/);
 });

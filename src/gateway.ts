@@ -544,6 +544,8 @@ export class Gateway {
   private toolServer?: ToolServer;
   private publicServer?: ToolServer;
   private closing = false;
+  /** The last stamp stampRules gave, which orders rule changes against the snapshots in the conductor's queue. */
+  private ruleClock = 0;
   /** Serialises event writes so sequence numbers match arrival order. */
   private eventChain: Promise<unknown> = Promise.resolve();
 
@@ -1489,13 +1491,33 @@ export class Gateway {
   private async tellConductorOfRule(before: Rule | undefined, after: Rule | undefined): Promise<void> {
     const was = before !== undefined && isStandingConductorRule(before);
     const is = after !== undefined && isStandingConductorRule(after);
-    if ((!was && !is) || !this.conductorHasConversation()) return;
+    if (!was && !is) return;
+    // Taken before anything is awaited, so a snapshot read after this change is stamped later than this notice.
+    const rulesAt = this.stampRules(true);
+    // A snapshot waiting for a session that is still opening was read before this change, so it needs the line too.
+    const snapshotWaiting = this.conductor.queue.some((item) => item.from === "system" && item.snapshot);
+    if (!this.conductorHasConversation() && !snapshotWaiting) return;
     if (!is) {
-      this.toConductor({ from: "system", text: `A standing rule for you was removed: ${ruleName(before!)}`, ruleNotice: true });
+      this.toConductor({ from: "system", text: `A standing rule for you was removed: ${ruleName(before!)}`, ruleNotice: true, rulesAt });
       return;
     }
     const block = await this.conductorRulesFor([after!]);
-    this.toConductor({ from: "system", text: `A standing rule for you was ${was ? "changed" : "added"}: ${ruleName(after!)}\n\n${block}`, ruleNotice: true });
+    this.toConductor({ from: "system", text: `A standing rule for you was ${was ? "changed" : "added"}: ${ruleName(after!)}\n\n${block}`, ruleNotice: true, rulesAt });
+  }
+
+  /**
+   * Orders rule changes against snapshots: a change takes a stamp later than any taken before it, and a snapshot one no
+   * earlier. Wall-clock based, so stamps on items saved in the conductor's queue still order after a restart.
+   */
+  private stampRules(change: boolean): number {
+    this.ruleClock = Math.max(Date.now(), this.ruleClock + (change ? 1 : 0));
+    return this.ruleClock;
+  }
+
+  /** A snapshot for the conductor's queue, stamped with when its rules were read. */
+  private async snapshotItem(note: (snapshot: string) => string, recent: number, queued: Inbound[]): Promise<Inbound> {
+    const rulesAt = this.stampRules(false);
+    return { from: "system", text: note(await this.conductorSnapshot(recent, queued)), snapshot: true, rulesAt };
   }
 
   /** The conductor's rules written out, each with its file read from the project folder. */
@@ -5337,7 +5359,7 @@ ${left}
     // A failure to close is not a reason to keep the long session, as with a clear.
     await old?.close().catch(() => {});
     if (conductor.clearing) return;
-    conductor.queue.unshift({ from: "system", text: rolloverNote(await this.conductorSnapshot(8, conductor.queue)), snapshot: true });
+    conductor.queue.unshift(await this.snapshotItem(rolloverNote, 8, conductor.queue));
     // Saved before the new session opens, so a restart from here on cannot resume the old one.
     await this.saveConductor();
     this.emit({ type: "conductor.rollover", turns, reason });
@@ -5408,7 +5430,7 @@ ${left}
       if (!session) {
         // The earlier conversation is gone, so the new conductor is given where things stand.
         this.resetGrowth();
-        this.conductor.queue.unshift({ from: "system", text: lostConversationNote(await this.conductorSnapshot(8, this.conductor.queue)), snapshot: true });
+        this.conductor.queue.unshift(await this.snapshotItem(lostConversationNote, 8, this.conductor.queue));
       }
     } else {
       this.conductor.first = true;
@@ -5520,7 +5542,7 @@ ${left}
     conductor.resumeId = undefined;
     conductor.first = true;
     this.resetGrowth();
-    conductor.queue.unshift({ from: "system", text: switchedAgentNote(from, to, await this.conductorSnapshot(8, conductor.queue)), snapshot: true });
+    conductor.queue.unshift(await this.snapshotItem((snapshot) => switchedAgentNote(from, to, snapshot), 8, conductor.queue));
     this.endConductorPause();
     conductor.limitNoted = false;
     conductor.humanTry = false;
@@ -5571,14 +5593,17 @@ ${left}
         taken = { items: [...items], notices, fresh: conductor.fresh, first: conductor.first };
         if (conductor.fresh) {
           // The human asked for a new conversation, so the old messages are not replayed.
-          items.unshift({ from: "system", text: newConversationNote(await this.conductorSnapshot(0, items)), snapshot: true });
+          items.unshift(await this.snapshotItem(newConversationNote, 0, items));
           conductor.fresh = false;
         }
         for (const text of notices) items.push({ from: "system", text });
         // A snapshot already holds the standing rules; a first turn without one carries them after the brief.
-        const snapshotted = items.some((item) => item.from === "system" && item.snapshot);
-        // The snapshot holds the rules as they are now, so a notice that one changed, waiting from before the new session, would only repeat it.
-        const given = snapshotted ? items.filter((item) => !(item.from === "system" && item.ruleNotice)) : items;
+        const snapshots = items.flatMap((item) => (item.from === "system" && item.snapshot ? [item.rulesAt ?? 0] : []));
+        const snapshotted = snapshots.length > 0;
+        // A notice of a change the snapshot was read after would only repeat it. One from after the snapshot is kept: a
+        // snapshot put back by a limit or a clear keeps its old text, and the change reached nothing else.
+        const readAt = Math.max(...snapshots);
+        const given = snapshotted ? items.filter((item) => !(item.from === "system" && item.ruleNotice && (item.rulesAt ?? 0) <= readAt)) : items;
         const prompt = composeTurn(await this.withWorkflowRules(given), conductor.first, conductor.first && !snapshotted ? await this.standingConductorText() : undefined);
         // A clear that began while the rules' files were read: the turn is not sent, and what it took waits for the new conversation.
         if (conductor.clearing) {
