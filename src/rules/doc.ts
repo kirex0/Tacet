@@ -1,7 +1,11 @@
 import { readFile, realpath, stat } from "node:fs/promises";
 import { isAbsolute, join, relative, sep } from "node:path";
 import type { Rule, WorkerInfo } from "../core/types.js";
-import { fileAtBase } from "../git/changes.js";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { fileAtBase, workerBase } from "../git/changes.js";
+
+const run = promisify(execFile);
 
 /** Most characters of a rule's file given to a worker. */
 export const DOC_LIMIT = 20_000;
@@ -24,6 +28,17 @@ export interface DocText {
 const cut = (content: string, from: DocText["from"]): DocText =>
   content.length > DOC_LIMIT ? { content: content.slice(0, DOC_LIMIT), truncated: true, from } : { content, truncated: false, from };
 
+async function isRegularAtBase(projectRoot: string, worker: Parameters<typeof workerBase>[1], path: string): Promise<boolean> {
+  try {
+    const base = await workerBase(projectRoot, worker);
+    const { stdout } = await run("git", ["ls-tree", base, "--", path], { cwd: projectRoot });
+    const [mode, type] = stdout.split("\t")[0]!.split(" ");
+    return type === "blob" && (mode === "100644" || mode === "100755");
+  } catch {
+    return false;
+  }
+}
+
 /**
  * The file as it was at the commit the worker's branch started from, else the project folder's copy.
  * Undefined when neither has it as a regular file inside the project.
@@ -40,8 +55,12 @@ export async function readRuleDoc(
     return undefined;
   }
   if (worker?.baseCommit && worker.branch) {
-    const atBase = await fileAtBase(projectRoot, { cwd: worker.cwd, branch: worker.branch, taskId: worker.taskId, baseCommit: worker.baseCommit }, path);
-    if (atBase !== undefined) return cut(atBase, "base");
+    const at = { cwd: worker.cwd, branch: worker.branch, taskId: worker.taskId, baseCommit: worker.baseCommit };
+    // Only a regular file counts: git shows a folder as a listing and a symlink as its target's name.
+    if (await isRegularAtBase(projectRoot, at, path)) {
+      const atBase = await fileAtBase(projectRoot, at, path);
+      if (atBase !== undefined) return cut(atBase, "base");
+    }
   }
   try {
     const real = await realpath(join(projectRoot, path));

@@ -66,6 +66,8 @@ before(async () => {
   writeFileSync(join(outside, "secret.md"), "secret");
   symlinkSync(join(outside, "secret.md"), join(repo, "docs/escape.md"));
   writeFileSync(join(repo, ".gitignore"), ".tacet/\n");
+  symlinkSync(join(outside, "secret.md"), join(repo, "docs/linked.md"));
+  symlinkSync("style.md", join(repo, "docs/inside.md"));
   git(repo, "add", ".");
   git(repo, "commit", "-m", "init");
 
@@ -183,4 +185,43 @@ test("rule_read on a rule with no file returns the text alone, and a long file s
 
 test("rule_read refuses a name nothing matches", async () => {
   await assert.rejects(asWorker(workerId, "nope"), /no rule/);
+});
+
+test("at the base, a folder and a committed symlink are not returned as listings or as target names", async () => {
+  const w = await info(workerId);
+  assert.ok(w.baseCommit);
+  assert.equal(await readRuleDoc(repo, w, "docs"), undefined);
+  assert.equal(await readRuleDoc(repo, w, "docs/linked.md"), undefined, "a symlink out of the project");
+  // A symlink inside the project is read through the project folder, never as its target's name.
+  const inside = await readRuleDoc(repo, w, "docs/inside.md");
+  assert.ok(inside === undefined || (inside.from === "project" && inside.content === "original\n"));
+});
+
+async function reviewerOf(id: string): Promise<string> {
+  const before = world.sessions.length;
+  const started = (await gateway.handleTool({ role: "conductor" }, "review_start", { worker_id: id })) as { reviewer_id: string };
+  for (let i = 0; i < 200 && world.sessions.length === before; i++) await pause(25);
+  return started.reviewer_id;
+}
+
+test("a reviewer reads at the base of the worker it reviews, and it is recorded on the reviewer", async () => {
+  const reviewer = await reviewerOf(workerId);
+  const got = await asWorker(reviewer, "UI style");
+  assert.equal(got.doc.content, "original\n");
+  const r = await info(reviewer);
+  assert.deepEqual(r.rulesRead, [ruleId]);
+  assert.equal(r.measure!.calls!.rule_read, 1);
+});
+
+test("a reviewer whose worker is gone reads the project folder's copy", async () => {
+  const started = await gateway.startWorker({ taskId: "DOC-2", brief: "do the thing" });
+  for (let i = 0; i < 200 && (await info(started.id)).state !== "idle"; i++) await pause(25);
+  writeFileSync(join((await info(started.id)).cwd, "docs/style.md"), "EDITED");
+  const reviewer = await reviewerOf(started.id);
+  (gateway as any).live.delete(started.id);
+  const got = await asWorker(reviewer, "UI style");
+  assert.equal(got.doc.content, "original\n", "the project folder still has the committed text");
+  const r = await info(reviewer);
+  assert.deepEqual(r.rulesRead, [ruleId]);
+  assert.equal(r.measure!.calls!.rule_read, 1);
 });
