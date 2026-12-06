@@ -332,3 +332,62 @@ test("a failed resume after a restart gives the new conductor the snapshot", asy
   assert.equal(prompt.match(/\[human\] status\?/g)?.length, 1);
   await gateway.shutdown();
 });
+
+test("formatSnapshot keeps the conductor's rules whole and first, whatever the limit", () => {
+  const rules = `Standing rules from the human for you. Follow them:\nRule 'big':\n${"r".repeat(5000)}`;
+  const tasks = Array.from({ length: 30 }, (_, i) => task(`T-${String(i).padStart(2, "0")}`, { goal: "g".repeat(700), updatedAt: `2026-01-${String(i + 1).padStart(2, "0")}T00:00:00.000Z` }));
+  const text = formatSnapshot({ ...empty, tasks, rules });
+  assert.ok(text.includes(rules), "the rules are not cut");
+  assert.ok(text.startsWith(`Where things stand`) && text.indexOf(rules) < text.indexOf("Tasks in your ledger"));
+  assert.ok(text.length <= SNAPSHOT_LIMIT + rules.length + 2, `${text.length} characters: the rest still fits the limit`);
+  assert.match(text, /older ledger tasks were left out/);
+
+  const workers = Array.from({ length: 200 }, (_, i) => worker({ id: `w${i}`, waitingOn: "x".repeat(100) }));
+  const cut = formatSnapshot({ ...empty, workers, rules }, 3000);
+  assert.ok(cut.includes(rules), "kept even when everything else is cut, and when the rules alone are over the limit");
+  assert.match(cut, /Cut here/);
+  assert.match(cut, /ledger_read give the detail\.$/);
+  assert.doesNotMatch(formatSnapshot(empty), /Standing rules/);
+});
+
+test("a snapshot keeps the conductor's rules when it is over its limit", async () => {
+  world = new World();
+  const { gateway } = await started({ conductorRollover: { turns: 2, idleMinutes: 0 } });
+  await gateway.addRule({ text: "Always have changes reviewed before merging.", when: { roles: ["conductor"] }, kind: "instruction" });
+  await say(gateway, "first thing");
+  await say(gateway, "second thing");
+  for (let i = 0; i < 40; i++) {
+    await gateway.handleTool(conductor, "ledger_record", { task: `T-${i}`, goal: "g".repeat(200), note: "n".repeat(400) });
+  }
+  await say(gateway, "third thing");
+  const starts = world.conductorStarts();
+  assert.equal(starts.length, 2);
+  const prompt = starts[1]!.prompts[0]!;
+  const snapshot = prompt.slice(prompt.indexOf("Where things stand"));
+  assert.match(snapshot, /older ledger tasks were left out/, "the snapshot was over its limit");
+  assert.match(snapshot, /Standing rules from the human for you\. Follow them:\nRule '[^']+':\nAlways have changes reviewed before merging\./);
+  assert.ok(snapshot.indexOf("Always have changes reviewed") < snapshot.indexOf("Tasks in your ledger"));
+  assert.equal(prompt.split("Always have changes reviewed before merging.").length - 1, 1, "the rules are in the whole prompt once, in the snapshot");
+  assert.equal(prompt.split("Standing rules from the human for you. Follow them:").length - 1, 1);
+  await gateway.shutdown();
+});
+
+test("a snapshot carries the rules of an open worker's workflow, once per command", async () => {
+  world = new World();
+  const { gateway } = await started({ conductorRollover: { turns: 2, idleMinutes: 0 } });
+  await gateway.addRule({ text: "Offer a pull request once the review passes.", title: "Review flow", when: { roles: ["conductor"], commands: ["review"] }, kind: "instruction" });
+  await gateway.addRule({ text: "Ship on Fridays only.", when: { roles: ["conductor"], commands: ["ship"] }, kind: "instruction" });
+  await say(gateway, "first thing");
+  await say(gateway, "second thing");
+  await gateway.handleTool(conductor, "worker_start", { task: "T-1", brief: "the payments change", command: "/review", profile: "alpha" });
+  await gateway.handleTool(conductor, "worker_start", { task: "T-2", brief: "the cart change", command: "/Review", profile: "alpha" });
+  await settle(gateway);
+  await say(gateway, "third thing");
+  const prompt = world.conductorStarts()[1]!.prompts[0]!;
+  const snapshot = prompt.slice(prompt.indexOf("Where things stand"));
+  assert.match(snapshot, /The human's rules for \/review:\nRule 'Review flow':\nOffer a pull request once the review passes\./);
+  assert.equal(snapshot.match(/The human's rules for/g)?.length, 1, "one group for the one command, none for a command no worker runs");
+  assert.doesNotMatch(snapshot, /Ship on Fridays/);
+  assert.ok(snapshot.indexOf("Offer a pull request") < snapshot.indexOf("Open workers"));
+  await gateway.shutdown();
+});

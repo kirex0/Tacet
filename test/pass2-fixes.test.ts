@@ -292,9 +292,29 @@ test("a person stopping an idle worker is reported to the conductor and shown in
   assert.equal(gw().readWorker(id).worker.stoppedBy, "human");
   await until(() => world.bossPrompts().includes("status stopped"), "the conductor to hear");
   assert.ok(world.bossPrompts().includes(STOPPED_LINE), world.bossPrompts());
-  const reports = events.filter((e) => e.type === "worker.report" && e.workerId === id);
-  assert.equal(reports.length, 1);
+  // Events reach subscribers after the conductor may already have heard; the idle worker's earlier "done" is not counted.
+  const stops = () => events.filter((e) => e.type === "worker.report" && e.workerId === id && e.report.status === "stopped");
+  await until(() => stops().length > 0, "the stopped report to be emitted");
+  await pause(50);
+  assert.equal(stops().length, 1);
   assert.equal(gw().readWorker(id).worker.lastReport?.status, "stopped");
+});
+
+test("a person stopping an idle worker that reported is not described to the conductor as one that did not call report", async () => {
+  await fresh({ checks: [] });
+  world.onPrompt = async (session) => {
+    if (session.isBoss) return "ok";
+    const me = (await gw().listWorkers()).find((w) => w.sessionId === session.sessionId)!;
+    await gw().handleTool({ role: "worker", workerId: me.id }, "report", { summary: "Finished the page.", status: "done" });
+    return "";
+  };
+  const worker = await gw().startWorker({ taskId: "IDLE-3", brief: "x" });
+  await until(() => gw().readWorker(worker.id).worker.state === "idle" && world.bossPrompts().includes("Finished the page."), "the worker's report to reach the conductor");
+  await gw().stopWorker(worker.id, { actor });
+  await until(() => world.bossPrompts().includes("status stopped"), "the conductor to hear of the stop");
+  const line = world.bossPrompts().split("\n").find((l) => l.includes("status stopped"))!;
+  assert.doesNotMatch(line, /did not call report/, line);
+  assert.match(line, /It was stopped by the human while idle\. Its last report was "done": Finished the page\./);
 });
 
 test("the conductor stopping an idle worker is not echoed back to it", async () => {

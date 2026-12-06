@@ -1,13 +1,14 @@
 /**
- * The Dashboard: the project's pulse, what needs you, what each worker is doing now, the latest artifacts, and every task
- * with its outcome. The four lists come from `useDashboardData`; workers, cards, plans and tools from the event stream.
+ * The Dashboard: the project's pulse, what needs you, what each worker is doing now, the latest artifacts, every task
+ * with its outcome, and how work turned out by agent and model. The four lists come from `useDashboardData`; workers, cards, plans and tools from the event stream.
  */
 import { useContext, useEffect, useState, type ReactNode } from "react";
-import type { ArtifactEntry, AttentionItem, AttentionKind, ConductorState, DashboardMetrics, FileKind, PullRequest, Review, TaskOutcome, TaskSummary, WorkerInfo } from "../../src/core/types.ts";
+import type { ArtifactEntry, AttentionItem, AttentionKind, ConductorState, DashboardMetrics, FileKind, OutcomeRow, PullRequest, Review, TaskOutcome, TaskSummary, WorkerInfo } from "../../src/core/types.ts";
 import { askText, contextShare, doingNow, formatMoney, groupWorkers, isPlainDetail, OPEN_OUTCOMES, OUTCOME_LABEL, turnLabel } from "./dashboard.ts";
 import { nameLine, nameSpoken, workerName } from "./worker-name.ts";
 import type { DashboardData } from "./dashboard-data.ts";
 import { externalLink, fileName, whenLabel } from "./files.ts";
+import { outcomeCells, taskMeasureLine } from "./outcomes.ts";
 import { landButton, landRowKey, outcomeTitle, visibleLandProblem, type LandRequest } from "./land.ts";
 import { MotionContext } from "./scene.tsx";
 import { DecisionCard, EmptyHint, Icon, phaseOf, Prose, StatusDot, StopWorker, stoppedPhrase, Tile, useAction, type IconName, type Tone } from "./parts.tsx";
@@ -58,6 +59,7 @@ export function Dashboard({
       </div>
       <Artifacts artifacts={data.artifacts} onOpenFile={onOpenFile} onView={onView} />
       <Tasks tasks={data.tasks} state={state} showArchived={showArchived} onShowArchived={onShowArchived} lastKnown={lastKnown} onShowCard={setSpotlight} />
+      <Outcomes rows={data.outcomes} problem={data.outcomesProblem} />
     </div>
   );
 }
@@ -370,6 +372,55 @@ const RANGES: Array<[number, string]> = [
 ];
 const DAY_MS = 86_400_000;
 
+/** What each agent and model got done, as counts. It sits below the task list, apart from it, because it is about workers, not tasks. */
+function Outcomes({ rows, problem }: { rows?: OutcomeRow[]; problem?: string }) {
+  return (
+    <section className="dash-section" aria-labelledby="dash-outcomes">
+      <Head id="dash-outcomes" title="How work turned out" />
+      {!rows ? (
+        <p className={problem ? "error" : "quiet"}>{problem ? `This could not be read: ${problem}` : "Reading how work turned out…"}</p>
+      ) : rows.length === 0 ? (
+        <div className="card empty">No worker has finished yet.</div>
+      ) : (
+        <div className="card dash-outcomes">
+          <table>
+            <thead>
+              <tr>
+                <th scope="col">Agent</th>
+                <th scope="col">Model</th>
+                <th scope="col">Workers</th>
+                <th scope="col">Checks passed first time</th>
+                <th scope="col">Sent back</th>
+                <th scope="col">Approved first time</th>
+                <th scope="col">Median peak context (tokens)</th>
+                <th scope="col">Cost</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((row) => {
+                const cells = outcomeCells(row);
+                return (
+                  <tr key={`${row.agent}\u0000${row.model ?? ""}`}>
+                    <th scope="row">{cells.agent}</th>
+                    <td>{cells.model}</td>
+                    <td>{cells.workers}</td>
+                    <td>{cells.passedFirst}</td>
+                    <td>{cells.sentBack}</td>
+                    <td>{cells.approvedFirst}</td>
+                    <td>{cells.peak}</td>
+                    <td>{cells.cost}</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+      <p className="quiet">Agents get different work, so these rows are not like for like. Rows marked (few) rest on fewer than five workers.</p>
+    </section>
+  );
+}
+
 function Tasks({ tasks, state, showArchived, onShowArchived, lastKnown, onShowCard }: { tasks?: TaskSummary[]; state: State; showArchived: boolean; onShowArchived: (on: boolean) => void; lastKnown: boolean; onShowCard: (cardId: string) => void }) {
   const [filter, setFilter] = useState<"open" | "all">("open");
   const [days, setDays] = useState(30);
@@ -451,6 +502,7 @@ function TaskRow({ task: t, state, lastKnown, onShowCard }: { task: TaskSummary;
   const counts = (["open", "done", "failed", "stopped"] as const).filter((k) => t.workers[k]).map((k) => `${t.workers[k]} ${k}`);
   const about = [t.goal, t.phase, t.nextStep && `next: ${t.nextStep}`].filter(Boolean).join(" · ");
   const link = t.pr && externalLink(t.pr.url);
+  const measureLine = taskMeasureLine(t.measure);
   return (
     <li className="dash-task">
       <div className="dash-task-main">
@@ -459,6 +511,7 @@ function TaskRow({ task: t, state, lastKnown, onShowCard }: { task: TaskSummary;
           <Tag tone={OUTCOME_TONE[t.outcome]} title={outcomeTitle(t)}>{OUTCOME_LABEL[t.outcome]}</Tag>
         </span>
         {about && <p>{about}</p>}
+        {measureLine && <p className="quiet">{measureLine}</p>}
         {error && <p className="error">{error}</p>}
         {refused && <p className="quiet land-note" role="status">{refused}</p>}
       </div>

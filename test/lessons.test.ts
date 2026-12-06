@@ -102,7 +102,7 @@ test("a lesson reaches later workers only after the human keeps it", async () =>
   assert.equal(proposed.proposed, true);
   const [card] = gateway.listCards();
   assert.deepEqual([card!.kind, card!.title, card!.allowText], ["rule", "Remember this for future workers?", true]);
-  assert.match(card!.body, new RegExp(`Worker ${first.id} on API-1 found out:\\n\\n"The tests need \`npm run build\` first\\."\\n\\nIf you keep it, every later worker is told this\\.`));
+  assert.match(card!.body, new RegExp(`Worker ${first.id} on API-1 found out:\\n\\n"The tests need \`npm run build\` first\\."\\n\\nIf you keep it, later work is told this\\. Applies to: every worker and reviewer\\.`));
 
   // Not yet kept: a worker started now is told nothing.
   assert.doesNotMatch((await worker("API-2")).brief, /What earlier workers found out/);
@@ -131,8 +131,9 @@ test("a lesson for one kind of work goes only to workers doing that work", async
   await fresh();
   const w = await worker("WEB-2", ["frontend"]);
   await lesson(w.id, "Component tests run with `npm run test:ui`.", "frontend");
-  assert.match(gateway.listCards()[0]!.body, /later workers matching tag:frontend is told this/);
+  assert.match(gateway.listCards()[0]!.body, /later work is told this\. Applies to: tags frontend/);
   await gateway.answerCard(gateway.listCards()[0]!.id, { optionId: "accept" });
+  assert.deepEqual(gateway.listRules().map((r) => r.when), [{ tags: ["frontend"] }]);
   assert.match((await worker("WEB-3", ["frontend"])).brief, /Component tests run with/);
   assert.doesNotMatch((await worker("API-9", ["backend"])).brief, /Component tests run with/);
 });
@@ -157,7 +158,7 @@ test("repeats are not asked twice, and one worker cannot flood the human with ca
 test("the conductor can record a lesson the human states, and remove one", async () => {
   await fresh();
   await gateway.handleTool(conductor, "rule_set", { text: "Integration tests need Docker running.", scope: "all", kind: "lesson" });
-  assert.match(gateway.listCards()[0]!.body, /Remember for every worker: "Integration tests need Docker running\."/);
+  assert.match(gateway.listCards()[0]!.body, /Remember: "Integration tests need Docker running\."/);
   await gateway.answerCard(gateway.listCards()[0]!.id, { optionId: "accept" });
   const [rule] = gateway.listRules();
   assert.equal(rule!.kind, "lesson");

@@ -1,6 +1,6 @@
 /** One summary per task: what it has going on, whether its work landed, and how it stands. Pure: no I/O, no clock. */
 import type { SnapshotTask } from "../conductor/snapshot.js";
-import type { Card, Landing, PullRequest, TaskOutcome, TaskSummary, WorkerInfo } from "../core/types.js";
+import type { Card, Landing, PullRequest, TaskMeasure, TaskOutcome, TaskSummary, WorkerInfo } from "../core/types.js";
 import { slug } from "../git/worktree.js";
 
 export const QUIET_DAYS = 7;
@@ -31,6 +31,18 @@ function groupBy<T>(items: T[], key: (item: T) => string | undefined): Map<strin
     else out.set(k, [item]);
   }
   return out;
+}
+
+/** The task's workers together; absent when none of them has a measure. */
+function measureOf(workers: WorkerInfo[]): TaskMeasure | undefined {
+  const measured = workers.filter((w) => w.measure);
+  if (!measured.length) return undefined;
+  const peaks = measured.flatMap((w) => (w.measure?.peakContext !== undefined ? [w.measure.peakContext] : []));
+  return {
+    briefChars: measured.reduce((sum, w) => sum + Object.values(w.measure?.brief ?? {}).reduce((a, b) => a + b, 0), 0),
+    ...(peaks.length ? { peakContext: Math.max(...peaks) } : {}),
+    sentBack: measured.reduce((sum, w) => sum + Object.values(w.measure?.sentBack ?? {}).reduce((a, b) => a + (b ?? 0), 0), 0),
+  };
 }
 
 export function summariseTasks(input: TaskInput, now: number, quietDays: number = QUIET_DAYS): TaskSummary[] {
@@ -77,6 +89,7 @@ export function summariseTasks(input: TaskInput, now: number, quietDays: number 
 
     const landBranch = landing === "unlanded" && pr?.state !== "merged" && input.land?.integration.has(`tacet/${slug(task)}`) ? input.land.branch : undefined;
 
+    const measure = measureOf(workers);
     out.push({
       task,
       goal: entry?.goal,
@@ -91,6 +104,7 @@ export function summariseTasks(input: TaskInput, now: number, quietDays: number 
       outcome,
       archived,
       lastActivity,
+      ...(measure ? { measure } : {}),
       at,
     });
   }

@@ -40,8 +40,11 @@ class World implements AgentAdapter {
   onPrompt: (session: Session, text: string) => unknown = () => {};
   /** The boss's agent refuses to start at all, as some agents do when out of usage. */
   bossWontStart = false;
+  /** A conversation asked for by id cannot be found, as after a restart that lost it. */
+  resumeFails = false;
   async start(options: StartSessionOptions) {
     if (this.bossWontStart && options.profile.name === "boss") throw new Error(LIMIT);
+    if (this.resumeFails && options.resumeSessionId) throw new Error("no conversation with that id");
     const session = new Session(options, this);
     this.sessions.push(session);
     return session;
@@ -286,4 +289,133 @@ test("answering switch when the other agent has since failed changes nothing", a
   await until(() => chatReplies().some((t) => t.startsWith("alpha cannot take over right now")), "the refusal line");
   assert.equal(alphaSessions().length, 0);
   assert.equal((gateway as any).modelSettings().conductor.profile, "boss");
+});
+
+// ---- a first turn refused for usage is retried as a first turn -----------------
+
+const BRIEF = "You are the conductor in Tacet";
+const times = (text: string, part: string) => text.split(part).length - 1;
+const backs = () => chatReplies().filter((t) => t === "back").length;
+/** The turn that went through: briefed once, at its head. */
+const assertBriefed = (turn: string) => {
+  assert.ok(turn.startsWith(BRIEF), `the retried turn begins with the brief:\n${turn.slice(0, 200)}`);
+  assert.equal(times(turn, BRIEF), 1, "the brief once");
+};
+const RULE = "Always have changes reviewed before merging.";
+
+test("a refused first turn is retried with the brief and the standing rules", async () => {
+  await fresh({ conductorLimitPauseMs: 60_000 });
+  await gateway.addRule({ text: RULE, when: { roles: ["conductor"] }, kind: "instruction" });
+  const ok = outage();
+  gateway.chat("one");
+  await until(() => outageLines().length === 1, "the outage line");
+  ok.value = true;
+  gateway.chat("two");
+  await until(() => backs() === 1, "the reply");
+  const turn = world.bossPrompts().at(-1)!;
+  assertBriefed(turn);
+  assert.equal(times(turn, RULE), 1, "the rule once");
+  assert.match(turn, /\[human\] one\n\[human\] two/);
+});
+
+test("a rolled-over turn refused for usage is retried with the brief and the snapshot", async () => {
+  await fresh({ conductorLimitPauseMs: 60_000, conductorRollover: { turns: 1, idleMinutes: 0 } });
+  await gateway.addRule({ text: RULE, when: { roles: ["conductor"] }, kind: "instruction" });
+  const ok = outage();
+  ok.value = true;
+  gateway.chat("hello");
+  await until(() => backs() === 1, "the first reply");
+  ok.value = false;
+  gateway.chat("again");
+  await until(() => outageLines().length === 1, "the outage line");
+  assert.equal(world.bossSessions().length, 2, "rolled over");
+  ok.value = true;
+  gateway.chat("go on");
+  await until(() => backs() === 2, "the reply");
+  const turn = world.bossPrompts().at(-1)!;
+  assertBriefed(turn);
+  assert.equal(times(turn, "Tacet started a fresh session for you"), 1);
+  assert.equal(times(turn, RULE), 1, "the rule once, in the snapshot");
+});
+
+test("a turn after a lost conversation refused for usage is retried with the brief and the snapshot", async () => {
+  await fresh({ conductorLimitPauseMs: 60_000 });
+  const ok = outage();
+  ok.value = true;
+  gateway.chat("hello");
+  await until(() => backs() === 1, "the first reply");
+  ok.value = false;
+  gateway.chat("one");
+  await until(() => outageLines().length === 1, "the outage line");
+  // The retry cannot resume the conversation, so a new one opens with the snapshot, and is refused too.
+  world.resumeFails = true;
+  gateway.chat("two");
+  await until(() => world.bossPrompts().some((p) => p.includes("could not be restored")), "the new conversation's refused turn");
+  await until(() => chatReplies().some((t) => t.includes("still out of usage")), "the still-out line");
+  world.resumeFails = false;
+  ok.value = true;
+  gateway.chat("three");
+  await until(() => backs() === 2, "the reply");
+  const turn = world.bossPrompts().at(-1)!;
+  assertBriefed(turn);
+  assert.equal(times(turn, "could not be restored"), 1);
+});
+
+test("a turn on the agent switched to, refused for usage, is retried with the brief and the snapshot", async () => {
+  await fresh({ conductorLimitPauseMs: 60_000 });
+  const alphaOk = { value: false };
+  world.onPrompt = (session) => {
+    if (session.isBoss || !alphaOk.value) throw new Error(LIMIT);
+    return "back";
+  };
+  gateway.chat("please do the thing");
+  await until(() => raised().length === 1, "the card");
+  await gateway.answerCard(raised()[0]!.id, { optionId: "switch:alpha" });
+  await until(() => alphaSessions()[0]?.prompts.length === 1 && outageLines().length === 2, "alpha's refused turn");
+  alphaOk.value = true;
+  gateway.chat("go on");
+  await until(() => backs() === 1, "the reply");
+  const turn = alphaSessions().at(-1)!.prompts.at(-1)!;
+  assertBriefed(turn);
+  assert.equal(times(turn, "continue here on alpha"), 1);
+});
+
+test("a new conversation's turn refused for usage is retried with the brief and the snapshot", async () => {
+  await fresh({ conductorLimitPauseMs: 60_000 });
+  const ok = outage();
+  ok.value = true;
+  gateway.chat("hello");
+  await until(() => backs() === 1, "the first reply");
+  await gateway.clearConversation();
+  ok.value = false;
+  gateway.chat("after the clear");
+  await until(() => outageLines().length === 1, "the outage line");
+  ok.value = true;
+  gateway.chat("go on");
+  await until(() => backs() === 2, "the reply");
+  const turn = world.bossPrompts().at(-1)!;
+  assertBriefed(turn);
+  assert.equal(times(turn, "The human started a new conversation"), 1);
+});
+
+test("a refused first turn is still a first turn after a restart, and a conversation that had one is not briefed again", async () => {
+  const storage = new MemoryStorage();
+  const rulesFile = join(repo, ".tacet", `rules-${Math.random().toString(36).slice(2)}.json`);
+  await fresh({ conductorLimitPauseMs: 60_000, storage, rulesFile });
+  outage();
+  gateway.chat("one");
+  await until(() => outageLines().length === 1, "the outage line");
+  // The new gateway's agent is back: the waiting message goes out as soon as it starts.
+  await fresh({ conductorLimitPauseMs: 60_000, storage, rulesFile });
+  await until(() => world.bossPrompts().length === 1, "the turn after the restart");
+  assert.ok(world.bossSessions()[0]!.options.resumeSessionId, "the conversation was resumed");
+  assertBriefed(world.bossPrompts()[0]!);
+  assert.match(world.bossPrompts()[0]!, /\[human\] one/);
+  await until(() => gateway.isQuiet(), "the turn to end");
+
+  await fresh({ conductorLimitPauseMs: 60_000, storage, rulesFile });
+  gateway.chat("two");
+  await until(() => world.bossPrompts().length === 1, "the turn after the second restart");
+  assert.ok(world.bossSessions()[0]!.options.resumeSessionId, "resumed again");
+  assert.equal(times(world.bossPrompts()[0]!, BRIEF), 0, "its first turn went through, so no brief");
 });

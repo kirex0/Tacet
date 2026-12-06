@@ -62,6 +62,8 @@ When a worker reports that it is done, Tacet runs your project's checks on that 
 - **Failed:** the failing output is sent back to the worker to fix, once. If it still fails, the conductor is told the work is not done, with the output.
 - **Not checked:** the report says so and why, for example because the worker changed no files.
 
+A worker sent back is asked to report again, and only the report it makes after that reaches the conductor. If it reported done more than once before it was sent back, none of those reports is delivered.
+
 Work whose checks fail cannot be merged into the task's integration branch.
 
 Checks are listed in `.tacet/config.json`. If you list none, Tacet uses the `typecheck`, `lint` and `test` scripts it finds in `package.json`. An empty list turns checking off.
@@ -160,6 +162,7 @@ Running workers are compared once a minute and at the end of every turn. Work th
 Checks show that work runs. A review asks whether it is right. The conductor can have a second agent review a worker's finished changes before they are merged.
 
 - The reviewer starts with none of the first worker's conversation. It is told what the work was meant to do, reads the changes cold, and looks for what is wrong.
+- It is also told the standing rules that fit the work, matched against the files the worker changed, under "The human's standing rules. A change that breaks one is a finding; name the rule." See [Reviewers](rules-and-lessons.md#reviewers).
 - Its report begins with a verdict, `approve` or `request changes`, followed by findings with file and line.
 - On `request changes` the conductor sends the findings back to the original worker and has the result reviewed again.
 - A review is of the changes as they were. If the worker changes them afterwards, the review no longer counts.

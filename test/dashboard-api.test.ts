@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 import type { AgentAdapter, AgentSession, StartSessionOptions } from "../src/adapters/adapter.js";
-import type { AgentProfile, ArtifactEntry, AttentionItem, DashboardMetrics, GatewayEvent, TaskSummary } from "../src/core/types.js";
+import type { AgentProfile, ArtifactEntry, AttentionItem, DashboardMetrics, GatewayEvent, OutcomeRow, TaskSummary } from "../src/core/types.js";
 import { Gateway } from "../src/gateway.js";
 import { LocalTokenAuth } from "../src/providers/auth.js";
 import { LocalProcessRunner } from "../src/providers/runner.js";
@@ -165,4 +165,10 @@ test("GET /v1/metrics reports a usage update's cost under costToday", async () =
   session.options.hooks.onUpdate({ kind: "usage", usage: { cost: { amount: 1.25, currency: "USD" } } });
   const metrics = await result<DashboardMetrics>("GET", "/metrics");
   assert.deepEqual(metrics.costToday, [{ amount: 1.25, currency: "USD" }]);
+});
+
+test("GET /v1/dashboard/outcomes returns rows", async () => {
+  const rows = await result<OutcomeRow[]>("GET", "/dashboard/outcomes");
+  assert.ok(Array.isArray(rows));
+  assert.equal((await send("GET", "/dashboard/nothing")).status, 404);
 });

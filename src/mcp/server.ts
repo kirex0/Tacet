@@ -46,7 +46,7 @@ if (role === "conductor") {
     "worker_start",
     {
       description:
-        "Start a worker agent on a task. Returns at once with a worker_id; the worker's report arrives later as a new message. The brief must stand alone: the worker sees nothing of the chat.",
+        "Start a worker agent on a task. Returns at once with a worker_id; the worker's report arrives later as a new message. The brief must stand alone: the worker sees nothing of the chat. When the human has rules for you tied to the workflow it runs, they come back as rules_for_this_workflow: follow them.",
       inputSchema: {
         task: z.string().describe("Short task id or title, e.g. a ticket key"),
         brief: z.string().describe("Complete instructions for the worker"),
@@ -151,10 +151,23 @@ if (role === "conductor") {
     "rule_set",
     {
       description:
-        "Propose a standing rule. The human confirms it on a card before it is active. Instruction rules are added to the briefs of matching workers; routing rules choose the agent and/or model for matching workers.",
+        "Propose a standing rule. The human confirms it on a card before it is active. Instruction rules are added to the briefs of matching workers; routing rules choose the agent and/or model for matching workers. A rule can be for workers, reviewers or you (when.roles), for work under a workflow command (when.commands), and for files (when.paths).",
       inputSchema: {
         text: z.string().describe("The rule, in the words the human used"),
-        scope: z.string().describe('"all", "tag:<name>", "agent:<name>" or "phase:<name>"'),
+        when: z
+          .object({
+            roles: z.array(z.enum(["worker", "reviewer", "conductor"])).optional(),
+            tags: z.array(z.string()).optional(),
+            phases: z.array(z.string()).optional(),
+            agents: z.array(z.string()).optional(),
+            paths: z.array(z.string()).optional().describe("Globs matched against the files a worker changed"),
+            commands: z.array(z.string()).optional().describe("Workflow commands, such as review"),
+          })
+          .optional()
+          .describe("When the rule applies; every field given must fit. Leave out for every worker and reviewer."),
+        title: z.string().optional().describe("A short name for the rule, up to 80 characters"),
+        doc: z.string().optional().describe("A file in the project, as a relative path, read as the rule's full text"),
+        scope: z.string().optional().describe('Older form of when: "all", "tag:<name>", "agent:<name>" or "phase:<name>"'),
         kind: z.enum(["instruction", "routing", "lesson"]),
         agent: z.string().optional().describe("Routing only: agent profile to use"),
         model: z.string().optional().describe("Routing only: model id to use"),
@@ -385,6 +398,14 @@ if (role === "conductor") {
       },
     },
     (args) => call("lesson", args),
+  );
+  server.registerTool(
+    "rule_read",
+    {
+      description: "Read one of the human's standing rules in full, with the file it points to, when your brief names it. Give its id or its title.",
+      inputSchema: { rule: z.string().describe("The rule's id or title") },
+    },
+    (args) => call("rule_read", args),
   );
   // Offered when the gateway asks for it, which it does for every worker it starts.
   if (process.env.TACET_ARTIFACTS === "1") {

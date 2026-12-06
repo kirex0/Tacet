@@ -1,12 +1,13 @@
 import { createReadStream, existsSync, statSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { extname, join, normalize, sep } from "node:path";
-import type { Actor, ModelChoice, Rule } from "../core/types.js";
+import type { Actor, ModelChoice, Rule, RuleInput } from "../core/types.js";
 import { contentTypeOf } from "../files/kinds.js";
 import type { Gateway } from "../gateway.js";
 import type { Principal } from "../providers/auth.js";
 import { HostedAuth } from "../providers/hosted-auth.js";
 import { COMPANY_RULE_FIXED } from "../rules/store.js";
+import { ruleInput } from "../rules/when.js";
 import { bearerFrom, cookieFrom, SESSION_COOKIE } from "./credentials.js";
 import { readJson, sendJson, type RouteHandler } from "./http.js";
 import { handleLogin, isLoginRoute } from "./login.js";
@@ -417,6 +418,9 @@ async function route(gateway: Gateway, req: IncomingMessage, res: ServerResponse
     }
     case "GET /artifacts":
       return ok(gateway.dashboard.artifacts({ limit: queryNumber(url, "limit"), before: queryDate(url, "before") }));
+    case "GET /dashboard/:id":
+      if (parts[1] !== "outcomes") throw new HttpError(404, "not found");
+      return ok(gateway.dashboard.outcomes());
     case "GET /metrics":
       return ok(await gateway.dashboard.metrics());
 
@@ -508,15 +512,13 @@ async function route(gateway: Gateway, req: IncomingMessage, res: ServerResponse
 }
 
 /** The body POST and PUT /rules share. */
-async function ruleBody(req: IncomingMessage): Promise<Omit<Rule, "id" | "createdAt">> {
+async function ruleBody(req: IncomingMessage): Promise<RuleInput> {
   const body = await readJson(req);
-  return {
-    text: text(body.text, "text"),
-    scope: text(body.scope, "scope"),
-    kind: body.kind === "routing" ? "routing" : "instruction",
-    agent: typeof body.agent === "string" && body.agent ? body.agent : undefined,
-    model: typeof body.model === "string" && body.model ? body.model : undefined,
-  };
+  try {
+    return ruleInput(body);
+  } catch (error) {
+    throw new HttpError(400, (error as Error).message);
+  }
 }
 
 /** A query value that must be a positive whole number; absent is undefined, anything else is a 400 that names it. */

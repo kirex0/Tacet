@@ -73,7 +73,7 @@ export const BLOCKED_REASONS: Record<NonNullable<McpDeclaration["blocked"]>, str
 export const CONDUCTOR_SERVER = "tacet-conductor";
 export const WORKER_SERVER = "tacet-worker";
 /** The tools the "tacet-worker" server offers; src/mcp/server.ts registers exactly these for the worker role (test/pass2-fixes.test.ts checks). */
-export const WORKER_TOOLS = ["ask", "lesson", "artifact", "report"];
+export const WORKER_TOOLS = ["ask", "lesson", "rule_read", "artifact", "report"];
 export const RESERVED_MCP_NAMES = [WORKER_SERVER, CONDUCTOR_SERVER];
 export const MCP_NAME = /^[a-z0-9][a-z0-9-]{0,30}$/;
 

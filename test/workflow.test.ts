@@ -272,3 +272,23 @@ test("workflow_list shows the commands an agent offers, without sending it a pro
   assert.equal(adapter.sessions.length, 1, "the second call used the cache");
   await assert.rejects(gateway.handleTool({ role: "worker", workerId: "x" }, "workflow_list", {}), /no worker|workers cannot call/);
 });
+
+test("worker_start on a command returns the conductor's rules for it, also when the profile's entry supplied it", async () => {
+  await gateway.addRule({ text: "Offer a pull request once the review passes.", when: { roles: ["conductor"], commands: ["review"] }, kind: "instruction" });
+  await gateway.addRule({ text: "Tell the human which stage the lifecycle reached.", when: { roles: ["conductor"], commands: ["/SDLC"] }, kind: "instruction" });
+  await gateway.addRule({ text: "A worker rule for review.", when: { roles: ["worker"], commands: ["review"] }, kind: "instruction" });
+
+  const named = (await gateway.handleTool(conductor, "worker_start", { task: "T-1", brief: "the payments change", command: "/review", profile: "alpha" })) as Record<string, unknown>;
+  assert.match(named.rules_for_this_workflow as string, /offer a pull request/i);
+  assert.doesNotMatch(named.rules_for_this_workflow as string, /A worker rule|lifecycle/);
+
+  const entry = (await gateway.handleTool(conductor, "worker_start", { task: "T-2", brief: "the feature", profile: "flow" })) as Record<string, unknown>;
+  assert.equal(entry.workflow, "/sdlc");
+  assert.match(entry.rules_for_this_workflow as string, /Tell the human which stage the lifecycle reached\./);
+
+  const none = (await gateway.handleTool(conductor, "worker_start", { task: "T-3", brief: "x", command: "/deploy", profile: "alpha" })) as Record<string, unknown>;
+  const plain = (await gateway.handleTool(conductor, "worker_start", { task: "T-4", brief: "x", profile: "alpha" })) as Record<string, unknown>;
+  assert.ok(!("rules_for_this_workflow" in none) && !("rules_for_this_workflow" in plain), "left out when the command has none, or there is no command");
+  await settle();
+  assert.doesNotMatch(worked().prompts[0]!, /Offer a pull request/, "the worker is not given the conductor's rule");
+});

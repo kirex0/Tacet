@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from "react";
 import { complete, parseCommand, type CompletionItem } from "../../src/core/commands.ts";
-import type { ModelSettings, Rule, ScheduleInfo, WorkerInfo } from "../../src/core/types.ts";
+import type { ModelSettings, Rule, RuleRole, ScheduleInfo, WorkerInfo } from "../../src/core/types.ts";
 import { Block } from "./blocks.tsx";
 import { Dashboard } from "./dashboard.tsx";
 import { useDashboardData } from "./dashboard-data.ts";
@@ -17,7 +17,7 @@ import { clock, ConfirmButton, DecisionCard, Icon, PHASE_TONE, phaseOf, Prose, R
 const REVIEW_LABEL = { running: "in progress", approved: "approved", changes_requested: "changes requested", unclear: "no clear verdict" } as const;
 import { finishedSince, readSeen, Schedules, writeSeen } from "./schedules.tsx";
 import { RecentSteps } from "./steps.tsx";
-import { canRemoveRule, ruleLabel } from "./rules.ts";
+import { canRemoveRule, emptyRuleForm, listField, ruleFormValues, ruleLabel, whenFromForm } from "./rules.ts";
 import { api, useGateway, type Line, type Settings, type State, type ThemeEntry } from "./store.ts";
 import { AppearanceSection, brokenNote, NO_PREVIEW, useAppearance, type Preview } from "./appearance.tsx";
 import { ConductorStatus } from "./mascot.tsx";
@@ -1207,7 +1207,9 @@ function Rules({ rules, settings }: { rules: Rule[]; settings: Settings }) {
                 </Tile>
                 <div className="row-main">
                   <div className="label">{ruleLabel(rule)}</div>
-                  <strong>{rule.text}</strong>
+                  {rule.title && <strong>{rule.title}</strong>}
+                  {rule.title ? <div>{rule.text}</div> : <strong>{rule.text}</strong>}
+                  {rule.doc && <small className="rule-doc">Full text in {rule.doc}</small>}
                 </div>
                 {canRemoveRule(rule) && (
                   <div className="row-actions">
@@ -1232,22 +1234,40 @@ function Rules({ rules, settings }: { rules: Rule[]; settings: Settings }) {
 
 /** The fields of a rule. Adding clears them on success; with a `rule` it edits that one, saved with PUT. */
 function RuleForm({ settings, rule, card = false, onDone }: { settings: Settings; rule?: Rule; /** Drawn as its own card; inside a list item the item is the card. */ card?: boolean; onDone?: () => void }) {
-  const [text, setText] = useState(rule?.text ?? "");
-  const [scope, setScope] = useState(rule?.scope ?? "all");
-  const [agent, setAgent] = useState(rule?.agent ?? "");
-  const [model, setModel] = useState(rule?.model ?? "");
+  const initial = ruleFormValues(rule);
+  const [text, setText] = useState(initial.text);
+  const [title, setTitle] = useState(initial.title);
+  const [doc, setDoc] = useState(initial.doc);
+  const [roles, setRoles] = useState<RuleRole[]>(initial.roles);
+  const [tags, setTags] = useState(initial.tags);
+  const [phases, setPhases] = useState(initial.phases);
+  const [agents, setAgents] = useState(initial.agents);
+  const [paths, setPaths] = useState(initial.paths);
+  const [commands, setCommands] = useState(initial.commands);
+  const [agent, setAgent] = useState(initial.agent);
+  const [model, setModel] = useState(initial.model);
   const { error, busy, run } = useAction();
   const routing = Boolean(agent || model);
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    const body = { text, scope, kind: routing ? "routing" : "instruction", agent, model };
+    const when = whenFromForm({ roles, tags, phases, agents, paths, commands });
+    const body = { text, title, doc, when, kind: routing ? "routing" : "instruction", agent, model };
     run(
       (rule ? api("PUT", `/rules/${rule.id}`, body) : api("POST", "/rules", body)).then(() => {
         if (!rule) {
-          setText("");
-          setAgent("");
-          setModel("");
+          const empty = emptyRuleForm();
+          setText(empty.text);
+          setTitle(empty.title);
+          setDoc(empty.doc);
+          setRoles(empty.roles);
+          setTags(empty.tags);
+          setPhases(empty.phases);
+          setAgents(empty.agents);
+          setPaths(empty.paths);
+          setCommands(empty.commands);
+          setAgent(empty.agent);
+          setModel(empty.model);
         }
         onDone?.();
       }),
@@ -1258,12 +1278,52 @@ function RuleForm({ settings, rule, card = false, onDone }: { settings: Settings
     <>
       <label className="wide">
         <span>Rule</span>
-        <input value={text} onChange={(e) => setText(e.target.value)} placeholder="Only use Angular Material for UI" required autoFocus={Boolean(rule)} />
+        <textarea value={text} onChange={(e) => setText(e.target.value)} placeholder="Only use Angular Material for UI" rows={4} maxLength={4000} required autoFocus={Boolean(rule)} />
+      </label>
+      <label className="wide">
+        <span>Title (optional)</span>
+        <input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="UI style" maxLength={80} />
+      </label>
+      <label className="wide">
+        <span>Read this file as the rule's full text (optional)</span>
+        <input value={doc} onChange={(e) => setDoc(e.target.value)} placeholder="docs/ui-style.md" />
+        <small>A path inside the project.</small>
+      </label>
+      <fieldset className="wide rule-roles">
+        <legend>Applies to</legend>
+        {(
+          [
+            ["worker", "Workers"],
+            ["reviewer", "Reviewers"],
+            ["conductor", "The conductor"],
+          ] as const
+        ).map(([role, name]) => (
+          <label key={role} className="check">
+            <input type="checkbox" checked={roles.includes(role)} onChange={(e) => setRoles(e.target.checked ? [...roles, role] : roles.filter((r) => r !== role))} />
+            <span>{name}</span>
+          </label>
+        ))}
+        <small>Leave all three clear for workers and reviewers. Leave the lists below empty to apply everywhere.</small>
+      </fieldset>
+      <label>
+        <span>Tags</span>
+        <input value={tags} onChange={(e) => setTags(e.target.value)} placeholder="frontend, ui" />
       </label>
       <label>
-        <span>Applies to</span>
-        <input value={scope} onChange={(e) => setScope(e.target.value)} placeholder="all" required />
-        <small>all · tag:frontend · agent:kiro · phase:analysis</small>
+        <span>Phases</span>
+        <input value={phases} onChange={(e) => setPhases(e.target.value)} placeholder="analysis" />
+      </label>
+      <label>
+        <span>Agents</span>
+        <input value={agents} onChange={(e) => setAgents(e.target.value)} placeholder="kiro" />
+      </label>
+      <label>
+        <span>Files (globs)</span>
+        <input value={paths} onChange={(e) => setPaths(e.target.value)} placeholder="gui/**" />
+      </label>
+      <label>
+        <span>Workflow commands</span>
+        <input value={commands} onChange={(e) => setCommands(e.target.value)} placeholder="/review" />
       </label>
       <label>
         <span>Route to agent</span>

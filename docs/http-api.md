@@ -69,6 +69,7 @@ There is no route that starts a worker. Workers are started by the conductor: se
 | `GET /v1/attention` | What needs you: failed or stuck workers, open cards, pull requests with failing checks or ready to merge, schedule runs that failed or are waiting, MCP servers that are unavailable, 80 % or more of the day's turn budget used, quiet tasks |
 | `POST /v1/attention/<id>/dismiss` | Dismisses one item. Answers `{ "dismissed": true }`; 404 if nothing that needs you has that id. |
 | `GET /v1/artifacts` | The files workers declared as artifacts, newest first. `?limit=<n>` (default 50, at most 200); `?before=<date>` pages back. |
+| `GET /v1/dashboard/outcomes` | How ended workers turned out, one row per agent and model, largest first. Each row has counts (`workers`, `checked`, `passedFirst`, `sentBack`, `reviewed`, `approvedFirst`, `failed`), `medianPeakContext` when any worker reported one, `cost` per currency, and `small` when fewer than five workers are behind it. Reviewers and open workers are left out. A task in `GET /v1/tasks` has a `measure` (`briefChars`, `peakContext`, `sentBack`) when any of its workers was measured. |
 | `GET /v1/metrics` | Workers open, waiting and stuck; open cards; turns today against the daily limit; cost today per currency; open pull requests; quiet tasks |
 
 Task ids and item ids are URL-encoded. Cards are not dismissable: dismissing a `card:` id is a 400, because a card is answered (`POST /v1/cards/<id>/answer`). `limit` and `quietDays` must be positive whole numbers and `since` and `before` must be dates, or the answer is a 400 naming the parameter. A date can be in any form JavaScript reads, such as `2026-11-25` or an ISO time. Days are UTC. Cost counts workers only, and currencies are never added together.
@@ -81,8 +82,8 @@ Landing has a card and two events. The card has `kind: "land"`, the task in `tas
 
 | Route | Body | What it does |
 | --- | --- | --- |
-| `POST /v1/rules` | `{ "text", "scope", "kind", "agent", "model" }` | Adds a rule. `kind` is `instruction` (default) or `routing`; `agent` and `model` are for routing rules. |
-| `PUT /v1/rules/<id>` | `{ "text", "scope", "kind", "agent", "model" }` | Edits a rule in place, with the same body and checks as `POST`. The rule keeps its id, creation time and place in the list, and the updated rule comes back. A field left out is cleared. A company rule is refused with 403, an unknown id with 404. |
+| `POST /v1/rules` | `{ "text", "when", "title", "doc", "kind", "agent", "model" }` | Adds a rule. `when` is an object with the optional lists `roles`, `tags`, `phases`, `agents`, `paths` and `commands`; leave it out for every worker and reviewer. An older `scope` string (`all`, `tag:<name>`, `agent:<name>`, `phase:<name>`) is still read when there is no `when`. `title` is optional text. `doc` is optional: a file in the project, as a relative path, read as the rule's full text. `kind` is `instruction` (default) or `routing`; `agent` and `model` are for routing rules. A bad field is a 400 that names it, such as `when.tags`. See [Rules and lessons](rules-and-lessons.md#when-a-rule-applies). |
+| `PUT /v1/rules/<id>` | `{ "text", "when", "title", "doc", "kind", "agent", "model" }` | Edits a rule in place, with the same body and checks as `POST`. The rule keeps its id, creation time and place in the list, and the updated rule comes back. A field left out is cleared. A company rule is refused with 403, an unknown id with 404. |
 | `DELETE /v1/rules/<id>` | | Removes a rule or a lesson |
 
 Rules are read from `GET /v1/state`. A rule added here is active at once, because the request comes from you; a rule the conductor proposes still goes to a card. See [Rules and lessons](rules-and-lessons.md).

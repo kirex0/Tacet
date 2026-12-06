@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -9,7 +9,8 @@ import { MAX_BLOCKS_PER_TURN, parseBlock, type BlockBody, type BlockRequest } fr
 import { evaluateAccept, parseAccept } from "./acceptance.js";
 import { runCheck, type Check } from "./checks.js";
 import { formatSnapshot, resolveRollover, shouldRollOver, type RolloverConfig } from "./conductor/snapshot.js";
-import { composeTurn, followUp, lostConversationNote, newConversationNote, repeatNudge, rolloverNote, reviewBrief, STOP_PROMPT, switchedAgentNote, WHERE_PROMPT, workerBrief, workflowBrief, type Inbound } from "./conductor/briefs.js";
+import { composeTurn, CONDUCTOR_RULES_HEADING, followUp, lostConversationNote, newConversationNote, repeatNudge, rolloverNote, reviewBrief, STOP_PROMPT, switchedAgentNote, WHERE_PROMPT, workerBrief, workflowBrief, workflowRulesHeading, lessonsSection, type Inbound } from "./conductor/briefs.js";
+import { measureBrief, noteCall, noteFailure, noteHandedOff, noteReview, noteSentBack, noteVerified, notePeak } from "./measure/record.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { guiDir, nodeScript } from "./config.js";
 import { HEADLESS_TOOLS, HeadlessConductor, OMITTED_TOOLS, toInboxItem } from "./headless/conductor.js";
@@ -36,6 +37,8 @@ import type {
   PullRequest,
   Review,
   Rule,
+  RuleInput,
+  RuleWhen,
   ScheduleInfo,
   ScheduleRun,
   Stuck,
@@ -45,6 +48,7 @@ import type {
   WorkerReport,
   WorkerUpdate,
 } from "./core/types.js";
+import { isOpen } from "./core/types.js";
 import { classifyFailure, TROUBLE_MS, type FailureKind } from "./agents/health.js";
 import { DashboardService } from "./dashboard/service.js";
 import { FileTracker, openLocated, type Located, type TrackedWorker } from "./files/tracker.js";
@@ -64,7 +68,12 @@ import { EnvSecrets, type SecretsProvider } from "./providers/secrets.js";
 import type { StorageProvider } from "./providers/storage.js";
 import { sendNotice, type NotifyOptions } from "./notify.js";
 import { resolveModel } from "./models.js";
-import { COMPANY_RULE_FIXED, parseScope, RuleStore } from "./rules/store.js";
+import { DOC_LIMIT, findRule, parseDoc, readRuleDoc, ruleName } from "./rules/doc.js";
+import { changedDocLine, planDelivery, pointedPathRules, ruleFixRequest, rulesWithChangedDoc, reviewerRulesSection, unreadPathRules, workerRulesSection } from "./rules/deliver.js";
+import { checkRuleLimits, COMPANY_RULE_FIXED, RuleStore } from "./rules/store.js";
+import { commandConductorRules, conductorCommands, conductorRulesText, isStandingConductorRule, standingConductorRules } from "./rules/conductor.js";
+import { ruleInput, whenFromScope } from "./rules/when.js";
+import { ruleAudience, whenSummary } from "./core/rule-label.js";
 import { describeSchedule, isDue, nextDue, parseSchedule, ScheduleStore, type Schedule } from "./schedules.js";
 import { createApi } from "./server/api.js";
 import { startPublicServer, startToolServer, type ToolServer } from "./server/http.js";
@@ -237,6 +246,8 @@ export interface StartWorkerRequest {
   cwd?: string;
   /** Send the brief exactly as given, without the worker contract. */
   rawBrief?: boolean;
+  /** Builds the brief once the agent is chosen and the workspace is known; its result is used in place of `brief`. */
+  briefFor?: (profile: AgentProfile) => string;
   /** Run one of the agent's own workflows: a slash command, with the brief as its arguments. */
   command?: string;
   /** This worker reviews the changes of that one. */
@@ -280,7 +291,7 @@ type CardAnswer = { optionId?: string; text?: string };
 /** What answering a card does. Stored with the card, so cards keep working after a restart. */
 type CardAction =
   | { type: "question"; questionId: string }
-  | { type: "rule_add"; rule: Omit<Rule, "id" | "createdAt"> }
+  | { type: "rule_add"; rule: RuleInput }
   | { type: "rule_remove"; ruleId: string }
   | { type: "agent_choice"; taskId: string; scope: string; waiting: StartWorkerRequest[] }
   | { type: "conductor"; title: string }
@@ -333,6 +344,11 @@ interface LiveWorker {
   abortChecks?: AbortController;
   /** True from the moment a "done" report is held for checking until it is delivered or sent back. */
   verifying?: boolean;
+  /**
+   * How many times the worker has been sent back from a held report. A hold notes it when it begins; a hold that finds
+   * it moved on is over a report the worker was sent back over, and delivers nothing: the worker reports again.
+   */
+  sentBacks?: number;
   /** When the worker last produced anything, and when its turn began: what the watchdog measures from. */
   lastActivity?: number;
   turnBegan?: number;
@@ -418,10 +434,18 @@ function mcpNames(value: unknown): string[] {
   if (!Array.isArray(value) || !value.every((v) => typeof v === "string" && v.trim() !== "")) throw new Error('"mcp" must be a list of MCP server names, such as ["figma"]');
   return value.map((v: string) => v.trim());
 }
-const isOpen = (info: WorkerInfo) => info.state !== "failed" && info.state !== "stopped";
 
 /** The unmet conditions as a list, in plain words. */
 const unmetList = (unmet: AcceptResult[]) => unmet.map((u) => `- ${u.condition}${u.detail ? ` (${u.detail})` : ""}`).join("\n");
+
+/** Whether a regular file is at this project-relative path inside `cwd`. A path that is not one is not there. */
+function regularFileIn(cwd: string, path: string): boolean {
+  try {
+    return statSync(join(cwd, parseDoc(path)), { throwIfNoEntry: false })?.isFile() ?? false;
+  } catch {
+    return false;
+  }
+}
 
 /** What a worker is told when the gateway's checks, or the conditions it was given, contradict its "done". */
 function fixRequest(failed: Array<{ name: string; command: string; exitCode: number | null; output: string; timedOut?: boolean }>, unmet: AcceptResult[] = []): string {
@@ -525,6 +549,8 @@ export class Gateway {
   private toolServer?: ToolServer;
   private publicServer?: ToolServer;
   private closing = false;
+  /** The last stamp stampRules gave, which orders rule changes against the snapshots in the conductor's queue. */
+  private ruleClock = 0;
   /** Serialises event writes so sequence numbers match arrival order. */
   private eventChain: Promise<unknown> = Promise.resolve();
 
@@ -646,6 +672,7 @@ export class Gateway {
               .filter((p) => this.available.includes(p.name) || p.name === this.options.defaultWorkerProfile)
               .map((p) => ({ name: p.name, agent: p.agent, ...(p.description ? { description: p.description } : {}), tags: p.tags ?? [], active: this.activeOn(p.name), default: p.name === this.options.defaultWorkerProfile })),
           workerMode: () => this.workerMode(),
+          conductorRules: () => this.standingConductorText(),
           subscribers: () => this.listeners.size,
           issueToken: () => this.issueToken({ role: "conductor" }),
           revokeToken: (token) => void this.tokens.delete(token),
@@ -667,6 +694,7 @@ export class Gateway {
   async listen(): Promise<void> {
     await this.secrets.load?.();
     await this.rules.load();
+    for (const line of this.rules.problems) this.emit({ type: "worker.log", workerId: "gateway", line: `tacet: ${line}` });
     const known = (await this.options.storage.get<Record<string, { at: number; models: string[] }>>("state", "models")) ?? {};
     for (const [profile, entry] of Object.entries(known)) this.catalogue.set(profile, entry);
     this.available = this.options.availableProfiles ?? (await detectAvailable(this.options.profiles));
@@ -945,7 +973,7 @@ export class Gateway {
     const { storage } = this.options;
     const stored = await storage.list<StoredWorker>("workers");
     const cards = await storage.list<{ card: Card; action?: CardAction }>("cards");
-    const conductor = await storage.get<{ sessionId?: string; queue: Inbound[]; fresh?: boolean; turns?: number; lastTurnAt?: number; contextUsed?: number; contextSize?: number }>("conductor", "state");
+    const conductor = await storage.get<{ sessionId?: string; queue: Inbound[]; fresh?: boolean; first?: boolean; turns?: number; lastTurnAt?: number; contextUsed?: number; contextSize?: number }>("conductor", "state");
     if (stored.length === 0 && cards.length === 0 && !conductor) return;
 
     for (const entry of await storage.list<LedgerEntry>("ledger")) this.ledger.set(entry.task, entry);
@@ -990,6 +1018,8 @@ export class Gateway {
     if (conductor && this.options.conductorProfile) {
       this.conductor.resumeId = conductor.sessionId;
       this.conductor.fresh = conductor.fresh ?? false;
+      // Only a conversation whose first turn never went through is briefed again when it is resumed.
+      this.conductor.first = conductor.first ?? false;
       this.conductor.turns = conductor.turns ?? 0;
       this.conductor.lastTurnAt = conductor.lastTurnAt;
       this.conductor.contextUsed = conductor.contextUsed;
@@ -1001,10 +1031,10 @@ export class Gateway {
     this.emit({ type: "gateway.restarted", workers: open.length, openCards });
 
     for (const worker of open) {
-      // A check that was running when the process stopped is run again; its report was never delivered.
-      if (worker.info.verification?.status === "running" && worker.info.lastReport) {
-        void this.verifyThenDeliver(worker, worker.info.lastReport);
-      }
+      // A report that was held when the process stopped is run through again; it was never delivered. A check that was
+      // running counts as a held report too, for workers stored before the marker existed.
+      const held = worker.info.reportHeld ?? (worker.info.verification?.status === "running" ? { checks: true } : undefined);
+      if (held && worker.info.lastReport) this.holdReport(worker, worker.info.lastReport, held.checks);
       const interrupted = worker.info.state === "running" || worker.info.state === "starting";
       if (interrupted || worker.queue.length > 0) void this.reopenWorker(worker, interrupted);
     }
@@ -1064,7 +1094,22 @@ export class Gateway {
   chat(text: string, actor?: Actor): void {
     if (!this.options.conductorProfile) throw new Error("this gateway was started without a conductor");
     this.emit({ type: "chat.message", from: "human", text, ...by(actor) });
-    this.toConductor({ from: "human", text, notes: [...describeTickets(detectTickets(text)), ...this.workflowNote(text)] });
+    const workflow = this.workflowNote(text);
+    // Read when the turn is composed, so a rule's file is read then; known now from the rules alone, so the note never waits.
+    const command = this.conductorWorkflowOf(text);
+    this.toConductor({
+      from: "human",
+      text,
+      notes: [...describeTickets(detectTickets(text)), ...workflow],
+      ...(command ? { workflowRules: { command, toLastNote: workflow.length > 0 } } : {}),
+    });
+  }
+
+  /** The workflow command a message starts with, when the human has rules for the conductor tied to it. */
+  private conductorWorkflowOf(text: string): string | undefined {
+    if (!text.startsWith("/")) return undefined;
+    const commands = conductorCommands(this.rules.list());
+    return commands.length > 0 ? workflowOf(text, commands.map((name) => ({ name })))?.name : undefined;
   }
 
   /**
@@ -1376,16 +1421,25 @@ export class Gateway {
         this.agentChoice.set(action.taskId, name);
         await this.options.storage.put("state", "agentChoice", Object.fromEntries(this.agentChoice));
         if (mode === "always") {
-          await this.addRule({ text: `Chosen on the agent card for ${action.taskId}`, scope: action.scope, kind: "routing", agent: name });
+          await this.addRule({ text: `Chosen on the agent card for ${action.taskId}`, when: whenFromScope(action.scope), kind: "routing", agent: name });
         }
+        const commands = new Set<string>();
         for (const pending of action.waiting) {
           try {
-            await this.requestWorker({ ...pending, profile: name });
+            const outcome = await this.requestWorker({ ...pending, profile: name });
+            if ("worker" in outcome && outcome.worker.command) commands.add(outcome.worker.command.trim().replace(/^\/+/, ""));
           } catch (error) {
             this.toConductor({ from: "system", kind: "system", text: `Could not start the worker for ${pending.taskId}: ${(error as Error).message}` });
           }
         }
-        this.toConductor({ from: "system", kind: "card_resolved", taskId: action.taskId, run: card.scheduleRun, text: `The human chose ${name} for task ${action.taskId}; ${action.waiting.length} worker(s) started.` });
+        // What worker_start would have returned as rules_for_this_workflow, had it not waited on this card.
+        const sections: string[] = [];
+        for (const command of commands) {
+          const text = await this.workflowConductorText(command);
+          if (text) sections.push(`${workflowRulesHeading(command)}\n${text}`);
+        }
+        const chose = `The human chose ${name} for task ${action.taskId}; ${action.waiting.length} worker(s) started.`;
+        this.toConductor({ from: "system", kind: "card_resolved", taskId: action.taskId, run: card.scheduleRun, text: [chose, ...sections].join("\n\n") });
         return;
       }
     }
@@ -1403,31 +1457,138 @@ export class Gateway {
   }
 
   async removeRule(ruleId: string, actor?: Actor): Promise<boolean> {
+    const before = this.rules.list().find((r) => r.id === ruleId);
     const removed = await this.rules.remove(ruleId);
-    if (removed) this.emit({ type: "rule.changed", rules: this.rules.list(), ...by(actor) });
+    if (removed) {
+      this.emit({ type: "rule.changed", rules: this.rules.list(), ...by(actor) });
+      await this.tellConductorOfRule(before, undefined);
+    }
     return removed;
   }
 
   /** Adds a rule directly. The conductor cannot call this; its proposals go through a card. */
-  async addRule(rule: Omit<Rule, "id" | "createdAt">, actor?: Actor): Promise<Rule> {
-    const saved = await this.rules.add({ ...rule, scope: parseScope(rule.scope) });
+  async addRule(rule: RuleInput, actor?: Actor): Promise<Rule> {
+    const saved = await this.rules.add(rule);
     this.emit({ type: "rule.changed", rules: this.rules.list(), ...by(actor) });
+    await this.tellConductorOfRule(undefined, saved);
     return saved;
   }
 
   /** Edits a rule in place. Undefined when the id is unknown; a fixed rule throws, as in removeRule. */
-  async updateRule(ruleId: string, rule: Omit<Rule, "id" | "createdAt">, actor?: Actor): Promise<Rule | undefined> {
-    const saved = await this.rules.update(ruleId, { ...rule, scope: parseScope(rule.scope) });
-    if (saved) this.emit({ type: "rule.changed", rules: this.rules.list(), ...by(actor) });
+  async updateRule(ruleId: string, rule: RuleInput, actor?: Actor): Promise<Rule | undefined> {
+    const before = this.rules.list().find((r) => r.id === ruleId);
+    const saved = await this.rules.update(ruleId, rule);
+    if (saved) {
+      this.emit({ type: "rule.changed", rules: this.rules.list(), ...by(actor) });
+      await this.tellConductorOfRule(before, saved);
+    }
     return saved;
   }
 
-  private describeRule(rule: Pick<Rule, "text" | "scope" | "kind" | "agent" | "model">): string {
-    const applies = rule.scope === "all" ? "every worker" : `workers matching ${rule.scope}`;
-    if (rule.kind === "instruction") return `Tell ${applies}: "${rule.text}"`;
-    if (rule.kind === "lesson") return `Remember for ${applies}: "${rule.text}"`;
-    const what = [rule.agent && `agent ${rule.agent}`, rule.model && `model ${rule.model}`].filter(Boolean).join(" and ");
-    return `Use ${what} for ${applies} (${rule.text})`;
+  /** Whether the conductor has a conversation a "[tacet]" line can reach. Without one, its first turn carries the rules. */
+  private conductorHasConversation(): boolean {
+    if (this.headless) return true;
+    return Boolean(this.options.conductorProfile && (this.conductor.session || this.conductor.resumeId));
+  }
+
+  /**
+   * Tells an open conductor that one of its standing rules was added, changed or removed. A rule tied to a command says
+   * nothing here: it arrives when the workflow is run.
+   */
+  private async tellConductorOfRule(before: Rule | undefined, after: Rule | undefined): Promise<void> {
+    const was = before !== undefined && isStandingConductorRule(before);
+    const is = after !== undefined && isStandingConductorRule(after);
+    if (!was && !is) return;
+    // Taken before anything is awaited, so a snapshot read after this change is stamped later than this notice.
+    const rulesAt = this.stampRules(true);
+    // A snapshot waiting for a session that is still opening was read before this change, so it needs the line too.
+    const snapshotWaiting = this.conductor.queue.some((item) => item.from === "system" && item.snapshot);
+    if (!this.conductorHasConversation() && !snapshotWaiting) return;
+    if (!is) {
+      this.toConductor({ from: "system", text: `A standing rule for you was removed: ${ruleName(before!)}`, ruleNotice: true, rulesAt });
+      return;
+    }
+    const block = await this.conductorRulesFor([after!]);
+    this.toConductor({ from: "system", text: `A standing rule for you was ${was ? "changed" : "added"}: ${ruleName(after!)}\n\n${block}`, ruleNotice: true, rulesAt });
+  }
+
+  /**
+   * Orders rule changes against snapshots: a change takes a stamp later than any taken before it, and a snapshot one no
+   * earlier. Wall-clock based, so stamps on items saved in the conductor's queue still order after a restart.
+   */
+  private stampRules(change: boolean): number {
+    this.ruleClock = Math.max(Date.now(), this.ruleClock + (change ? 1 : 0));
+    return this.ruleClock;
+  }
+
+  /** A snapshot for the conductor's queue, stamped with when its rules were read. */
+  private async snapshotItem(note: (snapshot: string) => string, recent: number, queued: Inbound[]): Promise<Inbound> {
+    const rulesAt = this.stampRules(false);
+    return { from: "system", text: note(await this.conductorSnapshot(recent, queued)), snapshot: true, rulesAt };
+  }
+
+  /** The conductor's rules written out, each with its file read from the project folder. */
+  private async conductorRulesFor(rules: Rule[]): Promise<string> {
+    const read = await Promise.all(
+      rules.map(async (rule) => ({ rule, doc: rule.doc === undefined ? undefined : await readRuleDoc(this.options.projectRoot, undefined, rule.doc) })),
+    );
+    return conductorRulesText(read);
+  }
+
+  /** The conductor's standing rules written out, or undefined when there are none. */
+  private async standingConductorText(): Promise<string | undefined> {
+    const rules = standingConductorRules(this.rules.list());
+    return rules.length > 0 ? this.conductorRulesFor(rules) : undefined;
+  }
+
+  /** The conductor's rules for one workflow command written out, or undefined when there are none. */
+  private async workflowConductorText(command: string): Promise<string | undefined> {
+    const rules = commandConductorRules(this.rules.list(), command);
+    return rules.length > 0 ? this.conductorRulesFor(rules) : undefined;
+  }
+
+  /** The human's messages that start with a workflow, with the conductor's rules for it added to their notes. New objects: a failed turn requeues the originals. */
+  private async withWorkflowRules(items: Inbound[]): Promise<Inbound[]> {
+    return Promise.all(
+      items.map(async (item): Promise<Inbound> => {
+        if (item.from !== "human" || !item.workflowRules) return item;
+        const { command, toLastNote } = item.workflowRules;
+        const text = await this.workflowConductorText(command);
+        if (!text) return item;
+        const section = `${workflowRulesHeading(command)}\n${text}`;
+        const notes = [...(item.notes ?? [])];
+        if (toLastNote && notes.length > 0) notes[notes.length - 1] = `${notes[notes.length - 1]}\n\n${section}`;
+        else notes.push(section);
+        return { ...item, notes };
+      }),
+    );
+  }
+
+  /** What a snapshot keeps whole: the conductor's standing rules, then the rules of every command an open worker was started on. */
+  private async snapshotRules(workers: WorkerInfo[]): Promise<string | undefined> {
+    const parts: string[] = [];
+    const standing = await this.standingConductorText();
+    if (standing) parts.push(`${CONDUCTOR_RULES_HEADING}\n${standing}`);
+    const commands = [...new Set(workers.flatMap((w) => (w.command ? [w.command.replace(/^\/+/, "").toLowerCase()] : [])))];
+    for (const command of commands) {
+      const text = await this.workflowConductorText(command);
+      if (text) parts.push(`${workflowRulesHeading(command)}\n${text}`);
+    }
+    return parts.length > 0 ? parts.join("\n\n") : undefined;
+  }
+
+  private describeRule(rule: Pick<Rule, "text" | "title" | "doc" | "kind" | "agent" | "model"> & { when?: RuleWhen }): string {
+    const line =
+      rule.kind === "instruction"
+        ? `Tell ${ruleAudience(rule.when ?? {})}: "${rule.text}"`
+        : rule.kind === "lesson"
+          ? `Remember: "${rule.text}"`
+          : `Use ${[rule.agent && `agent ${rule.agent}`, rule.model && `model ${rule.model}`].filter(Boolean).join(" and ")} (${rule.text})`;
+    return [
+      rule.title ? `${rule.title}\n${line}` : line,
+      `Applies to: ${whenSummary(rule.when ?? {})}`,
+      ...(rule.doc ? [`Doc: ${rule.doc}`] : []),
+    ].join("\n");
   }
 
   // ---- budgets ------------------------------------------------------------
@@ -1501,7 +1662,7 @@ export class Gateway {
     // Before a card is raised or anything is created: a bad condition starts nothing.
     const accept = parseAccept(request.accept);
     const tags = request.tags ?? [];
-    const routing = this.rules.matching({ tags, phase: request.phase }, "routing");
+    const routing = this.rules.matching({ role: "worker", tags, phase: request.phase, command: request.command }, "routing");
     // A "hard" choice was made by the request or a standing rule. Anything else is a soft one that a model or workflow may move.
     const hard = request.profile ?? routing.find((r) => r.agent)?.agent;
     const soft = hard
@@ -1564,7 +1725,7 @@ export class Gateway {
       }
     }
     // Resolved before anything is created, so a name the agent does not know starts nothing.
-    const target = { agent: profile!.agent, tags, phase: request.phase };
+    const target = { role: "worker" as const, agent: profile!.agent, tags, phase: request.phase, command: request.command };
     const requestedModel = request.model || (
       this.rules.matching(target, "routing").find((r) => r.model && (!r.agent || r.agent === profile!.name))?.model ??
       (request.reviewOf ? this.options.review?.model : undefined)
@@ -1572,9 +1733,12 @@ export class Gateway {
     if (!model && requestedModel) model = await this.resolveFor(profile!.name, requestedModel);
     const chosen: AgentProfile = profile!;
     const command = requested ?? workflowCommand(chosen.entry);
-    const instructions = this.rules.matching(target, "instruction").map((r) => r.text);
+    // Routing above used the command asked for; what reaches the worker fits the command it will really run.
+    const working = { ...target, command };
+    const fitting = this.rules.matching(working, "instruction");
+    const pathRules = this.rules.pathRules(working);
     // The newest are kept when there are many: a brief is not the place for a whole wiki.
-    const lessons = this.rules.matching(target, "lesson").map((r) => r.text).slice(-20);
+    const lessons = this.rules.matching(working, "lesson").map((r) => r.text).slice(-20);
     // Like the model: a name that cannot be given fails here, before a worktree or a session exists.
     const mcp = this.resolveMcp(tags, request.mcp ?? []);
 
@@ -1586,6 +1750,10 @@ export class Gateway {
         : await prepareWorkspace(this.options.projectRoot, request.taskId, id);
     // Only newly created worktrees are bootstrapped; handed-off worktrees keep their existing files and branch.
     const createdWorktree = !request.continueOf?.workspace && !request.cwd && workspace.isolated;
+    // Whether the agent already has a rule's file is decided in the folder it will work in, so only once that exists.
+    const deliveries = request.rawBrief ? [] : planDelivery(fitting, pathRules, { loads: chosen.loads ?? [], exists: (path) => regularFileIn(workspace.cwd, path) });
+    const rulesText = workerRulesSection(deliveries);
+    const pointed = pointedPathRules(deliveries);
 
     const info: WorkerInfo = {
       id,
@@ -1610,15 +1778,21 @@ export class Gateway {
       reviewOf: request.reviewOf,
       ...(request.continueOf ? { continues: request.continueOf.workerId } : {}),
       ...(accept ? { accept } : {}),
+      ...(pointed.length > 0 ? { rulesPointed: pointed } : {}),
     };
     // A handover goes after the brief the first agent was given, which stays as the task's own text in `info.brief`.
-    const text = request.continueOf ? `${request.brief}\n\n${request.continueOf.handover}` : request.brief;
-    const extras = { rules: instructions, contract: this.ledger.get(request.taskId)?.contract, lessons, mcp: mcp.servers, mcpLeft: mcp.left };
+    const given = request.briefFor ? request.briefFor(chosen) : request.brief;
+    const text = request.continueOf ? `${given}\n\n${request.continueOf.handover}` : given;
+    const extras = { rules: rulesText, contract: this.ledger.get(request.taskId)?.contract, lessons, mcp: mcp.servers, mcpLeft: mcp.left };
     const brief = request.rawBrief
       ? text
       : command
         ? workflowBrief(command, request.taskId, text, extras)
         : workerBrief(request.taskId, text, extras);
+    // The contract and any handover are part of the task here; everything else outside the two sections is fixed text.
+    info.measure = {
+      brief: measureBrief(brief, request.rawBrief ? { task: brief } : { rules: rulesText, notes: lessonsSection(lessons), task: text + (extras.contract ?? "") }),
+    };
     const worker: LiveWorker = { info, requestedModel, opening: true, queue: [brief], pumping: false, transcript: "", turnText: "", handedOff: false, tools: new Map() };
     this.live.set(id, worker);
     // Stored before the caller is told it started, so an acknowledged start survives a crash.
@@ -1841,7 +2015,9 @@ export class Gateway {
 ${left}
 
 [Tacet] The human stopped this worker themselves. Do not restart it, replace it or hand its work on unless they ask you to.`;
-        const report: WorkerReport = { status: "stopped", summary, structured: false, at: now() };
+        // Not its last message standing in for a report: Tacet wrote this one, around the last report it made. That
+        // report's own flag carries over, so a report it never called is still named as such.
+        const report: WorkerReport = { status: "stopped", summary, structured: info.lastReport?.structured ?? true, at: now() };
         info.lastReport = report;
         await this.saveWorker(worker);
         this.emit({ type: "worker.report", workerId: info.id, report });
@@ -2510,6 +2686,7 @@ ${left}
       const worker = this.worker(caller.workerId);
       if (tool === "ask") return this.askQuestion(worker, args);
       if (tool === "lesson") return this.proposeLesson(worker, args);
+      if (tool === "rule_read") return this.readRule(worker, args);
       if (tool === "mcp.call") return this.mcpCall(caller, args);
       if (tool === "artifact") return this.declareArtifact(worker, args);
       if (tool !== "report") throw new Error(`workers cannot call "${tool}"`);
@@ -2550,7 +2727,20 @@ ${left}
           return { pending_card: outcome.card.id, message: "The human is being asked which agent to use. The worker starts when they answer." };
         }
         const { worker } = outcome;
-        return { worker_id: worker.id, label: worker.label ?? null, state: worker.state, agent: worker.agent, model: worker.model ?? null, branch: worker.branch ?? null, workflow: worker.command ?? null, mcp: worker.mcp ?? [], ...(worker.accept ? { accept: worker.accept } : {}) };
+        // Whether the conductor named the command or the profile's entry supplied it, the conductor's rules for it come back here.
+        const rules = worker.command ? await this.workflowConductorText(worker.command) : undefined;
+        return {
+          worker_id: worker.id,
+          label: worker.label ?? null,
+          state: worker.state,
+          agent: worker.agent,
+          model: worker.model ?? null,
+          branch: worker.branch ?? null,
+          workflow: worker.command ?? null,
+          mcp: worker.mcp ?? [],
+          ...(worker.accept ? { accept: worker.accept } : {}),
+          ...(rules ? { rules_for_this_workflow: rules } : {}),
+        };
       }
       case "mcp_list":
         // Never the tool schemas: this is for choosing, and the worker carries the tools.
@@ -2657,16 +2847,13 @@ ${left}
         };
 
       case "rule_set": {
-        const kind = args.kind === "routing" ? "routing" : args.kind === "lesson" ? "lesson" : "instruction";
-        const rule = {
-          text: asString(args.text, "text"),
-          scope: parseScope(asString(args.scope, "scope")),
-          kind,
-          agent: optionalString(args.agent),
-          model: optionalString(args.model),
-        } satisfies Omit<Rule, "id" | "createdAt">;
+        // ruleInput never makes a lesson; the tool may, and a lesson keeps the shorter limit.
+        const rule: RuleInput = { ...ruleInput(args), ...(args.kind === "lesson" ? { kind: "lesson" as const } : {}) };
+        const kind = rule.kind;
         if (kind === "routing" && !rule.agent && !rule.model) throw new Error("a routing rule needs an agent, a model, or both");
         if (rule.agent) this.profile(rule.agent);
+        // Refused here, not when the human accepts the card, so the conductor hears why.
+        checkRuleLimits(rule);
         // A rule is a standing instruction, so only the human can make one active.
         const card = this.raiseCard(
           {
@@ -3095,6 +3282,7 @@ ${left}
       sessionId: this.conductor.session?.sessionId ?? this.conductor.resumeId,
       queue: this.conductor.queue,
       fresh: this.conductor.fresh || undefined,
+      first: this.conductor.first || undefined,
       turns: this.conductor.turns || undefined,
       lastTurnAt: this.conductor.lastTurnAt,
       contextUsed: this.conductor.contextUsed,
@@ -3143,6 +3331,12 @@ ${left}
     } else if (update.kind === "usage") {
       worker.info.usage = { ...worker.info.usage, ...update.usage };
       this.dashboard.noteUsage(worker.info, update.usage, new Date().toISOString());
+      // A usage update with no context figure (cost alone) leaves the measure as it is, absent included.
+      if (update.usage.contextUsed !== undefined) {
+        const peak = worker.info.measure?.peakContext;
+        worker.info.measure = notePeak(worker.info.measure, update.usage.contextUsed);
+        if (worker.info.measure.peakContext !== peak) void this.saveWorker(worker);
+      }
     }
     worker.lastActivity = Date.now();
     worker.filesStale = true;
@@ -3615,14 +3809,25 @@ ${left}
     // "Done" is the worker's claim. It is checked before anyone is told.
     // A worker with conditions is verified even with no checks configured and no worktree of its own.
     const checkable = (this.options.checks?.length ?? 0) > 0 && worker.info.isolated && existsSync(worker.info.cwd);
-    if (report.status === "done" && (checkable || worker.info.accept)) {
-      // Marked before any waiting begins, so the gateway never looks idle while a report is held.
-      worker.verifying = true;
-      void this.verifyThenDeliver(worker, report).finally(() => (worker.verifying = false));
+    const checks = checkable || worker.info.accept !== undefined;
+    if (report.status === "done" && (checks || this.watchesRules(worker.info))) {
+      this.holdReport(worker, report, checks);
       this.touchRun(worker.info.scheduleRun);
       return;
     }
     this.deliverReport(worker, report);
+  }
+
+  /**
+   * Holds a "done" report while it is checked and looked at for the standing rules. The hold is stored on the worker,
+   * so a report held when the gateway stops is run through again when it starts, and is neither lost nor sent twice.
+   */
+  private holdReport(worker: LiveWorker, report: WorkerReport, checks: boolean): void {
+    // Marked before any waiting begins, so the gateway never looks idle while a report is held.
+    worker.verifying = true;
+    worker.info.reportHeld = { checks };
+    void this.saveWorker(worker);
+    void this.verifyThenDeliver(worker, report, { checks, sentBacks: worker.sentBacks ?? 0 }).finally(() => (worker.verifying = false));
   }
 
   // ---- MCP servers --------------------------------------------------------
@@ -4183,6 +4388,32 @@ ${left}
     this.emit({ type: "schedule.changed", schedules: this.listSchedules() });
   }
 
+  // ---- reading a rule ------------------------------------------------------------
+
+  /** A worker, or a reviewer, asks for one rule in full. Any rule in the store may be read, whether or not it fits the caller. */
+  private async readRule(worker: LiveWorker, args: Record<string, unknown>): Promise<unknown> {
+    const rule = findRule(this.rules.list(), asString(args.rule, "rule"));
+    const { info } = worker;
+    // A reviewer reads at the base of the worker it reviews; if that one is gone, the project folder's copy.
+    const reader = info.reviewOf ? this.live.get(info.reviewOf)?.info : info;
+    let doc: Record<string, unknown> | undefined;
+    let message: string | undefined;
+    if (rule.doc !== undefined) {
+      const read = await readRuleDoc(this.options.projectRoot, reader, rule.doc);
+      if (read) {
+        doc = { path: rule.doc, content: read.content, truncated: read.truncated };
+        if (read.truncated) message = `The file was cut to its first ${DOC_LIMIT} characters.`;
+      } else {
+        doc = { path: rule.doc, missing: true };
+        message = `The file ${rule.doc} was not found. Carry on with the rule's text.`;
+      }
+    }
+    info.rulesRead = [...new Set([...(info.rulesRead ?? []), rule.id])];
+    info.measure = noteCall(info.measure, "rule_read");
+    await this.saveWorker(worker);
+    return { rule: ruleName(rule), text: rule.text, ...(doc ? { doc } : {}), ...(message ? { message } : {}) };
+  }
+
   // ---- lessons ------------------------------------------------------------
 
   /**
@@ -4193,7 +4424,7 @@ ${left}
     const text = asString(args.text, "text").replace(/\s+/g, " ");
     if (text.length > 400) throw new Error("a lesson is one sentence; this one is longer than 400 characters");
     const tag = optionalString(args.applies_to);
-    const scope = tag ? parseScope(tag.includes(":") ? tag : `tag:${tag}`) : "all";
+    const when = tag ? whenFromScope(tag.includes(":") ? tag : `tag:${tag}`) : {};
     const same = (other: string) => other.trim().toLowerCase() === text.toLowerCase();
     if (this.rules.list().some((r) => r.kind === "lesson" && same(r.text))) return { proposed: false, message: "That is already recorded. Carry on." };
     const asked = [...this.cards.values()].some((c) => {
@@ -4203,12 +4434,12 @@ ${left}
     if (asked) return { proposed: false, message: "The human has already been asked about that. Carry on." };
     if ((worker.lessons ?? 0) >= 3) return { proposed: false, message: "You have proposed three lessons already, which is the most one worker may. Put anything else in your report." };
     worker.lessons = (worker.lessons ?? 0) + 1;
-    const rule = { text, scope, kind: "lesson" } satisfies Omit<Rule, "id" | "createdAt">;
+    const rule = { text, when, kind: "lesson" } satisfies RuleInput;
     this.raiseCard(
       {
         kind: "rule",
         title: "Remember this for future workers?",
-        body: `Worker ${worker.info.id} on ${worker.info.taskId} found out:\n\n"${text}"\n\nIf you keep it, ${scope === "all" ? "every later worker" : `later workers matching ${scope}`} is told this. You can also type it in your own words.`,
+        body: `Worker ${worker.info.id} on ${worker.info.taskId} found out:\n\n"${text}"\n\nIf you keep it, later work is told this. Applies to: ${whenSummary(when)}. You can also type it in your own words.`,
         options: [{ id: "accept", label: "Remember it" }, { id: "reject", label: "Don't" }],
         allowText: true,
         taskId: worker.info.taskId,
@@ -4498,21 +4729,42 @@ ${left}
     if (info.reviewOf) throw new Error(`worker ${info.id} is itself a reviewer; a review is not reviewed`);
     if (!info.isolated || !existsSync(info.cwd)) throw new Error(`worker ${info.id} has no worktree with changes to review`);
     if (info.state === "running" || info.state === "starting" || target.queue.length > 0) throw new Error(`worker ${info.id} is still working; review it when it has reported`);
-    if (target.verifying || info.verification?.status === "running") throw new Error(`the checks on worker ${info.id}'s branch are still running; review it when they finish`);
+    if (target.verifying || info.verification?.status === "running") throw new Error(`worker ${info.id}'s report is still being checked; review it once the report is delivered`);
     if (info.review?.status === "running") throw new Error(`worker ${info.review.by} is already reviewing worker ${info.id}'s changes`);
     if (info.branch && (await workerChanges(this.options.projectRoot, { ...info, branch: info.branch })).files.length === 0) {
       throw new Error(`worker ${info.id} changed no files, so there is nothing to review`);
     }
 
     // A rule such as "reviews go to codex" decides; otherwise the agent that did the work, which is known to run here.
-    const routed = this.rules.matching({ tags: info.tags ?? [], phase: "review" }, "routing").some((r) => r.agent);
+    const routed = this.rules.matching({ role: "worker", tags: info.tags ?? [], phase: "review" }, "routing").some((r) => r.agent);
     // Resolved here too, ahead of the brief, so a bad name starts nothing and the brief says what the reviewer is given.
     const mcp = this.resolveMcp(info.tags ?? [], options.mcp ?? []);
     // The reviewer is told to diff against the same base the file lists use, so it is not shown other workers' merged work as this worker's.
     const base = info.branch && info.baseCommit ? await workerBase(this.options.projectRoot, { ...info, branch: info.branch }).catch(() => info.baseCommit) : info.baseCommit;
+    const contract = this.ledger.get(info.taskId)?.contract;
+    const reviewed = await this.changedFilesOf(info);
+    const tags = info.tags ?? [];
+    // The rules depend on the reviewer's own agent, so they are chosen once it is known.
+    let given: { brief: string; rules?: string } | undefined;
+    const briefFor = (profile: AgentProfile): string => {
+      const target = { role: "reviewer" as const, agent: profile.agent, tags, phase: info.phase, command: info.command, ...(reviewed.files ? { changedFiles: reviewed.files } : {}) };
+      const fitting = this.rules.matching(target, "instruction");
+      // Without the changed files, the rules that wait on them are given too, with their condition.
+      const waiting = this.rules.pathRules(target);
+      // A rule's file the work changed is not one the reviewer's agent has as the rule: it would load the worker's own edit.
+      const exists = (path: string) => !(reviewed.files ?? []).includes(path) && regularFileIn(info.cwd, path);
+      const deliveries = planDelivery(fitting, waiting, { loads: profile.loads ?? [], exists });
+      // Any rule's file counts, whoever the rule is for: the reviewer is told even when the rule itself is not given to it.
+      const changedDocs = reviewed.files ? rulesWithChangedDoc(this.rules.list(), reviewed.files) : [];
+      const rules = reviewerRulesSection(deliveries, changedDocs);
+      const brief = reviewBrief({ ...info, baseCommit: base }, { focus: options.focus, contract, rules, mcp: mcp.servers, mcpLeft: mcp.left });
+      given = { brief, rules };
+      return brief;
+    };
     const outcome = await this.requestWorker({
       taskId: info.taskId,
-      brief: reviewBrief({ ...info, baseCommit: base }, { focus: options.focus, contract: this.ledger.get(info.taskId)?.contract, mcp: mcp.servers, mcpLeft: mcp.left }),
+      brief: reviewBrief({ ...info, baseCommit: base }, { focus: options.focus, contract, mcp: mcp.servers, mcpLeft: mcp.left }),
+      briefFor,
       mcp: options.mcp,
       rawBrief: true,
       cwd: info.cwd,
@@ -4523,6 +4775,11 @@ ${left}
       model: options.model,
       scheduleRun: options.scheduleRun,
     });
+    const started = "worker" in outcome && given ? this.live.get(outcome.worker.id) : undefined;
+    if (started && given) {
+      started.info.measure = { ...started.info.measure, brief: measureBrief(given.brief, { rules: given.rules, task: given.rules ? given.brief.replace(given.rules, "") : given.brief }) };
+      void this.saveWorker(started);
+    }
     if ("worker" in outcome) this.setReview(target, { status: "running", by: outcome.worker.id, agent: outcome.worker.agent, at: now() });
     return outcome;
   }
@@ -4545,6 +4802,7 @@ ${left}
     }
     const verdict = /^[\s*#>_-]*verdict[\s*_]*:[\s*_]*(approve|request changes|changes requested)/im.exec(report.summary)?.[1]?.toLowerCase();
     const status: Review["status"] = report.status !== "done" || !verdict ? "unclear" : verdict === "approve" ? "approved" : "changes_requested";
+    target.info.measure = noteReview(target.info.measure, status);
     this.setReview(target, { status, by: reviewer.info.id, agent: reviewer.info.agent, at: now(), summary: report.summary.slice(0, 3000) });
     if (status === "approved") return note(`Review of worker ${id}'s changes: approved. They can be merged with task_merge.`);
     if (status === "changes_requested") {
@@ -4578,15 +4836,7 @@ ${left}
     // A check that was stopped part-way says nothing about the conditions either.
     if (!info.accept || (base.status === "skipped" && base.checks.length > 0)) return base;
 
-    let changedFiles: string[] | undefined;
-    let whyBlind: string | undefined;
-    if (info.isolated && info.branch && existsSync(info.cwd)) {
-      try {
-        changedFiles = (await workerFileChanges(this.options.projectRoot, { ...info, branch: info.branch }, 100_000)).files.map((f) => f.path);
-      } catch {
-        whyBlind = "its changes could not be read from git";
-      }
-    }
+    const { files: changedFiles, whyBlind } = await this.changedFilesOf(info);
     const acceptance = evaluateAccept(info.accept, { cwd: info.cwd, changedFiles, whyBlind });
     const unmet = acceptance.filter((a) => !a.passed);
     if (base.status === "failed" || unmet.length > 0) {
@@ -4594,6 +4844,49 @@ ${left}
     }
     // Only the conditions could be judged here, and they hold.
     return { ...base, status: "passed", acceptance, note: base.status === "passed" ? base.note : `no project checks were run (${base.note ?? base.status})` };
+  }
+
+  /** The files a worker changed on its own branch. `files` is undefined when they cannot be known; `whyBlind` says why when git failed. */
+  private async changedFilesOf(info: WorkerInfo): Promise<{ files?: string[]; whyBlind?: string }> {
+    if (!info.isolated || !info.branch || !existsSync(info.cwd)) return {};
+    try {
+      return { files: (await workerFileChanges(this.options.projectRoot, { ...info, branch: info.branch }, 100_000)).files.map((f) => f.path) };
+    } catch {
+      return { whyBlind: "its changes could not be read from git" };
+    }
+  }
+
+  /**
+   * Whether a worker's "done" needs its changed files for the standing rules: it may be sent back for a rule it was
+   * pointed at, or a rule's file may be among its changes. Only a worker on a branch of its own has changes to read.
+   */
+  private watchesRules(info: WorkerInfo): boolean {
+    if (!info.isolated || !info.branch) return false;
+    return ((info.rulesPointed?.length ?? 0) > 0 && !info.ruleSentBack) || this.rules.list().some((r) => r.doc !== undefined);
+  }
+
+  /**
+   * Sends a worker back, once, when it changed files covered by a rule it was pointed at and never read.
+   * True when it was sent back. Rules removed since it started are not held against it.
+   */
+  private async sendBackForRules(worker: LiveWorker, changedFiles: string[]): Promise<boolean> {
+    const { info } = worker;
+    if (info.ruleSentBack || !isOpen(info) || info.stopping) return false;
+    const all = this.rules.list();
+    const pointed = (info.rulesPointed ?? []).flatMap((id) => all.filter((r) => r.id === id));
+    const unread = unreadPathRules(pointed, info.rulesRead ?? [], changedFiles);
+    if (unread.length === 0) return false;
+    const rules = await Promise.all(unread.map(async (rule) => ({ rule, doc: rule.doc === undefined ? undefined : await readRuleDoc(this.options.projectRoot, info, rule.doc) })));
+    // Checked again: another report may have sent it back while the files were read.
+    if (this.closing || info.ruleSentBack || !isOpen(info) || info.stopping) return false;
+    info.ruleSentBack = true;
+    worker.sentBacks = (worker.sentBacks ?? 0) + 1;
+    info.reportHeld = undefined;
+    info.measure = noteSentBack(info.measure, "rule");
+    this.emit({ type: "worker.log", workerId: info.id, line: `tacet: changed files match a rule the worker did not read (${unread.map(ruleName).join(", ")}); sent back once` });
+    void this.saveWorker(worker);
+    this.enqueue(worker, ruleFixRequest(rules));
+    return true;
   }
 
   /** Runs the project's checks in a directory, after any run already waiting or running. */
@@ -4652,27 +4945,56 @@ ${left}
   /**
    * Checks a worker's "done" before it is believed. A failure goes back to the worker to fix first;
    * the conductor hears of it only if that does not work. Whatever happens, the report that is
-   * delivered carries the gateway's own finding.
+   * delivered carries the gateway's own finding. Then the standing rules: a worker that changed files
+   * a rule covers without reading it is sent back once. `checks: false` is a worker with nothing to check,
+   * held only for the rules; its report is delivered as it is, with any note about a rule's file.
    */
-  private async verifyThenDeliver(worker: LiveWorker, report: WorkerReport): Promise<void> {
+  private async verifyThenDeliver(worker: LiveWorker, report: WorkerReport, options: { checks?: boolean; sentBacks?: number } = {}): Promise<void> {
     const { info } = worker;
-    let verification: Verification;
-    try {
-      verification = await this.runChecks(worker);
-    } catch (error) {
-      verification = { status: "skipped", checks: [], note: `the checks could not be run (${error instanceof Error ? error.message : String(error)})`, at: now() };
+    // Another hold sent the worker back while this one waited: this report is the one it is redoing. Nothing is
+    // delivered or marked, as the hold of the report it makes next owns the marker.
+    const overtaken = () => (worker.sentBacks ?? 0) !== (options.sentBacks ?? 0);
+    let verification: Verification | undefined;
+    if (options.checks !== false) {
+      try {
+        verification = await this.runChecks(worker);
+      } catch (error) {
+        verification = { status: "skipped", checks: [], note: `the checks could not be run (${error instanceof Error ? error.message : String(error)})`, at: now() };
+      }
+      if (overtaken()) return;
+      this.setVerification(worker, verification);
     }
-    this.setVerification(worker, verification);
     if (this.closing) return;
 
-    const failed = verification.checks.filter((c) => !c.passed);
-    const unmet = (verification.acceptance ?? []).filter((a) => !a.passed);
+    const failed = verification?.checks.filter((c) => !c.passed) ?? [];
+    const unmet = (verification?.acceptance ?? []).filter((a) => !a.passed);
     const rounds = info.fixRounds ?? 0;
-    if (verification.status === "failed" && rounds < (this.options.maxFixRounds ?? 1) && isOpen(info) && !info.stopping) {
+    if (verification?.status === "failed" && rounds < (this.options.maxFixRounds ?? 1) && isOpen(info) && !info.stopping) {
       info.fixRounds = rounds + 1;
+      worker.sentBacks = (worker.sentBacks ?? 0) + 1;
+      info.reportHeld = undefined;
       const names = [...failed.map((c) => c.name), ...unmet.map((u) => u.condition)].join(", ");
       this.emit({ type: "worker.log", workerId: info.id, line: `tacet: ${unmet.length > 0 ? "not done" : "checks failed"} (${names}); sent back to the worker to fix` });
+      info.measure = noteSentBack(info.measure, unmet.length > 0 ? "accept" : "checks");
+      void this.saveWorker(worker);
       this.enqueue(worker, fixRequest(failed, unmet));
+      return;
+    }
+
+    // Unknown changes (no branch of its own, or git could not say) send nobody back.
+    const changedFiles = this.watchesRules(info) ? (await this.changedFilesOf(info)).files : undefined;
+    if (this.closing) return;
+    if (overtaken() || (changedFiles && (await this.sendBackForRules(worker, changedFiles)))) return;
+    // Stopping while the rule's file was read: the report stays held, to be run through again on restart.
+    if (this.closing || overtaken()) return;
+
+    const ruleNotes = changedFiles ? rulesWithChangedDoc(this.rules.list(), changedFiles).map((rule) => `\n\n${changedDocLine(rule)}`).join("") : "";
+    if (!verification) {
+      info.fixRounds = 0;
+      const delivered: WorkerReport = { ...report, summary: report.summary + ruleNotes };
+      info.reportHeld = undefined;
+      if (isOpen(info) || info.lastReport === report) this.deliverReport(worker, delivered);
+      await this.saveWorker(worker);
       return;
     }
 
@@ -4705,7 +5027,10 @@ ${left}
 
 [Tacet] This worker changed what a check runs: ${changedCheckPhrase(c)}. Confirm that is intended before merging.`;
     }
+    verified.summary += ruleNotes;
     info.fixRounds = 0;
+    info.measure = noteVerified(info.measure, verification.status);
+    info.reportHeld = undefined;
     if (isOpen(info) || info.lastReport === report) this.deliverReport(worker, verified);
     await this.saveWorker(worker);
   }
@@ -4727,6 +5052,7 @@ ${left}
       info.error = `${info.agent} is not logged in (${shortError(info.error)}). Check that ${info.agent} runs and is logged in (tacet doctor --prompt ${info.profile}), then retry`;
     }
     const kind = raw ?? classifyFailure(info.error);
+    if (kind) info.measure = noteFailure(info.measure, kind);
     if (kind) {
       const at = Date.now();
       const span = TROUBLE_MS[kind];
@@ -4882,6 +5208,8 @@ ${left}
         },
       });
       if ("card" in outcome) throw new Error("the handover needs an agent choice; name a profile");
+      info.measure = noteHandedOff(info.measure);
+      await this.saveWorker(old);
       return outcome.worker;
     } finally {
       this.handingOff.delete(info.id);
@@ -5020,12 +5348,15 @@ ${left}
         else messages.unshift({ from: event.from, text: event.text });
       }
     }
+    const workers = [...this.live.values()].map((w) => w.info).filter(isOpen);
+    const rules = await this.snapshotRules(workers);
     return formatSnapshot({
       tasks: [...this.ledger.values()],
-      workers: [...this.live.values()].map((w) => w.info).filter(isOpen),
+      workers,
       cards: [...this.cards.values()].filter((c) => c.status === "open").map((c) => ({ id: c.id, title: c.title })),
       pullRequests: [...this.prs.values()].filter((pr) => pr.state === "open"),
       messages,
+      ...(rules ? { rules } : {}),
     });
   }
 
@@ -5044,7 +5375,7 @@ ${left}
     // A failure to close is not a reason to keep the long session, as with a clear.
     await old?.close().catch(() => {});
     if (conductor.clearing) return;
-    conductor.queue.unshift({ from: "system", text: rolloverNote(await this.conductorSnapshot(8, conductor.queue)) });
+    conductor.queue.unshift(await this.snapshotItem(rolloverNote, 8, conductor.queue));
     // Saved before the new session opens, so a restart from here on cannot resume the old one.
     await this.saveConductor();
     this.emit({ type: "conductor.rollover", turns, reason });
@@ -5111,11 +5442,13 @@ ${left}
         if (classifyFailure(error instanceof Error ? error.message : String(error)) === "limit") throw error;
         return undefined;
       });
-      this.conductor.first = !session;
+      // A resumed conversation has had its brief, unless its first turn never went through (refused for usage):
+      // requeueTaken left `first` set for that, and the retry is a first turn.
+      this.conductor.first = !session || this.conductor.first;
       if (!session) {
         // The earlier conversation is gone, so the new conductor is given where things stand.
         this.resetGrowth();
-        this.conductor.queue.unshift({ from: "system", text: lostConversationNote(await this.conductorSnapshot(8, this.conductor.queue)) });
+        this.conductor.queue.unshift(await this.snapshotItem(lostConversationNote, 8, this.conductor.queue));
       }
     } else {
       this.conductor.first = true;
@@ -5140,6 +5473,16 @@ ${left}
    * The conductor's agent is out of usage. Nothing is dropped: the turn's items go back to the front of the queue, the
    * conversation is kept for resume, and the next try waits (or happens when the human writes).
    */
+  /** Puts back what a conductor turn took off the queue, for a turn that never happened. */
+  private requeueTaken(taken: { items: Inbound[]; notices: string[]; fresh: boolean; first: boolean }): void {
+    const conductor = this.conductor;
+    // Ahead of anything that arrived during the turn, so the order the human saw is the order the agent gets.
+    conductor.queue.unshift(...taken.items);
+    for (const line of [...taken.notices].reverse()) if (!conductor.notices.includes(line)) conductor.notices.unshift(line);
+    if (taken.fresh) conductor.fresh = true;
+    conductor.first = taken.first;
+  }
+
   private async conductorOutOfUsage(
     message: string,
     agent: string | undefined,
@@ -5147,14 +5490,7 @@ ${left}
     resumeBefore: string | undefined,
   ): Promise<void> {
     const conductor = this.conductor;
-    if (taken) {
-      // Ahead of anything that arrived during the turn, so the order the human saw is the order the agent gets.
-      conductor.queue.unshift(...taken.items);
-      for (const line of [...taken.notices].reverse()) if (!conductor.notices.includes(line)) conductor.notices.unshift(line);
-      if (taken.fresh) conductor.fresh = true;
-      // The turn never happened.
-      conductor.first = taken.first;
-    }
+    if (taken) this.requeueTaken(taken);
     const session = conductor.session;
     conductor.resumeId = session?.sessionId ?? resumeBefore;
     conductor.session = undefined;
@@ -5224,7 +5560,7 @@ ${left}
     conductor.resumeId = undefined;
     conductor.first = true;
     this.resetGrowth();
-    conductor.queue.unshift({ from: "system", text: switchedAgentNote(from, to, await this.conductorSnapshot(8, conductor.queue)) });
+    conductor.queue.unshift(await this.snapshotItem((snapshot) => switchedAgentNote(from, to, snapshot), 8, conductor.queue));
     this.endConductorPause();
     conductor.limitNoted = false;
     conductor.humanTry = false;
@@ -5275,11 +5611,24 @@ ${left}
         taken = { items: [...items], notices, fresh: conductor.fresh, first: conductor.first };
         if (conductor.fresh) {
           // The human asked for a new conversation, so the old messages are not replayed.
-          items.unshift({ from: "system", text: newConversationNote(await this.conductorSnapshot(0, items)) });
+          items.unshift(await this.snapshotItem(newConversationNote, 0, items));
           conductor.fresh = false;
         }
         for (const text of notices) items.push({ from: "system", text });
-        const prompt = composeTurn(items, conductor.first);
+        // A snapshot already holds the standing rules; a first turn without one carries them after the brief.
+        const snapshots = items.flatMap((item) => (item.from === "system" && item.snapshot ? [item.rulesAt ?? 0] : []));
+        const snapshotted = snapshots.length > 0;
+        // A notice of a change the snapshot was read after would only repeat it. One from after the snapshot is kept: a
+        // snapshot put back by a limit or a clear keeps its old text, and the change reached nothing else.
+        const readAt = Math.max(...snapshots);
+        const given = snapshotted ? items.filter((item) => !(item.from === "system" && item.ruleNotice && (item.rulesAt ?? 0) <= readAt)) : items;
+        const prompt = composeTurn(await this.withWorkflowRules(given), conductor.first, conductor.first && !snapshotted ? await this.standingConductorText() : undefined);
+        // A clear that began while the rules' files were read: the turn is not sent, and what it took waits for the new conversation.
+        if (conductor.clearing) {
+          this.requeueTaken(taken);
+          taken = undefined;
+          break;
+        }
         conductor.first = false;
         conductor.text = "";
         conductor.turnHuman = items.findLast((item) => item.from === "human")?.text;
