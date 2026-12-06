@@ -159,6 +159,15 @@ test("chat, workers, cards and rules can all be driven through the API", async (
   assert.equal((await call("DELETE", `/v1/rules/${added.result.id}`)).status, 404);
   assert.match((await json(await call("POST", "/v1/rules", { text: "x", scope: "bogus" }))).error!, /invalid scope/);
 
+  const withWhen = await json(await call("POST", "/v1/rules", { text: "Use Tailwind", title: "UI style", doc: "docs/ui.md", when: { tags: ["frontend"], paths: ["gui/**"] }, kind: "instruction" }));
+  assert.deepEqual(withWhen.result.when, { tags: ["frontend"], paths: ["gui/**"] });
+  assert.deepEqual([withWhen.result.title, withWhen.result.doc], ["UI style", "docs/ui.md"]);
+  const refused = await call("POST", "/v1/rules", { text: "x", when: { tags: "x" } });
+  assert.equal(refused.status, 400);
+  assert.match((await json(refused)).error!, /tags/);
+  const noScope = await json(await call("POST", "/v1/rules", { text: "Everywhere" }));
+  assert.deepEqual(noScope.result.when, {});
+
   assert.equal((await json(await call("POST", `/v1/workers/${started.id}/stop`))).ok, true);
   assert.equal((await json(await call("GET", `/v1/workers/${started.id}`))).result.worker.state, "stopped");
   assert.equal((await call("GET", "/v1/nothing")).status, 404);

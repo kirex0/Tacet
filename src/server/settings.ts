@@ -10,7 +10,7 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import type { RuleWhen } from "../core/types.js";
 import { validateMcpEntry, type McpSources } from "../mcp/registry.js";
-import { parseScope } from "../rules/store.js";
+import { ruleInput } from "../rules/when.js";
 
 export type { McpSources };
 
@@ -23,7 +23,7 @@ export interface IssuerSettings {
   nameClaim?: string;                    // default "name"
   require?: ClaimRule[]; allowAnyUser?: boolean;
 }
-export interface StandardRule { text: string; scope?: string; when?: RuleWhen; kind: "instruction" | "routing"; agent?: string; model?: string }
+export interface StandardRule { text: string; title?: string; doc?: string; scope?: string; when?: RuleWhen; kind: "instruction" | "routing"; agent?: string; model?: string }
 export interface ServerSettings {
   publicUrl: string;   // no trailing slash
   origin: string;      // "https://example.com"
@@ -51,7 +51,7 @@ const TOP_LEVEL = ["publicUrl", "bind", "port", "additionalHosts", "allowedOrigi
 const AUTH_KEYS = ["issuers", "serverKeys", "login"];
 const ISSUER_KEYS = ["issuer", "audience", "audienceClaim", "jwksUri", "userClaim", "nameClaim", "require", "allowAnyUser"];
 const LOGIN_KEYS = ["issuer", "clientId", "clientSecretEnv", "clientSecretFile", "scopes"];
-const RULE_KEYS = ["text", "scope", "kind", "agent", "model"];
+const RULE_KEYS = ["text", "scope", "when", "title", "doc", "kind", "agent", "model"];
 const MCP_SOURCES: McpSources[] = ["all", "company-and-project", "company-only"];
 const DEFAULT_SCOPES = ["openid", "profile", "email"];
 const MIN_SECRET = 32;
@@ -430,21 +430,14 @@ function readRule(entry: unknown, where: string, problems: string[]): StandardRu
   }
   problems.push(...unknownKeys(`${where}.`, entry, RULE_KEYS));
   if (!isText(entry.text)) problems.push(`${where}.text is required`);
-  let scope = "all";
-  if (entry.scope !== undefined) {
-    try {
-      scope = parseScope(String(entry.scope));
-    } catch (error) {
-      problems.push(`${where}.scope: ${(error as Error).message}`);
-    }
-  }
-  let kind: StandardRule["kind"] = "instruction";
-  if (entry.kind !== undefined) {
-    if (entry.kind === "lesson") problems.push(`${where}.kind "lesson" is not allowed: lessons are learned by a project, not set by the server`);
-    else if (entry.kind === "instruction" || entry.kind === "routing") kind = entry.kind;
-    else problems.push(`${where}.kind must be "instruction" or "routing"`);
-  }
-  for (const key of ["agent", "model"] as const) if (entry[key] !== undefined && !isText(entry[key])) problems.push(`${where}.${key} must be a non-empty string`);
+  if (entry.kind === "lesson") problems.push(`${where}.kind "lesson" is not allowed: lessons are learned by a project, not set by the server`);
+  else if (entry.kind !== undefined && entry.kind !== "instruction" && entry.kind !== "routing") problems.push(`${where}.kind must be "instruction" or "routing"`);
   if (problems.length > before) return undefined;
-  return { text: entry.text as string, scope, kind, ...(entry.agent !== undefined ? { agent: entry.agent as string } : {}), ...(entry.model !== undefined ? { model: entry.model as string } : {}) };
+  try {
+    const { text, kind, when, title, doc, agent, model } = ruleInput(entry);
+    return { text, kind: kind as StandardRule["kind"], when, ...(title === undefined ? {} : { title }), ...(doc === undefined ? {} : { doc }), ...(agent === undefined ? {} : { agent }), ...(model === undefined ? {} : { model }) };
+  } catch (error) {
+    problems.push(`${where}: ${(error as Error).message}`);
+    return undefined;
+  }
 }

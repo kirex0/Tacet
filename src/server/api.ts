@@ -7,6 +7,7 @@ import type { Gateway } from "../gateway.js";
 import type { Principal } from "../providers/auth.js";
 import { HostedAuth } from "../providers/hosted-auth.js";
 import { COMPANY_RULE_FIXED } from "../rules/store.js";
+import { ruleInput } from "../rules/when.js";
 import { bearerFrom, cookieFrom, SESSION_COOKIE } from "./credentials.js";
 import { readJson, sendJson, type RouteHandler } from "./http.js";
 import { handleLogin, isLoginRoute } from "./login.js";
@@ -513,13 +514,11 @@ async function route(gateway: Gateway, req: IncomingMessage, res: ServerResponse
 /** The body POST and PUT /rules share. */
 async function ruleBody(req: IncomingMessage): Promise<RuleInput> {
   const body = await readJson(req);
-  return {
-    text: text(body.text, "text"),
-    scope: text(body.scope, "scope"),
-    kind: body.kind === "routing" ? "routing" : "instruction",
-    agent: typeof body.agent === "string" && body.agent ? body.agent : undefined,
-    model: typeof body.model === "string" && body.model ? body.model : undefined,
-  };
+  try {
+    return ruleInput(body);
+  } catch (error) {
+    throw new HttpError(400, (error as Error).message);
+  }
 }
 
 /** A query value that must be a positive whole number; absent is undefined, anything else is a 400 that names it. */

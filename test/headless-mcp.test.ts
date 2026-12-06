@@ -273,6 +273,13 @@ test("offers 18 tools, and 25 with --extended-tools, and none that would answer 
   for (const left of ["chat_block", "card_raise", "card_withdraw", "card_approve", "ledger_record", "ledger_read", "schedule_set", "schedule_list", "schedule_runs", "schedule_pause", "schedule_resume", "schedule_remove"]) {
     assert.ok(!all.includes(left), left);
   }
+  // rule_set takes the same fields as the conductor's own tool.
+  const ruleSet = ((await wide.request("tools/list")).result.tools as Array<{ name: string; description: string; inputSchema: { properties: Record<string, unknown>; required?: string[] } }>).find((t) => t.name === "rule_set")!;
+  for (const field of ["when", "title", "doc", "scope", "text", "kind"]) assert.ok(field in ruleSet.inputSchema.properties, field);
+  assert.ok(!ruleSet.inputSchema.required?.includes("scope"), "scope is optional");
+  assert.match(ruleSet.description, /when\.roles/);
+  const proposed = await wide.tool("rule_set", { text: "Use Tailwind", kind: "instruction", title: "UI style", when: { paths: ["gui/**"] } });
+  assert.equal(proposed.isError, false, proposed.text);
   // Arguments are checked before they reach the gateway, and the error names the field.
   const bad = await wide.tool("worker_wait", { timeout_seconds: 999 });
   assert.equal(bad.isError, true);

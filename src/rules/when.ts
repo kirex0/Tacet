@@ -1,5 +1,5 @@
 import { globMatches } from "../acceptance.js";
-import type { RuleRole, RuleWhen } from "../core/types.js";
+import type { RuleInput, RuleRole, RuleWhen } from "../core/types.js";
 
 export interface RuleTarget {
   role: RuleRole;
@@ -117,4 +117,46 @@ export function whenFits(when: RuleWhen, target: RuleTarget, options: { ignoreRo
     return files.some((f) => when.paths!.some((g) => globMatches(g, f))) ? "yes" : "no";
   }
   return "yes";
+}
+
+const nonEmpty = (value: unknown, field: string): string => {
+  if (typeof value !== "string" || !value.trim()) throw new Error(`${field} must be a non-empty string`);
+  return value.trim();
+};
+
+/** The one place the check on a rule's `doc` goes. For now any non-empty string will do. */
+function checkDoc(doc: string): string {
+  return doc;
+}
+
+/**
+ * Reads the fields of a rule that any caller can give: the conductor's tool, the HTTP API and the settings file.
+ * The `when` is the given one, the one an old `scope` stands for, or `{}`. A `kind` other than "routing" is an
+ * instruction: a lesson is never made here. Throws an Error that names the field at fault.
+ */
+export function ruleInput(body: Record<string, unknown>): RuleInput {
+  const optional = (field: "title" | "doc" | "agent" | "model"): string | undefined => {
+    if (body[field] === undefined) return undefined;
+    return nonEmpty(body[field], field);
+  };
+  const text = nonEmpty(body.text, "text");
+  let when: RuleWhen = {};
+  if (body.when !== undefined) when = parseWhen(body.when);
+  else if (body.scope !== undefined) {
+    if (typeof body.scope !== "string") throw new Error("scope must be a string");
+    when = whenFromScope(body.scope);
+  }
+  const title = optional("title");
+  const doc = optional("doc");
+  const agent = optional("agent");
+  const model = optional("model");
+  return {
+    text,
+    kind: body.kind === "routing" ? "routing" : "instruction",
+    when,
+    ...(title === undefined ? {} : { title }),
+    ...(doc === undefined ? {} : { doc: checkDoc(doc) }),
+    ...(agent === undefined ? {} : { agent }),
+    ...(model === undefined ? {} : { model }),
+  };
 }

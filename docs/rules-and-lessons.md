@@ -17,18 +17,38 @@ There are two kinds:
 
 A routing rule is one of the three ways a worker's model is chosen; see [Models](agents-and-models.md#models).
 
-## Rule scopes
+## When a rule applies
 
-A rule's scope says which workers it fits:
+A rule says when it applies with `when`. Each field is a list, and is optional. A rule applies when every field it gives fits, and any one entry of a field is enough. A rule with no `when` applies to every worker and reviewer.
 
-| Scope | Fits |
+| Field | Fits |
 | --- | --- |
-| `all` | Every worker |
-| `tag:<name>` | Workers the conductor tagged with that name, such as `tag:frontend` |
-| `agent:<name>` | Workers on that agent profile |
-| `phase:<name>` | Workers in that phase: `analysis`, `implementation` or `review` |
+| `roles` | Who the rule is for: `worker`, `reviewer` or `conductor`. Without it, a rule is for workers and reviewers. |
+| `tags` | Work the conductor tagged with one of these names, such as `frontend` |
+| `phases` | Work in one of these phases: `analysis`, `implementation` or `review` |
+| `agents` | Work on one of these agents, such as `kiro` |
+| `paths` | Work that changes a file matching one of these globs, such as `gui/**`. |
+| `commands` | Work started under one of these workflow commands, such as `ai-sdlc` |
 
-The conductor tags each worker, and names its phase, when it starts one.
+A rule can also have a `title`, a short name of up to 80 characters, and a `doc`, the file it comes from or is explained in.
+
+What you can say, and how it is stored:
+
+| You say | Stored as |
+| --- | --- |
+| "Use Tailwind classes, never inline styles" | `text`, `when: { paths: ["gui/**"] }` |
+| "UI follows our style guide" | `title: "UI style"`, `doc: "docs/ui-style.md"`, `when: { paths: ["gui/**", "**/*.css"] }` |
+| "Frontend implementation work goes to Codex" | routing, `when: { tags: ["frontend"], phases: ["implementation"] }` |
+| "Always have changes reviewed before merging" | `when: { roles: ["conductor"] }` |
+| "Flag any new dependency" | `when: { roles: ["reviewer"] }` |
+| "Work run under /ai-sdlc writes its plan to docs/plans" | `when: { commands: ["ai-sdlc"] }` |
+| "After /ai-sdlc finishes, offer a pull request" | `when: { roles: ["conductor"], commands: ["ai-sdlc"] }` |
+
+The conductor tags each worker, and names its phase, when it starts one. The card you confirm says where the rule applies, in a line such as "Applies to: reviewer; tags frontend, ui; files gui/\*\*".
+
+A routing rule applies to the work it routes whatever its `roles` say, since a worker's agent is chosen before anything else about it is settled. A routing rule with `commands` fits only a command the request names. A command that only the chosen agent's own `entry` supplies cannot route, because the agent is not chosen yet.
+
+The older scope strings still work, in chat, the API and the settings file: `all`, `tag:<name>`, `agent:<name>` and `phase:<name>` mean the same as a `when` with that one field. Give `when` and the scope is ignored.
 
 ## Managing rules
 

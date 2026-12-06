@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { parseWhen, scopeForOlder, whenFits, whenFromScope, type RuleTarget } from "../src/rules/when.js";
+import { whenSummary } from "../src/core/rule-label.js";
+import { parseWhen, ruleInput, scopeForOlder, whenFits, whenFromScope, type RuleTarget } from "../src/rules/when.js";
 
 const worker = (over: Partial<RuleTarget> = {}): RuleTarget => ({ role: "worker", tags: [], ...over });
 test("old scopes convert", () => {
@@ -48,4 +49,26 @@ test("a bad when is refused by name", () => {
   assert.throws(() => parseWhen({ tags: "frontend" }), /tags/);
   assert.throws(() => parseWhen({ roles: ["boss"] }), /roles/);
   assert.deepEqual(parseWhen({ tags: ["Frontend"], commands: ["/Review"], phases: [] }), { tags: ["frontend"], commands: ["review"] });
+});
+
+test("whenSummary says where a rule applies", () => {
+  assert.equal(whenSummary({}), "every worker and reviewer");
+  assert.equal(whenSummary({ roles: ["reviewer"], tags: ["frontend", "ui"], paths: ["gui/**"] }), "reviewer; tags frontend, ui; files gui/**");
+  assert.equal(
+    whenSummary({ roles: ["worker", "reviewer"], tags: ["a"], phases: ["review"], agents: ["kiro"], paths: ["x/**"], commands: ["ai-sdlc"] }),
+    "worker, reviewer; tags a; phases review; agents kiro; files x/**; commands ai-sdlc",
+  );
+});
+
+test("ruleInput reads a when, an old scope or neither, and names the field at fault", () => {
+  assert.deepEqual(ruleInput({ text: " Use it ", when: { tags: ["UI"] }, title: "T", doc: "docs/a.md" }), { text: "Use it", kind: "instruction", when: { tags: ["ui"] }, title: "T", doc: "docs/a.md" });
+  assert.deepEqual(ruleInput({ text: "x", scope: "tag:ui", kind: "routing", agent: "b" }), { text: "x", kind: "routing", when: { tags: ["ui"] }, agent: "b" });
+  assert.deepEqual(ruleInput({ text: "x", when: { phases: ["review"] }, scope: "tag:ui" }).when, { phases: ["review"] }, "when wins");
+  assert.deepEqual(ruleInput({ text: "x" }).when, {});
+  assert.equal(ruleInput({ text: "x", kind: "lesson" }).kind, "instruction", "a lesson is never made here");
+  assert.throws(() => ruleInput({ text: "x", when: { tags: "x" } }), /when\.tags/);
+  assert.throws(() => ruleInput({ text: "x", scope: "bogus" }), /invalid scope/);
+  assert.throws(() => ruleInput({ text: "  " }), /text/);
+  assert.throws(() => ruleInput({ text: "x", doc: " " }), /doc/);
+  assert.throws(() => ruleInput({ text: "x", title: 3 }), /title/);
 });

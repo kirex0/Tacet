@@ -38,6 +38,7 @@ import type {
   Review,
   Rule,
   RuleInput,
+  RuleWhen,
   ScheduleInfo,
   ScheduleRun,
   Stuck,
@@ -67,7 +68,9 @@ import { EnvSecrets, type SecretsProvider } from "./providers/secrets.js";
 import type { StorageProvider } from "./providers/storage.js";
 import { sendNotice, type NotifyOptions } from "./notify.js";
 import { resolveModel } from "./models.js";
-import { COMPANY_RULE_FIXED, parseScope, RuleStore } from "./rules/store.js";
+import { COMPANY_RULE_FIXED, RuleStore } from "./rules/store.js";
+import { ruleInput, whenFromScope } from "./rules/when.js";
+import { whenSummary } from "./core/rule-label.js";
 import { describeSchedule, isDue, nextDue, parseSchedule, ScheduleStore, type Schedule } from "./schedules.js";
 import { createApi } from "./server/api.js";
 import { startPublicServer, startToolServer, type ToolServer } from "./server/http.js";
@@ -1379,7 +1382,7 @@ export class Gateway {
         this.agentChoice.set(action.taskId, name);
         await this.options.storage.put("state", "agentChoice", Object.fromEntries(this.agentChoice));
         if (mode === "always") {
-          await this.addRule({ text: `Chosen on the agent card for ${action.taskId}`, scope: action.scope, kind: "routing", agent: name });
+          await this.addRule({ text: `Chosen on the agent card for ${action.taskId}`, when: whenFromScope(action.scope), kind: "routing", agent: name });
         }
         for (const pending of action.waiting) {
           try {
@@ -1413,24 +1416,30 @@ export class Gateway {
 
   /** Adds a rule directly. The conductor cannot call this; its proposals go through a card. */
   async addRule(rule: RuleInput, actor?: Actor): Promise<Rule> {
-    const saved = await this.rules.add({ ...rule, ...(rule.scope === undefined ? {} : { scope: parseScope(rule.scope) }) });
+    const saved = await this.rules.add(rule);
     this.emit({ type: "rule.changed", rules: this.rules.list(), ...by(actor) });
     return saved;
   }
 
   /** Edits a rule in place. Undefined when the id is unknown; a fixed rule throws, as in removeRule. */
   async updateRule(ruleId: string, rule: RuleInput, actor?: Actor): Promise<Rule | undefined> {
-    const saved = await this.rules.update(ruleId, { ...rule, ...(rule.scope === undefined ? {} : { scope: parseScope(rule.scope) }) });
+    const saved = await this.rules.update(ruleId, rule);
     if (saved) this.emit({ type: "rule.changed", rules: this.rules.list(), ...by(actor) });
     return saved;
   }
 
-  private describeRule(rule: Pick<Rule, "text" | "scope" | "kind" | "agent" | "model">): string {
-    const applies = rule.scope === "all" ? "every worker" : `workers matching ${rule.scope}`;
-    if (rule.kind === "instruction") return `Tell ${applies}: "${rule.text}"`;
-    if (rule.kind === "lesson") return `Remember for ${applies}: "${rule.text}"`;
-    const what = [rule.agent && `agent ${rule.agent}`, rule.model && `model ${rule.model}`].filter(Boolean).join(" and ");
-    return `Use ${what} for ${applies} (${rule.text})`;
+  private describeRule(rule: Pick<Rule, "text" | "title" | "doc" | "kind" | "agent" | "model"> & { when?: RuleWhen }): string {
+    const line =
+      rule.kind === "instruction"
+        ? `Tell the workers it applies to: "${rule.text}"`
+        : rule.kind === "lesson"
+          ? `Remember: "${rule.text}"`
+          : `Use ${[rule.agent && `agent ${rule.agent}`, rule.model && `model ${rule.model}`].filter(Boolean).join(" and ")} (${rule.text})`;
+    return [
+      rule.title ? `${rule.title}\n${line}` : line,
+      `Applies to: ${whenSummary(rule.when ?? {})}`,
+      ...(rule.doc ? [`Doc: ${rule.doc}`] : []),
+    ].join("\n");
   }
 
   // ---- budgets ------------------------------------------------------------
@@ -1504,7 +1513,7 @@ export class Gateway {
     // Before a card is raised or anything is created: a bad condition starts nothing.
     const accept = parseAccept(request.accept);
     const tags = request.tags ?? [];
-    const routing = this.rules.matching({ role: "worker", tags, phase: request.phase }, "routing");
+    const routing = this.rules.matching({ role: "worker", tags, phase: request.phase, command: request.command }, "routing");
     // A "hard" choice was made by the request or a standing rule. Anything else is a soft one that a model or workflow may move.
     const hard = request.profile ?? routing.find((r) => r.agent)?.agent;
     const soft = hard
@@ -1567,7 +1576,7 @@ export class Gateway {
       }
     }
     // Resolved before anything is created, so a name the agent does not know starts nothing.
-    const target = { role: "worker" as const, agent: profile!.agent, tags, phase: request.phase };
+    const target = { role: "worker" as const, agent: profile!.agent, tags, phase: request.phase, command: request.command };
     const requestedModel = request.model || (
       this.rules.matching(target, "routing").find((r) => r.model && (!r.agent || r.agent === profile!.name))?.model ??
       (request.reviewOf ? this.options.review?.model : undefined)
@@ -2664,14 +2673,9 @@ ${left}
         };
 
       case "rule_set": {
-        const kind = args.kind === "routing" ? "routing" : args.kind === "lesson" ? "lesson" : "instruction";
-        const rule = {
-          text: asString(args.text, "text"),
-          scope: parseScope(asString(args.scope, "scope")),
-          kind,
-          agent: optionalString(args.agent),
-          model: optionalString(args.model),
-        } satisfies RuleInput;
+        // ruleInput never makes a lesson; the tool may, and a lesson keeps the shorter limit.
+        const rule: RuleInput = { ...ruleInput(args), ...(args.kind === "lesson" ? { kind: "lesson" as const } : {}) };
+        const kind = rule.kind;
         if (kind === "routing" && !rule.agent && !rule.model) throw new Error("a routing rule needs an agent, a model, or both");
         if (rule.agent) this.profile(rule.agent);
         // A rule is a standing instruction, so only the human can make one active.
@@ -4203,7 +4207,7 @@ ${left}
     const text = asString(args.text, "text").replace(/\s+/g, " ");
     if (text.length > 400) throw new Error("a lesson is one sentence; this one is longer than 400 characters");
     const tag = optionalString(args.applies_to);
-    const scope = tag ? parseScope(tag.includes(":") ? tag : `tag:${tag}`) : "all";
+    const when = tag ? whenFromScope(tag.includes(":") ? tag : `tag:${tag}`) : {};
     const same = (other: string) => other.trim().toLowerCase() === text.toLowerCase();
     if (this.rules.list().some((r) => r.kind === "lesson" && same(r.text))) return { proposed: false, message: "That is already recorded. Carry on." };
     const asked = [...this.cards.values()].some((c) => {
@@ -4213,12 +4217,12 @@ ${left}
     if (asked) return { proposed: false, message: "The human has already been asked about that. Carry on." };
     if ((worker.lessons ?? 0) >= 3) return { proposed: false, message: "You have proposed three lessons already, which is the most one worker may. Put anything else in your report." };
     worker.lessons = (worker.lessons ?? 0) + 1;
-    const rule = { text, scope, kind: "lesson" } satisfies RuleInput;
+    const rule = { text, when, kind: "lesson" } satisfies RuleInput;
     this.raiseCard(
       {
         kind: "rule",
         title: "Remember this for future workers?",
-        body: `Worker ${worker.info.id} on ${worker.info.taskId} found out:\n\n"${text}"\n\nIf you keep it, ${scope === "all" ? "every later worker" : `later workers matching ${scope}`} is told this. You can also type it in your own words.`,
+        body: `Worker ${worker.info.id} on ${worker.info.taskId} found out:\n\n"${text}"\n\nIf you keep it, later work is told this. Applies to: ${whenSummary(when)}. You can also type it in your own words.`,
         options: [{ id: "accept", label: "Remember it" }, { id: "reject", label: "Don't" }],
         allowText: true,
         taskId: worker.info.taskId,
