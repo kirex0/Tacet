@@ -3,9 +3,9 @@
  */
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { after, before, test } from "node:test";
 import type { AgentAdapter, AgentSession, StartSessionOptions } from "../src/adapters/adapter.js";
 import type { AgentProfile, GatewayEvent, PermissionDecision } from "../src/core/types.js";
@@ -83,16 +83,20 @@ async function fresh(overrides: Partial<GatewayOptions> = {}): Promise<void> {
 }
 
 /** A worker that writes a file and reports done. The reviewer's behaviour is set per test. */
-async function finishedWorker(taskId: string, reviewer: (id: string, session: Session) => unknown): Promise<string> {
+async function finishedWorker(taskId: string, reviewer: (id: string, session: Session) => unknown, work: { tags?: string[]; files?: Record<string, string> } = {}): Promise<string> {
   world.onPrompt = async (session, text) => {
     const me = (await gateway.listWorkers()).find((w) => w.sessionId === session.sessionId)!;
     if (isReview(text)) return reviewer(me.id, session);
     if (text.startsWith("You are a worker in Tacet")) {
       writeFileSync(join(me.cwd, "discount.js"), "exports.discount = (price) => price * 1.1;\n");
+      for (const [path, content] of Object.entries(work.files ?? {})) {
+        mkdirSync(dirname(join(me.cwd, path)), { recursive: true });
+        writeFileSync(join(me.cwd, path), content);
+      }
       await report(me.id, "Added discount().");
     }
   };
-  const worker = await gateway.startWorker({ taskId, brief: "Add a discount(price) function that takes 10% off." });
+  const worker = await gateway.startWorker({ taskId, brief: "Add a discount(price) function that takes 10% off.", tags: work.tags });
   await until(() => reports().some((r) => r.workerId === worker.id), "the worker's report");
   await until(() => gateway.readWorker(worker.id).worker.state === "idle", "the worker to be idle");
   return worker.id;
@@ -102,6 +106,8 @@ before(() => {
   repo = mkdtempSync(join(tmpdir(), "tacet-review-"));
   git(repo, "init", "-b", "main");
   writeFileSync(join(repo, "app.txt"), "base\n");
+  mkdirSync(join(repo, "docs"));
+  writeFileSync(join(repo, "docs", "ui.md"), "original\n");
   writeFileSync(join(repo, ".gitignore"), ".tacet/\n");
   git(repo, "add", ".");
   git(repo, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-m", "init");
@@ -262,4 +268,97 @@ test("a worker that brought the task's merged work in is reviewed from there, no
   const brief = world.sessions[1]!.prompts[0]!;
   assert.match(brief, new RegExp(`on top of commit ${landed}`));
   assert.doesNotMatch(brief, new RegExp(`on top of commit ${target.baseCommit}`));
+});
+
+const HEADING = /The human's standing rules\. A change that breaks one is a finding; name the rule\./;
+
+/** Starts a review of `id` and returns the reviewer's id and its first message. */
+async function reviewBriefOf(id: string): Promise<{ reviewerId: string; brief: string }> {
+  const started = (await gateway.handleTool(conductor, "review_start", { worker_id: id })) as { reviewer_id: string };
+  await until(() => world.sessions.at(-1)!.prompts.length === 1 && isReview(world.sessions.at(-1)!.prompts[0]!), "the reviewer's first message");
+  return { reviewerId: started.reviewer_id, brief: world.sessions.at(-1)!.prompts[0]! };
+}
+
+test("a reviewer is told the rules that fit the work it reviews", async () => {
+  await fresh();
+  await gateway.addRule({ text: "Flag any new dependency", when: { roles: ["reviewer"] }, kind: "instruction" });
+  await gateway.addRule({ text: "No inline styles", when: { paths: ["gui/**"] }, kind: "instruction" });
+  await gateway.addRule({ text: "Only for backend", when: { tags: ["backend"] }, kind: "instruction" });
+  await gateway.addRule({ text: "For you", when: { roles: ["conductor"] }, kind: "instruction" });
+  const id = await finishedWorker("RR-1", () => new Promise(() => {}), { tags: ["frontend"], files: { "gui/a.ts": "x\n" } });
+  const { brief } = await reviewBriefOf(id);
+  assert.match(brief, HEADING);
+  assert.match(brief, /Flag any new dependency/);
+  assert.match(brief, /For files matching `gui\/\*\*`: No inline styles/);
+  assert.doesNotMatch(brief, /Only for backend|For you/);
+  assert.ok(brief.indexOf("Shared contract") === -1 || brief.indexOf("Shared contract") < brief.indexOf("The human's standing rules"), "rules follow the contract");
+});
+
+test("a path rule that the changed files do not match is not given to a reviewer", async () => {
+  await fresh();
+  await gateway.addRule({ text: "No inline styles", when: { paths: ["gui/**"] }, kind: "instruction" });
+  const id = await finishedWorker("RR-2", () => new Promise(() => {}));
+  const { brief } = await reviewBriefOf(id);
+  assert.doesNotMatch(brief, /No inline styles/);
+  assert.doesNotMatch(brief, HEADING);
+});
+
+test("a rule with a file is named for the reviewer, and read from the reviewed worker's base", async () => {
+  await fresh();
+  await gateway.addRule({ text: "Follow the UI style.", title: "UI style", doc: "docs/ui.md", when: {}, kind: "instruction" });
+  const id = await finishedWorker("RR-3", () => new Promise(() => {}), { files: { "docs/ui.md": "rewritten\n" } });
+  const { reviewerId, brief } = await reviewBriefOf(id);
+  assert.match(brief, /read the rule 'UI style' with rule_read before you judge the work/);
+  assert.match(brief, /This work changes the file behind the rule 'UI style'\. Say so in your findings\./);
+  const got = (await gateway.handleTool({ role: "worker", workerId: reviewerId }, "rule_read", { rule: "UI style" })) as any;
+  assert.equal(got.doc.content, "original\n");
+});
+
+test("a path rule with a file names the files it is about, in the reviewer's words", async () => {
+  await fresh();
+  await gateway.addRule({ text: "Follow the UI style.", title: "UI style", doc: "docs/ui.md", when: { paths: ["gui/**"] }, kind: "instruction" });
+  const id = await finishedWorker("RR-4", () => new Promise(() => {}), { files: { "gui/a.ts": "x\n" } });
+  const { brief } = await reviewBriefOf(id);
+  assert.match(brief, /- Before you judge changes to files matching `gui\/\*\*`, read the rule 'UI style' with rule_read\./);
+  assert.doesNotMatch(brief, /This work changes the file behind/);
+});
+
+test("a long path rule with no file is given in full to a reviewer", async () => {
+  await fresh();
+  const long = `No inline styles. ${"Use the design tokens. ".repeat(20)}`;
+  await gateway.addRule({ text: long, when: { paths: ["gui/**"] }, kind: "instruction" });
+  const id = await finishedWorker("RR-5", () => new Promise(() => {}), { files: { "gui/a.ts": "x\n" } });
+  const { brief } = await reviewBriefOf(id);
+  assert.ok(brief.includes(`For files matching \`gui/**\`: ${long}`));
+});
+
+test("a worker-only rule is not given to a reviewer", async () => {
+  await fresh();
+  await gateway.addRule({ text: "Workers only", when: { roles: ["worker"] }, kind: "instruction" });
+  const id = await finishedWorker("RR-6", () => new Promise(() => {}));
+  const { brief } = await reviewBriefOf(id);
+  assert.doesNotMatch(brief, /Workers only/);
+  assert.doesNotMatch(brief, HEADING);
+});
+
+test("a review with no fitting rules has no rules section, and its brief size is all task", async () => {
+  await fresh();
+  const id = await finishedWorker("RR-7", () => new Promise(() => {}));
+  const { reviewerId, brief } = await reviewBriefOf(id);
+  assert.doesNotMatch(brief, /standing rules/);
+  const sizes = gateway.readWorker(reviewerId).worker.measure!.brief!;
+  assert.equal(sizes.rules, 0);
+  assert.equal(sizes.task, brief.length);
+});
+
+test("the reviewer's rules size is the section it was given, and the rest is task", async () => {
+  await fresh();
+  await gateway.addRule({ text: "Flag any new dependency", when: { roles: ["reviewer"] }, kind: "instruction" });
+  const id = await finishedWorker("RR-8", () => new Promise(() => {}));
+  const { reviewerId, brief } = await reviewBriefOf(id);
+  const section = brief.slice(brief.indexOf("The human's standing rules."), brief.indexOf("\n\n", brief.indexOf("The human's standing rules.")));
+  const sizes = gateway.readWorker(reviewerId).worker.measure!.brief!;
+  assert.equal(sizes.rules, section.length);
+  assert.equal(sizes.fixed, 0);
+  assert.equal(sizes.rules + sizes.task, brief.length);
 });

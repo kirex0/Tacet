@@ -69,7 +69,7 @@ import type { StorageProvider } from "./providers/storage.js";
 import { sendNotice, type NotifyOptions } from "./notify.js";
 import { resolveModel } from "./models.js";
 import { DOC_LIMIT, findRule, parseDoc, readRuleDoc, ruleName } from "./rules/doc.js";
-import { changedDocLine, planDelivery, pointedPathRules, ruleFixRequest, rulesWithChangedDoc, unreadPathRules, workerRulesSection } from "./rules/deliver.js";
+import { changedDocLine, planDelivery, pointedPathRules, ruleFixRequest, rulesWithChangedDoc, reviewerRulesSection, unreadPathRules, workerRulesSection } from "./rules/deliver.js";
 import { COMPANY_RULE_FIXED, RuleStore } from "./rules/store.js";
 import { ruleInput, whenFromScope } from "./rules/when.js";
 import { whenSummary } from "./core/rule-label.js";
@@ -245,6 +245,8 @@ export interface StartWorkerRequest {
   cwd?: string;
   /** Send the brief exactly as given, without the worker contract. */
   rawBrief?: boolean;
+  /** Builds the brief once the agent is chosen and the workspace is known; its result is used in place of `brief`. */
+  briefFor?: (profile: AgentProfile) => string;
   /** Run one of the agent's own workflows: a slash command, with the brief as its arguments. */
   command?: string;
   /** This worker reviews the changes of that one. */
@@ -1641,7 +1643,8 @@ export class Gateway {
       ...(pointed.length > 0 ? { rulesPointed: pointed } : {}),
     };
     // A handover goes after the brief the first agent was given, which stays as the task's own text in `info.brief`.
-    const text = request.continueOf ? `${request.brief}\n\n${request.continueOf.handover}` : request.brief;
+    const given = request.briefFor ? request.briefFor(chosen) : request.brief;
+    const text = request.continueOf ? `${given}\n\n${request.continueOf.handover}` : given;
     const extras = { rules: rulesText, contract: this.ledger.get(request.taskId)?.contract, lessons, mcp: mcp.servers, mcpLeft: mcp.left };
     const brief = request.rawBrief
       ? text
@@ -4569,9 +4572,27 @@ ${left}
     const mcp = this.resolveMcp(info.tags ?? [], options.mcp ?? []);
     // The reviewer is told to diff against the same base the file lists use, so it is not shown other workers' merged work as this worker's.
     const base = info.branch && info.baseCommit ? await workerBase(this.options.projectRoot, { ...info, branch: info.branch }).catch(() => info.baseCommit) : info.baseCommit;
+    const contract = this.ledger.get(info.taskId)?.contract;
+    const reviewed = await this.changedFilesOf(info);
+    const tags = info.tags ?? [];
+    // The rules depend on the reviewer's own agent, so they are chosen once it is known.
+    let given: { brief: string; rules?: string } | undefined;
+    const briefFor = (profile: AgentProfile): string => {
+      const target = { role: "reviewer" as const, agent: profile.agent, tags, phase: info.phase, command: info.command, ...(reviewed.files ? { changedFiles: reviewed.files } : {}) };
+      const fitting = this.rules.matching(target, "instruction");
+      // Without the changed files, the rules that wait on them are given too, with their condition.
+      const waiting = this.rules.pathRules(target);
+      const deliveries = planDelivery(fitting, waiting, { loads: profile.loads ?? [], exists: (path) => regularFileIn(info.cwd, path) });
+      const changedDocs = reviewed.files ? rulesWithChangedDoc(deliveries.map((d) => d.rule), reviewed.files) : [];
+      const rules = reviewerRulesSection(deliveries, changedDocs);
+      const brief = reviewBrief({ ...info, baseCommit: base }, { focus: options.focus, contract, rules, mcp: mcp.servers, mcpLeft: mcp.left });
+      given = { brief, rules };
+      return brief;
+    };
     const outcome = await this.requestWorker({
       taskId: info.taskId,
-      brief: reviewBrief({ ...info, baseCommit: base }, { focus: options.focus, contract: this.ledger.get(info.taskId)?.contract, mcp: mcp.servers, mcpLeft: mcp.left }),
+      brief: reviewBrief({ ...info, baseCommit: base }, { focus: options.focus, contract, mcp: mcp.servers, mcpLeft: mcp.left }),
+      briefFor,
       mcp: options.mcp,
       rawBrief: true,
       cwd: info.cwd,
@@ -4582,6 +4603,11 @@ ${left}
       model: options.model,
       scheduleRun: options.scheduleRun,
     });
+    const started = "worker" in outcome && given ? this.live.get(outcome.worker.id) : undefined;
+    if (started && given) {
+      started.info.measure = { ...started.info.measure, brief: measureBrief(given.brief, { rules: given.rules, task: given.rules ? given.brief.replace(given.rules, "") : given.brief }) };
+      void this.saveWorker(started);
+    }
     if ("worker" in outcome) this.setReview(target, { status: "running", by: outcome.worker.id, agent: outcome.worker.agent, at: now() });
     return outcome;
   }

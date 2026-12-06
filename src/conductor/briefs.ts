@@ -194,7 +194,7 @@ You have two tools from the "tacet-worker" MCP server:
 }
 
 /** The whole first message of a reviewer. It gets no other context, on purpose. */
-export function reviewBrief(target: Pick<WorkerInfo, "id" | "taskId" | "baseCommit" | "brief">, extras: McpBriefExtras & { focus?: string; contract?: string } = {}): string {
+export function reviewBrief(target: Pick<WorkerInfo, "id" | "taskId" | "baseCommit" | "brief">, extras: McpBriefExtras & { focus?: string; contract?: string; rules?: string } = {}): string {
   const base = target.baseCommit ?? "HEAD";
   const parts = [
     `You are a reviewer in Tacet. Another agent has just finished work on task ${target.taskId} and says it is done. You have not seen its conversation and you owe it nothing. Your job is to find what is wrong with the work before it is merged.`,
@@ -204,6 +204,7 @@ export function reviewBrief(target: Pick<WorkerInfo, "id" | "taskId" | "baseComm
     `What the work was meant to do:\n${target.brief ?? "Not recorded. Work out the intent from the changes, and say that you had to."}`,
   ];
   if (extras.contract) parts.push(`Shared contract for the task. The work must keep to it:\n${extras.contract}`);
+  if (extras.rules) parts.push(extras.rules);
   if (extras.focus) parts.push(`The conductor asks you to look especially at:\n${extras.focus}`);
   const mcp = mcpNote(extras);
   if (mcp) parts.push(mcp);

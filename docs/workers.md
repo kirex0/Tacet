@@ -160,6 +160,7 @@ Running workers are compared once a minute and at the end of every turn. Work th
 Checks show that work runs. A review asks whether it is right. The conductor can have a second agent review a worker's finished changes before they are merged.
 
 - The reviewer starts with none of the first worker's conversation. It is told what the work was meant to do, reads the changes cold, and looks for what is wrong.
+- It is also told the standing rules that fit the work, matched against the files the worker changed, under "The human's standing rules. A change that breaks one is a finding; name the rule." See [Reviewers](rules-and-lessons.md#reviewers).
 - Its report begins with a verdict, `approve` or `request changes`, followed by findings with file and line.
 - On `request changes` the conductor sends the findings back to the original worker and has the result reviewed again.
 - A review is of the changes as they were. If the worker changes them afterwards, the review no longer counts.

@@ -49,6 +49,27 @@ export function workerRulesSection(deliveries: Delivery[]): string | undefined {
   return deliveries.length > 0 ? `Standing rules from the human. Follow them:\n${deliveries.map(deliveryLine).join("\n")}` : undefined;
 }
 
+export const REVIEWER_RULES_HEADING = "The human's standing rules. A change that breaks one is a finding; name the rule.";
+
+function reviewerLine(d: Delivery): string {
+  const name = ruleName(d.rule);
+  const paths = d.rule.when.paths ?? [];
+  if (d.rule.doc === undefined) return paths.length > 0 ? `- For files matching ${globs(paths)}: ${d.rule.text}` : `- ${d.rule.text}`;
+  if (d.how === "pointer" && d.loaded) return deliveryLine(d);
+  if (paths.length > 0) return `- Before you judge changes to files matching ${globs(paths)}, read the rule '${name}' with rule_read.`;
+  return `- You must read the rule '${name}' with rule_read before you judge the work.`;
+}
+
+/**
+ * The standing-rules section of a reviewer's brief, or undefined when there are none. A rule without a file is written out
+ * whatever its length; one with a file is named for the reviewer to read. `changedDocs` are the rules whose file the work changed.
+ */
+export function reviewerRulesSection(deliveries: Delivery[], changedDocs: Rule[]): string | undefined {
+  if (deliveries.length === 0) return undefined;
+  const lines = [...deliveries.map(reviewerLine), ...changedDocs.map((rule) => `This work changes the file behind the rule '${ruleName(rule)}'. Say so in your findings.`)];
+  return `${REVIEWER_RULES_HEADING}\n${lines.join("\n")}`;
+}
+
 /** The ids a worker can be sent back for: rules it was pointed at for some files, that its agent does not load by itself. */
 export function pointedPathRules(deliveries: Delivery[]): string[] {
   return deliveries.filter((d) => d.how === "pointer" && !d.loaded && (d.rule.when.paths?.length ?? 0) > 0).map((d) => d.rule.id);
