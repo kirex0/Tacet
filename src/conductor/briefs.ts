@@ -282,7 +282,8 @@ export type Inbound =
   /** `run`: the schedule run this belongs to, so the turn that consumes it is counted as that run. */
   /** `kind`, `workerId` and `taskId` are for a headless gateway's inbox, which cannot parse `text`; native rendering ignores them. */
   /** `snapshot`: the text carries a snapshot, which holds the conductor's standing rules, so the turn does not repeat them. */
-  | { from: "system"; kind?: SystemKind; workerId?: string; taskId?: string; text: string; run?: string; snapshot?: true };
+  /** `ruleNotice`: the text says a standing rule for the conductor was added, changed or removed; a turn with a snapshot leaves it out. */
+  | { from: "system"; kind?: SystemKind; workerId?: string; taskId?: string; text: string; run?: string; snapshot?: true; ruleNotice?: true };
 
 export type SystemKind = "overlap" | "pr_update" | "card_resolved" | "land" | "system";
 

@@ -1491,11 +1491,11 @@ export class Gateway {
     const is = after !== undefined && isStandingConductorRule(after);
     if ((!was && !is) || !this.conductorHasConversation()) return;
     if (!is) {
-      this.toConductor({ from: "system", text: `A standing rule for you was removed: ${ruleName(before!)}` });
+      this.toConductor({ from: "system", text: `A standing rule for you was removed: ${ruleName(before!)}`, ruleNotice: true });
       return;
     }
     const block = await this.conductorRulesFor([after!]);
-    this.toConductor({ from: "system", text: `A standing rule for you was ${was ? "changed" : "added"}: ${ruleName(after!)}\n\n${block}` });
+    this.toConductor({ from: "system", text: `A standing rule for you was ${was ? "changed" : "added"}: ${ruleName(after!)}\n\n${block}`, ruleNotice: true });
   }
 
   /** The conductor's rules written out, each with its file read from the project folder. */
@@ -5577,7 +5577,9 @@ ${left}
         for (const text of notices) items.push({ from: "system", text });
         // A snapshot already holds the standing rules; a first turn without one carries them after the brief.
         const snapshotted = items.some((item) => item.from === "system" && item.snapshot);
-        const prompt = composeTurn(await this.withWorkflowRules(items), conductor.first, conductor.first && !snapshotted ? await this.standingConductorText() : undefined);
+        // The snapshot holds the rules as they are now, so a notice that one changed, waiting from before the new session, would only repeat it.
+        const given = snapshotted ? items.filter((item) => !(item.from === "system" && item.ruleNotice)) : items;
+        const prompt = composeTurn(await this.withWorkflowRules(given), conductor.first, conductor.first && !snapshotted ? await this.standingConductorText() : undefined);
         // A clear that began while the rules' files were read: the turn is not sent, and what it took waits for the new conversation.
         if (conductor.clearing) {
           this.requeueTaken(taken);
