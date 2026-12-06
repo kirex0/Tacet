@@ -18,7 +18,11 @@ function whenOf(entry: { when?: unknown; scope?: unknown }): RuleWhen {
   throw new Error("it has neither when nor scope");
 }
 
-function checked(rule: { text: string; title?: string; kind: Rule["kind"] }): string | undefined {
+/**
+ * Checks a rule's lengths, throwing with the reason when one is over its limit, and returns its title as it is kept.
+ * Used when a rule is saved, and before a proposed rule is shown to the human, so a rule that could not be saved is never put to them.
+ */
+export function checkRuleLimits(rule: { text: string; title?: string; kind: Rule["kind"] }): string | undefined {
   const limit = rule.kind === "lesson" ? LESSON_LIMIT : TEXT_LIMIT;
   if (typeof rule.text !== "string") throw new Error("text must be a string");
   if (rule.text.length > limit) throw new Error(`text is over ${limit.toLocaleString("en-US")} characters`);
@@ -79,7 +83,7 @@ export class RuleStore {
       try {
         const { when: _when, scope: _scope, ...rest } = rule;
         const when = whenOf(rule);
-        const title = checked(rule);
+        const title = checkRuleLimits(rule);
         this.fixed.push({ ...rest, ...(title === undefined ? {} : { title }), when, scope: scopeForOlder({ when }), id, createdAt, source: "company" });
       } catch (error) {
         this.problems.push(`rule ${id} skipped: ${(error as Error).message}`);
@@ -120,7 +124,7 @@ export class RuleStore {
 
   async add(rule: RuleInput): Promise<Rule> {
     const { source: _ignored, when: _when, scope: _scope, ...own } = rule;
-    const title = checked(rule);
+    const title = checkRuleLimits(rule);
     const when = rule.when === undefined && rule.scope === undefined ? {} : whenOf(rule);
     const saved: Rule = { ...own, ...(title === undefined ? {} : { title }), when, scope: scopeForOlder({ when }), id: randomUUID().slice(0, 6), createdAt: new Date().toISOString() };
     if (title === undefined) delete saved.title;
@@ -138,7 +142,7 @@ export class RuleStore {
     const { source: _ignored, when: _when, scope: _scope, ...own } = rule;
     // The edit form knows instructions and routing only. A lesson whose words are edited is still a lesson.
     const kind = current.kind === "lesson" && own.kind === "instruction" ? "lesson" : own.kind;
-    const title = checked({ ...rule, kind });
+    const title = checkRuleLimits({ ...rule, kind });
     const when = rule.when === undefined && rule.scope === undefined ? {} : whenOf(rule);
     // Fields this version does not know stay; the ones a caller can set are replaced.
     const { text: _t, title: _ti, doc: _d, agent: _a, model: _m, ...unknown } = current;

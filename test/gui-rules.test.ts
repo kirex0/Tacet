@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Rule } from "../src/core/types.js";
-import { canRemoveRule, listField, ruleLabel, whenFromForm } from "../gui/src/rules.js";
+import { canRemoveRule, emptyRuleForm, listField, ruleFormValues, ruleLabel, whenFromForm } from "../gui/src/rules.js";
 
 const rule = (extra: Partial<Rule> = {}): Rule => ({ id: "r1", text: "Use the design system", when: {}, scope: "all", kind: "instruction", createdAt: "2026-11-24T10:00:00.000Z", ...extra });
 
@@ -33,4 +33,35 @@ test("a form's fields become a when", () => {
 test("a comma-separated field drops blanks", () => {
   assert.deepEqual(listField("a, b ,, c"), ["a", "b", "c"]);
   assert.deepEqual(listField(" "), []);
+});
+
+test("the form after a rule is added is empty, with workers and reviewers ticked", () => {
+  assert.deepEqual(emptyRuleForm(), {
+    text: "",
+    title: "",
+    doc: "",
+    roles: ["worker", "reviewer"],
+    tags: "",
+    phases: "",
+    agents: "",
+    paths: "",
+    commands: "",
+    agent: "",
+    model: "",
+  });
+  const edited: Rule = {
+    id: "r1",
+    text: "Follow the UI style.",
+    title: "UI style",
+    doc: "docs/ui.md",
+    when: { roles: ["conductor"], tags: ["frontend", "gui"], phases: ["review"], agents: ["kiro"], paths: ["gui/**"], commands: ["sdlc"] },
+    scope: "all",
+    kind: "instruction",
+    createdAt: "2026-01-01T00:00:00Z",
+  };
+  const form = ruleFormValues(edited);
+  assert.equal(form.tags, "frontend, gui");
+  assert.deepEqual(form.roles, ["conductor"]);
+  assert.deepEqual(whenFromForm(form), edited.when, "a rule's form gives its when back");
+  assert.notDeepEqual(emptyRuleForm(), form);
 });

@@ -290,7 +290,7 @@ export interface Rule {
   text: string;
   /** Short name, up to 80 characters. */
   title?: string;
-  /** Where the rule came from or a longer explanation; kept as given. */
+  /** A file in the project, as a relative path, read as the rule's full text. */
   doc?: string;
   /** When the rule applies. */
   when: RuleWhen;

@@ -367,6 +367,8 @@ test("a snapshot keeps the conductor's rules when it is over its limit", async (
   assert.match(snapshot, /older ledger tasks were left out/, "the snapshot was over its limit");
   assert.match(snapshot, /Standing rules from the human for you\. Follow them:\nRule '[^']+':\nAlways have changes reviewed before merging\./);
   assert.ok(snapshot.indexOf("Always have changes reviewed") < snapshot.indexOf("Tasks in your ledger"));
+  assert.equal(prompt.split("Always have changes reviewed before merging.").length - 1, 1, "the rules are in the whole prompt once, in the snapshot");
+  assert.equal(prompt.split("Standing rules from the human for you. Follow them:").length - 1, 1);
   await gateway.shutdown();
 });
 

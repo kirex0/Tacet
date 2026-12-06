@@ -70,7 +70,7 @@ import { sendNotice, type NotifyOptions } from "./notify.js";
 import { resolveModel } from "./models.js";
 import { DOC_LIMIT, findRule, parseDoc, readRuleDoc, ruleName } from "./rules/doc.js";
 import { changedDocLine, planDelivery, pointedPathRules, ruleFixRequest, rulesWithChangedDoc, reviewerRulesSection, unreadPathRules, workerRulesSection } from "./rules/deliver.js";
-import { COMPANY_RULE_FIXED, RuleStore } from "./rules/store.js";
+import { checkRuleLimits, COMPANY_RULE_FIXED, RuleStore } from "./rules/store.js";
 import { commandConductorRules, conductorCommands, conductorRulesText, isStandingConductorRule, standingConductorRules } from "./rules/conductor.js";
 import { ruleInput, whenFromScope } from "./rules/when.js";
 import { whenSummary } from "./core/rule-label.js";
@@ -1414,14 +1414,23 @@ export class Gateway {
         if (mode === "always") {
           await this.addRule({ text: `Chosen on the agent card for ${action.taskId}`, when: whenFromScope(action.scope), kind: "routing", agent: name });
         }
+        const commands = new Set<string>();
         for (const pending of action.waiting) {
           try {
-            await this.requestWorker({ ...pending, profile: name });
+            const outcome = await this.requestWorker({ ...pending, profile: name });
+            if ("worker" in outcome && outcome.worker.command) commands.add(outcome.worker.command.trim().replace(/^\/+/, ""));
           } catch (error) {
             this.toConductor({ from: "system", kind: "system", text: `Could not start the worker for ${pending.taskId}: ${(error as Error).message}` });
           }
         }
-        this.toConductor({ from: "system", kind: "card_resolved", taskId: action.taskId, run: card.scheduleRun, text: `The human chose ${name} for task ${action.taskId}; ${action.waiting.length} worker(s) started.` });
+        // What worker_start would have returned as rules_for_this_workflow, had it not waited on this card.
+        const sections: string[] = [];
+        for (const command of commands) {
+          const text = await this.workflowConductorText(command);
+          if (text) sections.push(`${workflowRulesHeading(command)}\n${text}`);
+        }
+        const chose = `The human chose ${name} for task ${action.taskId}; ${action.waiting.length} worker(s) started.`;
+        this.toConductor({ from: "system", kind: "card_resolved", taskId: action.taskId, run: card.scheduleRun, text: [chose, ...sections].join("\n\n") });
         return;
       }
     }
@@ -2812,6 +2821,8 @@ ${left}
         const kind = rule.kind;
         if (kind === "routing" && !rule.agent && !rule.model) throw new Error("a routing rule needs an agent, a model, or both");
         if (rule.agent) this.profile(rule.agent);
+        // Refused here, not when the human accepts the card, so the conductor hears why.
+        checkRuleLimits(rule);
         // A rule is a standing instruction, so only the human can make one active.
         const card = this.raiseCard(
           {
@@ -4705,7 +4716,9 @@ ${left}
       const fitting = this.rules.matching(target, "instruction");
       // Without the changed files, the rules that wait on them are given too, with their condition.
       const waiting = this.rules.pathRules(target);
-      const deliveries = planDelivery(fitting, waiting, { loads: profile.loads ?? [], exists: (path) => regularFileIn(info.cwd, path) });
+      // A rule's file the work changed is not one the reviewer's agent has as the rule: it would load the worker's own edit.
+      const exists = (path: string) => !(reviewed.files ?? []).includes(path) && regularFileIn(info.cwd, path);
+      const deliveries = planDelivery(fitting, waiting, { loads: profile.loads ?? [], exists });
       // Any rule's file counts, whoever the rule is for: the reviewer is told even when the rule itself is not given to it.
       const changedDocs = reviewed.files ? rulesWithChangedDoc(this.rules.list(), reviewed.files) : [];
       const rules = reviewerRulesSection(deliveries, changedDocs);
@@ -5320,7 +5333,7 @@ ${left}
     // A failure to close is not a reason to keep the long session, as with a clear.
     await old?.close().catch(() => {});
     if (conductor.clearing) return;
-    conductor.queue.unshift({ from: "system", text: rolloverNote(await this.conductorSnapshot(8, conductor.queue)) });
+    conductor.queue.unshift({ from: "system", text: rolloverNote(await this.conductorSnapshot(8, conductor.queue)), snapshot: true });
     // Saved before the new session opens, so a restart from here on cannot resume the old one.
     await this.saveConductor();
     this.emit({ type: "conductor.rollover", turns, reason });
@@ -5391,7 +5404,7 @@ ${left}
       if (!session) {
         // The earlier conversation is gone, so the new conductor is given where things stand.
         this.resetGrowth();
-        this.conductor.queue.unshift({ from: "system", text: lostConversationNote(await this.conductorSnapshot(8, this.conductor.queue)) });
+        this.conductor.queue.unshift({ from: "system", text: lostConversationNote(await this.conductorSnapshot(8, this.conductor.queue)), snapshot: true });
       }
     } else {
       this.conductor.first = true;
@@ -5500,7 +5513,7 @@ ${left}
     conductor.resumeId = undefined;
     conductor.first = true;
     this.resetGrowth();
-    conductor.queue.unshift({ from: "system", text: switchedAgentNote(from, to, await this.conductorSnapshot(8, conductor.queue)) });
+    conductor.queue.unshift({ from: "system", text: switchedAgentNote(from, to, await this.conductorSnapshot(8, conductor.queue)), snapshot: true });
     this.endConductorPause();
     conductor.limitNoted = false;
     conductor.humanTry = false;
@@ -5551,11 +5564,13 @@ ${left}
         taken = { items: [...items], notices, fresh: conductor.fresh, first: conductor.first };
         if (conductor.fresh) {
           // The human asked for a new conversation, so the old messages are not replayed.
-          items.unshift({ from: "system", text: newConversationNote(await this.conductorSnapshot(0, items)) });
+          items.unshift({ from: "system", text: newConversationNote(await this.conductorSnapshot(0, items)), snapshot: true });
           conductor.fresh = false;
         }
         for (const text of notices) items.push({ from: "system", text });
-        const prompt = composeTurn(await this.withWorkflowRules(items), conductor.first, conductor.first ? await this.standingConductorText() : undefined);
+        // A snapshot already holds the standing rules; a first turn without one carries them after the brief.
+        const snapshotted = items.some((item) => item.from === "system" && item.snapshot);
+        const prompt = composeTurn(await this.withWorkflowRules(items), conductor.first, conductor.first && !snapshotted ? await this.standingConductorText() : undefined);
         conductor.first = false;
         conductor.text = "";
         conductor.turnHuman = items.findLast((item) => item.from === "human")?.text;

@@ -24,7 +24,7 @@ Agents:
 - When the human asks to move a worker's work to another agent, stop the worker, then call worker_handoff with that profile.
 
 Standing rules:
-- rule_set(text, kind, when?, title?, doc?, agent?, model?): propose a standing rule. Use it when the human states something that should apply from now on. when says where it applies and may give roles, tags, phases, agents, paths and commands; leave it out for every worker and reviewer. when.roles says whether it is for workers, reviewers or you. when.paths lists globs for the files a worker changed, so the rule applies once those are known. when.commands names a workflow command, so the rule applies to work started under it. The older scope string ("all", "tag:<name>", "agent:<name>" or "phase:<name>") still works in place of when. kind "instruction" is text added to matching workers' briefs. kind "routing" picks the agent profile and/or model for matching workers. The human confirms each rule on a card; it is not active until they do.
+- rule_set(text, kind, when?, title?, doc?, agent?, model?): propose a standing rule. Use it when the human states something that should apply from now on. when says where it applies and may give roles, tags, phases, agents, paths and commands; leave it out for every worker and reviewer. when.roles says whether it is for workers, reviewers or you. when.paths lists globs for the files a worker changed, so the rule applies once those are known. when.commands names a workflow command, so the rule applies to work started under it. doc is a file in the project, as a relative path, read as the rule's full text; text then says in short what it covers. The older scope string ("all", "tag:<name>", "agent:<name>" or "phase:<name>") still works in place of when. kind "instruction" is text added to matching workers' briefs. kind "routing" picks the agent profile and/or model for matching workers. The human confirms each rule on a card; it is not active until they do.
 - rule_list(), rule_remove(rule_id).
 You never need to repeat rules in a brief or to a reviewer. Tacet gives matching rules to every worker and reviewer itself. Rules for you arrive under 'Standing rules from the human for you', and a workflow's rules arrive when it is run.
 - Lessons are rules of kind "lesson": facts about the project that a worker found out, such as how the tests are really run. Workers propose them, the human confirms each on a card, and Tacet gives them to later workers. When the human tells you something of that sort to remember, record it with rule_set and kind "lesson". They appear in rule_list and are removed with rule_remove.
@@ -281,7 +281,8 @@ export type Inbound =
   | { from: "question"; worker: WorkerInfo; questionId: string; text: string; category: string; options: string[]; recommendation?: string }
   /** `run`: the schedule run this belongs to, so the turn that consumes it is counted as that run. */
   /** `kind`, `workerId` and `taskId` are for a headless gateway's inbox, which cannot parse `text`; native rendering ignores them. */
-  | { from: "system"; kind?: SystemKind; workerId?: string; taskId?: string; text: string; run?: string };
+  /** `snapshot`: the text carries a snapshot, which holds the conductor's standing rules, so the turn does not repeat them. */
+  | { from: "system"; kind?: SystemKind; workerId?: string; taskId?: string; text: string; run?: string; snapshot?: true };
 
 export type SystemKind = "overlap" | "pr_update" | "card_resolved" | "land" | "system";
 

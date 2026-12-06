@@ -30,7 +30,7 @@ A rule says when it applies with `when`. Each field is a list, and is optional. 
 | `paths` | Work that changes a file matching one of these globs, such as `gui/**`. |
 | `commands` | Work started under one of these workflow commands, such as `ai-sdlc` |
 
-A rule can also have a `title`, a short name of up to 80 characters, and a `doc`, the file it comes from or is explained in.
+A rule can also have a `title`, a short name of up to 80 characters, and a `doc`: a file in the project, as a relative path, read as the rule's full text.
 
 What you can say, and how it is stored:
 

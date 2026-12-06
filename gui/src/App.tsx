@@ -17,7 +17,7 @@ import { clock, ConfirmButton, DecisionCard, Icon, PHASE_TONE, phaseOf, Prose, R
 const REVIEW_LABEL = { running: "in progress", approved: "approved", changes_requested: "changes requested", unclear: "no clear verdict" } as const;
 import { finishedSince, readSeen, Schedules, writeSeen } from "./schedules.tsx";
 import { RecentSteps } from "./steps.tsx";
-import { canRemoveRule, listField, ruleLabel, whenFromForm } from "./rules.ts";
+import { canRemoveRule, emptyRuleForm, listField, ruleFormValues, ruleLabel, whenFromForm } from "./rules.ts";
 import { api, useGateway, type Line, type Settings, type State, type ThemeEntry } from "./store.ts";
 import { AppearanceSection, brokenNote, NO_PREVIEW, useAppearance, type Preview } from "./appearance.tsx";
 import { ConductorStatus } from "./mascot.tsx";
@@ -1234,17 +1234,18 @@ function Rules({ rules, settings }: { rules: Rule[]; settings: Settings }) {
 
 /** The fields of a rule. Adding clears them on success; with a `rule` it edits that one, saved with PUT. */
 function RuleForm({ settings, rule, card = false, onDone }: { settings: Settings; rule?: Rule; /** Drawn as its own card; inside a list item the item is the card. */ card?: boolean; onDone?: () => void }) {
-  const [text, setText] = useState(rule?.text ?? "");
-  const [title, setTitle] = useState(rule?.title ?? "");
-  const [doc, setDoc] = useState(rule?.doc ?? "");
-  const [roles, setRoles] = useState<RuleRole[]>(rule?.when.roles?.length ? rule.when.roles : ["worker", "reviewer"]);
-  const [tags, setTags] = useState((rule?.when.tags ?? []).join(", "));
-  const [phases, setPhases] = useState((rule?.when.phases ?? []).join(", "));
-  const [agents, setAgents] = useState((rule?.when.agents ?? []).join(", "));
-  const [paths, setPaths] = useState((rule?.when.paths ?? []).join(", "));
-  const [commands, setCommands] = useState((rule?.when.commands ?? []).join(", "));
-  const [agent, setAgent] = useState(rule?.agent ?? "");
-  const [model, setModel] = useState(rule?.model ?? "");
+  const initial = ruleFormValues(rule);
+  const [text, setText] = useState(initial.text);
+  const [title, setTitle] = useState(initial.title);
+  const [doc, setDoc] = useState(initial.doc);
+  const [roles, setRoles] = useState<RuleRole[]>(initial.roles);
+  const [tags, setTags] = useState(initial.tags);
+  const [phases, setPhases] = useState(initial.phases);
+  const [agents, setAgents] = useState(initial.agents);
+  const [paths, setPaths] = useState(initial.paths);
+  const [commands, setCommands] = useState(initial.commands);
+  const [agent, setAgent] = useState(initial.agent);
+  const [model, setModel] = useState(initial.model);
   const { error, busy, run } = useAction();
   const routing = Boolean(agent || model);
 
@@ -1255,11 +1256,18 @@ function RuleForm({ settings, rule, card = false, onDone }: { settings: Settings
     run(
       (rule ? api("PUT", `/rules/${rule.id}`, body) : api("POST", "/rules", body)).then(() => {
         if (!rule) {
-          setText("");
-          setTitle("");
-          setDoc("");
-          setAgent("");
-          setModel("");
+          const empty = emptyRuleForm();
+          setText(empty.text);
+          setTitle(empty.title);
+          setDoc(empty.doc);
+          setRoles(empty.roles);
+          setTags(empty.tags);
+          setPhases(empty.phases);
+          setAgents(empty.agents);
+          setPaths(empty.paths);
+          setCommands(empty.commands);
+          setAgent(empty.agent);
+          setModel(empty.model);
         }
         onDone?.();
       }),

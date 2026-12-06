@@ -32,3 +32,39 @@ export function whenFromForm(form: { roles: RuleRole[]; tags: string; phases: st
   }
   return when;
 }
+
+/** What the rule form's fields hold: comma-separated lists as text, roles as ticks. */
+export interface RuleFormValues {
+  text: string;
+  title: string;
+  doc: string;
+  roles: RuleRole[];
+  tags: string;
+  phases: string;
+  agents: string;
+  paths: string;
+  commands: string;
+  agent: string;
+  model: string;
+}
+
+/** The form's fields for a rule being edited, or empty for a new one, with Workers and Reviewers ticked. */
+export function ruleFormValues(rule?: Rule): RuleFormValues {
+  const list = (items?: string[]) => (items ?? []).join(", ");
+  return {
+    text: rule?.text ?? "",
+    title: rule?.title ?? "",
+    doc: rule?.doc ?? "",
+    roles: rule?.when.roles?.length ? [...rule.when.roles] : ["worker", "reviewer"],
+    tags: list(rule?.when.tags),
+    phases: list(rule?.when.phases),
+    agents: list(rule?.when.agents),
+    paths: list(rule?.when.paths),
+    commands: list(rule?.when.commands),
+    agent: rule?.agent ?? "",
+    model: rule?.model ?? "",
+  };
+}
+
+/** The form as it is after a rule was added: every field empty again. */
+export const emptyRuleForm = (): RuleFormValues => ruleFormValues();

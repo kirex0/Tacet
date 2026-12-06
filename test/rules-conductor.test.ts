@@ -3,6 +3,7 @@
  * rules when the human types that workflow.
  */
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -238,4 +239,28 @@ test("the workflow's rules arrive even when the workflow is not yet known", asyn
   await say("/REVIEW the payments change");
   assert.doesNotMatch(last(), /one of the human's own/, "no workflow list was cached");
   assert.match(last(), /\[human\] \/REVIEW the payments change\n\[tacet\] The human's rules for \/review:\nRule 'Review flow':\nOffer a pull request once the review passes\./);
+});
+
+test("a worker started after the agent card brings its workflow's rules with the card's answer", async () => {
+  // A worker needs a git repository for its worktree.
+  const repo = join(dir, "repo");
+  mkdirSync(repo);
+  const git = (...args: string[]) => execFileSync("git", ["-C", repo, "-c", "user.name=t", "-c", "user.email=t@example.invalid", ...args]);
+  git("init", "-b", "main");
+  writeFileSync(join(repo, ".gitignore"), ".tacet/\n");
+  git("add", ".");
+  git("commit", "-m", "init");
+  const g = await open({
+    projectRoot: repo,
+    profiles: [...profiles, { name: "beta", agent: "beta", command: "x" }],
+    defaultWorkerProfile: undefined,
+    availableProfiles: ["alpha", "beta"],
+  });
+  await g.addRule(ON_REVIEW);
+  await say("start");
+  const pending = (await g.handleTool({ role: "conductor" }, "worker_start", { task: "W-1", brief: "review the payments change", command: "/review" })) as { pending_card?: string };
+  assert.ok(pending.pending_card, "the human is asked which agent to use");
+  await g.answerCard(pending.pending_card!, { optionId: "use:alpha" });
+  await settle();
+  assert.match(last(), /The human chose alpha for task W-1; 1 worker\(s\) started\.\n\nThe human's rules for \/review:\nRule 'Review flow':\nOffer a pull request once the review passes\./);
 });

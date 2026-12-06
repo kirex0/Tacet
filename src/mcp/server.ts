@@ -166,7 +166,7 @@ if (role === "conductor") {
           .optional()
           .describe("When the rule applies; every field given must fit. Leave out for every worker and reviewer."),
         title: z.string().optional().describe("A short name for the rule, up to 80 characters"),
-        doc: z.string().optional().describe("The document the rule comes from or is explained in"),
+        doc: z.string().optional().describe("A file in the project, as a relative path, read as the rule's full text"),
         scope: z.string().optional().describe('Older form of when: "all", "tag:<name>", "agent:<name>" or "phase:<name>"'),
         kind: z.enum(["instruction", "routing", "lesson"]),
         agent: z.string().optional().describe("Routing only: agent profile to use"),

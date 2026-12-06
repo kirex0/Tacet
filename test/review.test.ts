@@ -335,6 +335,18 @@ test("a reviewer is told the work changes a rule's file even when that rule is n
   assert.match(brief, /This work changes the file behind the rule 'Planning'\. Say so in your findings\./);
 });
 
+test("a reviewer whose agent loads a rule's file is not pointed at the worker's own edit of it", async () => {
+  await fresh({ profiles: profiles.map((p) => ({ ...p, loads: ["docs/**"] })) });
+  await gateway.addRule({ text: "Follow the UI style.", title: "UI style", doc: "docs/ui.md", when: {}, kind: "instruction" });
+  const id = await finishedWorker("RR-4c", () => new Promise(() => {}), { files: { "docs/ui.md": "rewritten\n" } });
+  const { brief } = await reviewBriefOf(id);
+  assert.doesNotMatch(brief, /normally loads/);
+  assert.match(brief, /You must read the rule 'UI style' with rule_read before you judge the work\./);
+
+  const untouched = await finishedWorker("RR-4d", () => new Promise(() => {}));
+  assert.match((await reviewBriefOf(untouched)).brief, /Your agent normally loads `docs\/ui\.md` by itself\./, "a file the work left alone is the rule as it stands");
+});
+
 test("a long path rule with no file is given in full to a reviewer", async () => {
   await fresh();
   const long = `No inline styles. ${"Use the design tokens. ".repeat(20)}`;
