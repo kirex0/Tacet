@@ -6,6 +6,7 @@ import { test } from "node:test";
 import type { Rule } from "../src/core/types.js";
 import {
   deliveryLine,
+  loadsList,
   planDelivery,
   pointedPathRules,
   ruleFixRequest,
@@ -118,4 +119,15 @@ test("rules whose file was changed", () => {
   const none = rule();
   assert.deepEqual(rulesWithChangedDoc([ui, other, none], ["docs/ui.md", "src/a.ts"]), [ui]);
   assert.deepEqual(rulesWithChangedDoc([ui, other, none], ["src/a.ts"]), []);
+});
+
+test("a profile's loads that is not a list of strings is read as none, and a single string as one", () => {
+  assert.deepEqual(loadsList(".kiro/**"), [".kiro/**"]);
+  assert.deepEqual(loadsList([".kiro/**", "CLAUDE.md"]), [".kiro/**", "CLAUDE.md"]);
+  assert.deepEqual(loadsList([".kiro/**", 3]), []);
+  assert.deepEqual(loadsList({ glob: ".kiro/**" }), []);
+  assert.deepEqual(loadsList(undefined), []);
+  const withDoc = rule({ title: "Agent notes", doc: "CLAUDE.md" });
+  const [d] = planDelivery([withDoc], [], { loads: "CLAUDE.md" as unknown as string[], exists: () => true });
+  assert.equal(d!.how === "pointer" && d!.loaded, true);
 });

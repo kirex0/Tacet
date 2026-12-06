@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { whenSummary } from "../src/core/rule-label.js";
+import { ruleAudience, whenSummary } from "../src/core/rule-label.js";
 import { parseWhen, ruleInput, scopeForOlder, whenFits, whenFromScope, type RuleTarget } from "../src/rules/when.js";
 
 const worker = (over: Partial<RuleTarget> = {}): RuleTarget => ({ role: "worker", tags: [], ...over });
@@ -76,4 +76,11 @@ test("ruleInput treats an empty agent, model, title or doc as absent, and refuse
   assert.deepEqual(ruleInput({ text: "x", scope: "all", kind: "instruction", agent: "", model: " ", title: "", doc: "" }), { text: "x", kind: "instruction", when: {} });
   assert.throws(() => ruleInput({ text: "x", agent: 3 }), /agent/);
   assert.throws(() => ruleInput({ text: "x", doc: ["a"] }), /doc/);
+});
+
+test("who a rule's card says it is told to", () => {
+  assert.equal(ruleAudience({}), "the workers and reviewers");
+  assert.equal(ruleAudience({ roles: ["conductor"] }), "the conductor");
+  assert.equal(ruleAudience({ roles: ["reviewer"] }), "the reviewers");
+  assert.equal(ruleAudience({ roles: ["worker", "reviewer", "conductor"] }), "the workers, reviewers and conductor");
 });

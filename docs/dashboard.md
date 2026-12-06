@@ -105,9 +105,9 @@ One row per agent and model, below the task list, for workers that have ended. R
 | --- | --- |
 | Workers | Ended workers. "(few)" marks a row with fewer than five. |
 | Checks passed first time | Of the workers that had checks or conditions run, how many passed on the first report. Workers that were never checked are not in the total. |
-| Sent back | Workers that were sent back at least once: checks failed, a condition was unmet or a rule was broken. Out of all the row's workers. |
+| Sent back | Workers that were sent back at least once: checks failed, a condition was unmet, or it changed files a rule covers without having read that rule. Out of all the row's workers. |
 | Approved first time | Of the workers a reviewer looked at, how many were approved in the first round. |
-| Median peak context | The middle value of the largest context each worker used. Workers that reported none are left out. |
+| Median peak context (tokens) | The middle value of the largest context each worker used, in tokens. Workers that reported none are left out. |
 | Cost | What the agents reported, per currency. Currencies are never added together, and a dash means nothing was measured. |
 
 Agents get different work, so these rows are not like for like. Each task row also shows, when its workers were measured, the total size of their briefs, the largest context any of them used and how many times they were sent back.

@@ -66,6 +66,21 @@ test("a broken rule is skipped and named, and the rest load", async () => {
   assert.match(store.problems.join("\n"), /bad2/);
 });
 
+test("a hand-edited rule with a text that is not a string is skipped, and a title or doc that is not one is dropped", async () => {
+  write({
+    rules: [
+      { id: "bad3", text: 42, when: {}, kind: "instruction" },
+      { id: "ok", text: "x", title: 7, doc: ["docs/ui.md"], when: {}, kind: "instruction" },
+    ],
+  });
+  const store = await loaded();
+  assert.deepEqual(store.list().map((r) => r.id), ["ok"]);
+  assert.match(store.problems.join("\n"), /rule bad3 skipped: text must be a string/);
+  const [rule] = store.list();
+  assert.equal(rule!.title, undefined);
+  assert.equal(rule!.doc, undefined);
+});
+
 test("a fixed rule with a refused when is skipped and named", async () => {
   const store = new RuleStore(file, [{ text: "x", scope: "nonsense", kind: "instruction" }, { text: "y", when: {}, kind: "instruction" }]);
   await store.load();

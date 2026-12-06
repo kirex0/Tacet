@@ -310,8 +310,14 @@ test("a rule with a file is named for the reviewer, and read from the reviewed w
   const { reviewerId, brief } = await reviewBriefOf(id);
   assert.match(brief, /read the rule 'UI style' with rule_read before you judge the work/);
   assert.match(brief, /This work changes the file behind the rule 'UI style'\. Say so in your findings\./);
-  const got = (await gateway.handleTool({ role: "worker", workerId: reviewerId }, "rule_read", { rule: "UI style" })) as any;
-  assert.equal(got.doc.content, "original\n");
+  // The project folder's copy differs from both, so only a read from the base gives the committed text.
+  writeFileSync(join(repo, "docs", "ui.md"), "edited in the project folder\n");
+  try {
+    const got = (await gateway.handleTool({ role: "worker", workerId: reviewerId }, "rule_read", { rule: "UI style" })) as any;
+    assert.equal(got.doc.content, "original\n");
+  } finally {
+    writeFileSync(join(repo, "docs", "ui.md"), "original\n");
+  }
 });
 
 test("a path rule with a file names the files it is about, in the reviewer's words", async () => {

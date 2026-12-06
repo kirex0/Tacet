@@ -35,8 +35,8 @@ export function checkRuleLimits(rule: { text: string; title?: string; kind: Rule
 /**
  * Rules as read from the file. Only the store marks a rule as the company's, so a `source` in the
  * file is dropped, an id in the fixed rules' `company-` form is renamed so it cannot shadow one, and an
- * entry that is not an object, or has no usable `when` or `scope`, is skipped and named in `problems`.
- * Every other field is kept as it is. The file itself is not rewritten here; a later save writes the cleaned rules.
+ * entry that is not an object, has no usable `when` or `scope`, or whose `text` is not a string, is skipped and named in
+ * `problems`. A `title` or `doc` that is not a string is dropped. Every other field is kept as it is. The file itself is not rewritten here; a later save writes the cleaned rules.
  */
 function fromFile(rules: unknown[], problems: string[]): Rule[] {
   // An entry that is not an object is skipped rather than stopping the gateway from starting.
@@ -47,6 +47,7 @@ function fromFile(rules: unknown[], problems: string[]): Rule[] {
     const { source: _ignored, ...own } = entry;
     let when: RuleWhen;
     try {
+      if (typeof own.text !== "string") throw new Error("text must be a string");
       when = whenOf(own);
     } catch (error) {
       problems.push(`rule ${typeof own.id === "string" ? own.id : `#${index + 1}`} skipped: ${(error as Error).message}`);
@@ -58,6 +59,8 @@ function fromFile(rules: unknown[], problems: string[]): Rule[] {
       while (taken.has(id)) id = `project-${id}`;
       taken.add(id);
     }
+    // A hand-edited file may hold anything; what is not a string is not a title or a file to read.
+    for (const field of ["title", "doc"] as const) if (own[field] !== undefined && typeof own[field] !== "string") delete own[field];
     out.push({ ...own, id, when, scope: scopeForOlder({ when }) } as Rule);
   }
   return out;

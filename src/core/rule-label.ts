@@ -15,3 +15,11 @@ export function whenSummary(when: RuleWhen): string {
   ].filter(Boolean);
   return parts.length ? parts.join("; ") : "every worker and reviewer";
 }
+
+/** Who a rule is told to, in words: "the workers and reviewers" when `when` names no roles. */
+export function ruleAudience(when: RuleWhen): string {
+  const names = { worker: "workers", reviewer: "reviewers", conductor: "conductor" } as const;
+  const roles = when.roles?.length ? when.roles : (["worker", "reviewer"] as const);
+  const words = roles.map((role) => names[role]);
+  return `the ${words.length > 1 ? `${words.slice(0, -1).join(", ")} and ${words.at(-1)}` : words[0]}`;
+}

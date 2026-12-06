@@ -376,3 +376,17 @@ test("a report whose checks were stored when the gateway stopped is delivered on
   assert.match(reports(started.id)[0]!.summary, /^Done before the stop\.\n\n\[Tacet\] Checked on its branch: unit passed/);
   assert.equal(find(started.id).reportHeld, undefined);
 });
+
+test("two done reports at once send a worker back only once", async () => {
+  await fresh(repoWith({ "docs/ui.md": "Use the design tokens.\n" }), [UI_RULE]);
+  world.onPrompt = async (session) => {
+    if (session.prompts.length === 1) write((await me(session)).cwd, "gui/a.ts", "x\n");
+  };
+  const started = await gateway!.startWorker({ taskId: "R-16", brief: "build the screen" });
+  await until(() => find(started.id).turns === 1 && find(started.id).state === "idle", "the first turn to end");
+  await Promise.all([report(started.id, "Done, first."), report(started.id, "Done, second.")]);
+  await settle();
+  const session = world.sessions[0]!;
+  assert.equal(session.prompts.filter((p) => SEND_BACK.test(p)).length, 1);
+  assert.equal(find(started.id).measure!.sentBack!.rule, 1);
+});

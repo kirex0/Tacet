@@ -391,7 +391,7 @@ test("two workers, a review, a merge and a landing, driven end to end through th
   assert.deepEqual(h.strays, []);
 });
 
-test("tacet_status carries the conductor's standing rules", { timeout: 120_000 }, async () => {
+test("tacet_status carries the conductor's standing rules, and worker_start a workflow's rules", { timeout: 120_000 }, async () => {
   const repo = await project();
   mkdirSync(join(repo, ".tacet"), { recursive: true });
   const rule = (id: string, text: string, when: Record<string, unknown>) => ({ id, text, kind: "instruction", when, createdAt: "2026-01-01T00:00:00.000Z" });
@@ -410,6 +410,13 @@ test("tacet_status carries the conductor's standing rules", { timeout: 120_000 }
   const status = await h.tool("tacet_status");
   assert.equal(status.isError, false, status.text);
   assert.equal(status.json.rules, "Rule 'reviewed':\nAlways have changes reviewed before merging.");
+
+  // A worker started on a workflow brings that workflow's rules back in worker_start's result.
+  const started = await h.tool("worker_start", { task: "review-1", brief: "Say hello.", command: "/review" });
+  assert.equal(started.isError, false, started.text);
+  assert.equal(started.json.rules_for_this_workflow, "Rule 'on-review':\nOffer a pull request once the review passes.");
+  const plain = await h.tool("worker_start", { task: "plain-1", brief: "Say hello." });
+  assert.equal(plain.json.rules_for_this_workflow, undefined);
   assert.deepEqual(h.strays, []);
 });
 

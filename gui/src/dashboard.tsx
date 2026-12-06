@@ -372,7 +372,7 @@ const RANGES: Array<[number, string]> = [
 ];
 const DAY_MS = 86_400_000;
 
-/** What each agent and model got done, as counts. It sits above the task list because it is about workers, not tasks. */
+/** What each agent and model got done, as counts. It sits below the task list, apart from it, because it is about workers, not tasks. */
 function Outcomes({ rows, problem }: { rows?: OutcomeRow[]; problem?: string }) {
   return (
     <section className="dash-section" aria-labelledby="dash-outcomes">
@@ -392,7 +392,7 @@ function Outcomes({ rows, problem }: { rows?: OutcomeRow[]; problem?: string }) 
                 <th scope="col">Checks passed first time</th>
                 <th scope="col">Sent back</th>
                 <th scope="col">Approved first time</th>
-                <th scope="col">Median peak context</th>
+                <th scope="col">Median peak context (tokens)</th>
                 <th scope="col">Cost</th>
               </tr>
             </thead>

@@ -19,12 +19,21 @@ export interface DeliveryContext {
   exists(path: string): boolean;
 }
 
+/**
+ * A profile's `loads` as a list of globs. A single string is a list of one; anything else that is not a list of strings,
+ * as a hand-edited profile may hold, is no list at all.
+ */
+export function loadsList(value: unknown): string[] {
+  if (typeof value === "string") return [value];
+  return Array.isArray(value) && value.every((item) => typeof item === "string") ? value : [];
+}
+
 /** How each rule reaches a worker: the rules that fit now first, then the path rules, each in store order. */
 export function planDelivery(fitting: Rule[], pathRules: Rule[], ctx: DeliveryContext): Delivery[] {
   const pointer = (rule: Rule): Delivery => ({
     rule,
     how: "pointer",
-    loaded: rule.doc !== undefined && ctx.loads.some((glob) => globMatches(glob, rule.doc!)) && ctx.exists(rule.doc),
+    loaded: rule.doc !== undefined && loadsList(ctx.loads).some((glob) => globMatches(glob, rule.doc!)) && ctx.exists(rule.doc),
   });
   return [
     ...fitting.map((rule): Delivery => (rule.doc === undefined ? { rule, how: "full" } : pointer(rule))),

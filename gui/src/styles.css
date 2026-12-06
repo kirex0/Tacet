@@ -4264,7 +4264,10 @@ dialog.mockup-dialog {
   text-align: left;
   white-space: nowrap;
 }
+/* Header cells wrap, so all eight columns fit at 1280px; the figures below stay on one line. */
 .dash-outcomes thead th {
+  white-space: normal;
+  vertical-align: bottom;
   font-weight: 500;
   color: var(--text-3);
 }

@@ -133,6 +133,25 @@ test("a worker sent back once whose checks then pass is passed_after_fix", async
   assert.equal(info.measure!.sentBack!.checks, 1);
 });
 
+test("a worker sent back once for an unmet condition counts it as accept", async () => {
+  await fresh();
+  world.onPrompt = async (session, text) => {
+    const me = (await gateway.listWorkers()).find((w) => w.sessionId === session.sessionId)!;
+    if (text.includes("Task M-3b")) {
+      writeFileSync(join(me.cwd, "wrong.txt"), "oops\n");
+      await report(me.id, "All done.");
+    } else {
+      writeFileSync(join(me.cwd, "plan.md"), "the plan\n");
+      await report(me.id, "Wrote the plan.");
+    }
+  };
+  const started = await gateway.startWorker({ taskId: "M-3b", brief: "write the plan", accept: [{ file: "plan.md" }] });
+  await until(() => find(started.id).measure?.checks !== undefined, "the checks outcome");
+  const info = find(started.id);
+  assert.deepEqual(info.measure!.sentBack, { accept: 1 });
+  assert.equal(info.measure!.checks, "passed_after_fix");
+});
+
 test("a review verdict is recorded on the reviewed worker", async () => {
   await fresh();
   world.onPrompt = async (session, text) => {

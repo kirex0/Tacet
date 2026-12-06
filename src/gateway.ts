@@ -73,7 +73,7 @@ import { changedDocLine, planDelivery, pointedPathRules, ruleFixRequest, rulesWi
 import { checkRuleLimits, COMPANY_RULE_FIXED, RuleStore } from "./rules/store.js";
 import { commandConductorRules, conductorCommands, conductorRulesText, isStandingConductorRule, standingConductorRules } from "./rules/conductor.js";
 import { ruleInput, whenFromScope } from "./rules/when.js";
-import { whenSummary } from "./core/rule-label.js";
+import { ruleAudience, whenSummary } from "./core/rule-label.js";
 import { describeSchedule, isDue, nextDue, parseSchedule, ScheduleStore, type Schedule } from "./schedules.js";
 import { createApi } from "./server/api.js";
 import { startPublicServer, startToolServer, type ToolServer } from "./server/http.js";
@@ -1551,7 +1551,7 @@ export class Gateway {
   private describeRule(rule: Pick<Rule, "text" | "title" | "doc" | "kind" | "agent" | "model"> & { when?: RuleWhen }): string {
     const line =
       rule.kind === "instruction"
-        ? `Tell the workers it applies to: "${rule.text}"`
+        ? `Tell ${ruleAudience(rule.when ?? {})}: "${rule.text}"`
         : rule.kind === "lesson"
           ? `Remember: "${rule.text}"`
           : `Use ${[rule.agent && `agent ${rule.agent}`, rule.model && `model ${rule.model}`].filter(Boolean).join(" and ")} (${rule.text})`;
@@ -3299,9 +3299,12 @@ ${left}
     } else if (update.kind === "usage") {
       worker.info.usage = { ...worker.info.usage, ...update.usage };
       this.dashboard.noteUsage(worker.info, update.usage, new Date().toISOString());
-      const peak = worker.info.measure?.peakContext;
-      worker.info.measure = notePeak(worker.info.measure, update.usage.contextUsed);
-      if (worker.info.measure.peakContext !== peak) void this.saveWorker(worker);
+      // A usage update with no context figure (cost alone) leaves the measure as it is, absent included.
+      if (update.usage.contextUsed !== undefined) {
+        const peak = worker.info.measure?.peakContext;
+        worker.info.measure = notePeak(worker.info.measure, update.usage.contextUsed);
+        if (worker.info.measure.peakContext !== peak) void this.saveWorker(worker);
+      }
     }
     worker.lastActivity = Date.now();
     worker.filesStale = true;
@@ -4694,7 +4697,7 @@ ${left}
     if (info.reviewOf) throw new Error(`worker ${info.id} is itself a reviewer; a review is not reviewed`);
     if (!info.isolated || !existsSync(info.cwd)) throw new Error(`worker ${info.id} has no worktree with changes to review`);
     if (info.state === "running" || info.state === "starting" || target.queue.length > 0) throw new Error(`worker ${info.id} is still working; review it when it has reported`);
-    if (target.verifying || info.verification?.status === "running") throw new Error(`the checks on worker ${info.id}'s branch are still running; review it when they finish`);
+    if (target.verifying || info.verification?.status === "running") throw new Error(`worker ${info.id}'s report is still being checked; review it once the report is delivered`);
     if (info.review?.status === "running") throw new Error(`worker ${info.review.by} is already reviewing worker ${info.id}'s changes`);
     if (info.branch && (await workerChanges(this.options.projectRoot, { ...info, branch: info.branch })).files.length === 0) {
       throw new Error(`worker ${info.id} changed no files, so there is nothing to review`);
@@ -4842,7 +4845,8 @@ ${left}
     const unread = unreadPathRules(pointed, info.rulesRead ?? [], changedFiles);
     if (unread.length === 0) return false;
     const rules = await Promise.all(unread.map(async (rule) => ({ rule, doc: rule.doc === undefined ? undefined : await readRuleDoc(this.options.projectRoot, info, rule.doc) })));
-    if (this.closing || !isOpen(info) || info.stopping) return false;
+    // Checked again: another report may have sent it back while the files were read.
+    if (this.closing || info.ruleSentBack || !isOpen(info) || info.stopping) return false;
     info.ruleSentBack = true;
     info.reportHeld = undefined;
     info.measure = noteSentBack(info.measure, "rule");
@@ -5429,6 +5433,16 @@ ${left}
    * The conductor's agent is out of usage. Nothing is dropped: the turn's items go back to the front of the queue, the
    * conversation is kept for resume, and the next try waits (or happens when the human writes).
    */
+  /** Puts back what a conductor turn took off the queue, for a turn that never happened. */
+  private requeueTaken(taken: { items: Inbound[]; notices: string[]; fresh: boolean; first: boolean }): void {
+    const conductor = this.conductor;
+    // Ahead of anything that arrived during the turn, so the order the human saw is the order the agent gets.
+    conductor.queue.unshift(...taken.items);
+    for (const line of [...taken.notices].reverse()) if (!conductor.notices.includes(line)) conductor.notices.unshift(line);
+    if (taken.fresh) conductor.fresh = true;
+    conductor.first = taken.first;
+  }
+
   private async conductorOutOfUsage(
     message: string,
     agent: string | undefined,
@@ -5436,14 +5450,7 @@ ${left}
     resumeBefore: string | undefined,
   ): Promise<void> {
     const conductor = this.conductor;
-    if (taken) {
-      // Ahead of anything that arrived during the turn, so the order the human saw is the order the agent gets.
-      conductor.queue.unshift(...taken.items);
-      for (const line of [...taken.notices].reverse()) if (!conductor.notices.includes(line)) conductor.notices.unshift(line);
-      if (taken.fresh) conductor.fresh = true;
-      // The turn never happened.
-      conductor.first = taken.first;
-    }
+    if (taken) this.requeueTaken(taken);
     const session = conductor.session;
     conductor.resumeId = session?.sessionId ?? resumeBefore;
     conductor.session = undefined;
@@ -5571,6 +5578,12 @@ ${left}
         // A snapshot already holds the standing rules; a first turn without one carries them after the brief.
         const snapshotted = items.some((item) => item.from === "system" && item.snapshot);
         const prompt = composeTurn(await this.withWorkflowRules(items), conductor.first, conductor.first && !snapshotted ? await this.standingConductorText() : undefined);
+        // A clear that began while the rules' files were read: the turn is not sent, and what it took waits for the new conversation.
+        if (conductor.clearing) {
+          this.requeueTaken(taken);
+          taken = undefined;
+          break;
+        }
         conductor.first = false;
         conductor.text = "";
         conductor.turnHuman = items.findLast((item) => item.from === "human")?.text;
