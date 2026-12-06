@@ -8,6 +8,7 @@
  */
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
+import type { RuleWhen } from "../core/types.js";
 import { validateMcpEntry, type McpSources } from "../mcp/registry.js";
 import { parseScope } from "../rules/store.js";
 
@@ -22,7 +23,7 @@ export interface IssuerSettings {
   nameClaim?: string;                    // default "name"
   require?: ClaimRule[]; allowAnyUser?: boolean;
 }
-export interface StandardRule { text: string; scope: string; kind: "instruction" | "routing"; agent?: string; model?: string }
+export interface StandardRule { text: string; scope?: string; when?: RuleWhen; kind: "instruction" | "routing"; agent?: string; model?: string }
 export interface ServerSettings {
   publicUrl: string;   // no trailing slash
   origin: string;      // "https://example.com"

@@ -37,6 +37,7 @@ import type {
   PullRequest,
   Review,
   Rule,
+  RuleInput,
   ScheduleInfo,
   ScheduleRun,
   Stuck,
@@ -282,7 +283,7 @@ type CardAnswer = { optionId?: string; text?: string };
 /** What answering a card does. Stored with the card, so cards keep working after a restart. */
 type CardAction =
   | { type: "question"; questionId: string }
-  | { type: "rule_add"; rule: Omit<Rule, "id" | "createdAt"> }
+  | { type: "rule_add"; rule: RuleInput }
   | { type: "rule_remove"; ruleId: string }
   | { type: "agent_choice"; taskId: string; scope: string; waiting: StartWorkerRequest[] }
   | { type: "conductor"; title: string }
@@ -668,6 +669,7 @@ export class Gateway {
   async listen(): Promise<void> {
     await this.secrets.load?.();
     await this.rules.load();
+    for (const line of this.rules.problems) this.emit({ type: "worker.log", workerId: "gateway", line: `tacet: ${line}` });
     const known = (await this.options.storage.get<Record<string, { at: number; models: string[] }>>("state", "models")) ?? {};
     for (const [profile, entry] of Object.entries(known)) this.catalogue.set(profile, entry);
     this.available = this.options.availableProfiles ?? (await detectAvailable(this.options.profiles));
@@ -1410,15 +1412,15 @@ export class Gateway {
   }
 
   /** Adds a rule directly. The conductor cannot call this; its proposals go through a card. */
-  async addRule(rule: Omit<Rule, "id" | "createdAt">, actor?: Actor): Promise<Rule> {
-    const saved = await this.rules.add({ ...rule, scope: parseScope(rule.scope) });
+  async addRule(rule: RuleInput, actor?: Actor): Promise<Rule> {
+    const saved = await this.rules.add({ ...rule, ...(rule.scope === undefined ? {} : { scope: parseScope(rule.scope) }) });
     this.emit({ type: "rule.changed", rules: this.rules.list(), ...by(actor) });
     return saved;
   }
 
   /** Edits a rule in place. Undefined when the id is unknown; a fixed rule throws, as in removeRule. */
-  async updateRule(ruleId: string, rule: Omit<Rule, "id" | "createdAt">, actor?: Actor): Promise<Rule | undefined> {
-    const saved = await this.rules.update(ruleId, { ...rule, scope: parseScope(rule.scope) });
+  async updateRule(ruleId: string, rule: RuleInput, actor?: Actor): Promise<Rule | undefined> {
+    const saved = await this.rules.update(ruleId, { ...rule, ...(rule.scope === undefined ? {} : { scope: parseScope(rule.scope) }) });
     if (saved) this.emit({ type: "rule.changed", rules: this.rules.list(), ...by(actor) });
     return saved;
   }
@@ -1502,7 +1504,7 @@ export class Gateway {
     // Before a card is raised or anything is created: a bad condition starts nothing.
     const accept = parseAccept(request.accept);
     const tags = request.tags ?? [];
-    const routing = this.rules.matching({ tags, phase: request.phase }, "routing");
+    const routing = this.rules.matching({ role: "worker", tags, phase: request.phase }, "routing");
     // A "hard" choice was made by the request or a standing rule. Anything else is a soft one that a model or workflow may move.
     const hard = request.profile ?? routing.find((r) => r.agent)?.agent;
     const soft = hard
@@ -1565,7 +1567,7 @@ export class Gateway {
       }
     }
     // Resolved before anything is created, so a name the agent does not know starts nothing.
-    const target = { agent: profile!.agent, tags, phase: request.phase };
+    const target = { role: "worker" as const, agent: profile!.agent, tags, phase: request.phase };
     const requestedModel = request.model || (
       this.rules.matching(target, "routing").find((r) => r.model && (!r.agent || r.agent === profile!.name))?.model ??
       (request.reviewOf ? this.options.review?.model : undefined)
@@ -2669,7 +2671,7 @@ ${left}
           kind,
           agent: optionalString(args.agent),
           model: optionalString(args.model),
-        } satisfies Omit<Rule, "id" | "createdAt">;
+        } satisfies RuleInput;
         if (kind === "routing" && !rule.agent && !rule.model) throw new Error("a routing rule needs an agent, a model, or both");
         if (rule.agent) this.profile(rule.agent);
         // A rule is a standing instruction, so only the human can make one active.
@@ -4211,7 +4213,7 @@ ${left}
     if (asked) return { proposed: false, message: "The human has already been asked about that. Carry on." };
     if ((worker.lessons ?? 0) >= 3) return { proposed: false, message: "You have proposed three lessons already, which is the most one worker may. Put anything else in your report." };
     worker.lessons = (worker.lessons ?? 0) + 1;
-    const rule = { text, scope, kind: "lesson" } satisfies Omit<Rule, "id" | "createdAt">;
+    const rule = { text, scope, kind: "lesson" } satisfies RuleInput;
     this.raiseCard(
       {
         kind: "rule",
@@ -4513,7 +4515,7 @@ ${left}
     }
 
     // A rule such as "reviews go to codex" decides; otherwise the agent that did the work, which is known to run here.
-    const routed = this.rules.matching({ tags: info.tags ?? [], phase: "review" }, "routing").some((r) => r.agent);
+    const routed = this.rules.matching({ role: "worker", tags: info.tags ?? [], phase: "review" }, "routing").some((r) => r.agent);
     // Resolved here too, ahead of the brief, so a bad name starts nothing and the brief says what the reviewer is given.
     const mcp = this.resolveMcp(info.tags ?? [], options.mcp ?? []);
     // The reviewer is told to diff against the same base the file lists use, so it is not shown other workers' merged work as this worker's.

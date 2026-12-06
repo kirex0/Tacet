@@ -174,7 +174,7 @@ test("a rule can be edited in place over the API, keeping its id, time and posit
   const put = await call("PUT", `/v1/rules/${first.id}`, { text: "edited", scope: "Tag:Backend", kind: "routing", agent: "alpha", model: "fast" });
   assert.equal(put.status, 200);
   const updated = (await json(put)).result;
-  assert.deepEqual(updated, { id: first.id, createdAt: first.createdAt, text: "edited", scope: "tag:backend", kind: "routing", agent: "alpha", model: "fast" });
+  assert.deepEqual(updated, { id: first.id, createdAt: first.createdAt, text: "edited", scope: "tag:backend", when: { tags: ["backend"] }, kind: "routing", agent: "alpha", model: "fast" });
   const after = (await json(await call("GET", "/v1/state"))).result.rules as Array<{ id: string; text: string }>;
   assert.deepEqual(after.map((r) => r.id), before.map((r) => r.id), "order is unchanged");
   assert.equal(after.find((r) => r.id === first.id)?.text, "edited");

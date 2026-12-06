@@ -4,7 +4,7 @@ import { test } from "node:test";
 import type { Rule } from "../src/core/types.js";
 import { canRemoveRule, ruleLabel } from "../gui/src/rules.js";
 
-const rule = (extra: Partial<Rule> = {}): Rule => ({ id: "r1", text: "Use the design system", scope: "all", kind: "instruction", createdAt: "2026-11-24T10:00:00.000Z", ...extra });
+const rule = (extra: Partial<Rule> = {}): Rule => ({ id: "r1", text: "Use the design system", when: {}, scope: "all", kind: "instruction", createdAt: "2026-11-24T10:00:00.000Z", ...extra });
 
 test("a company rule says so and offers no Remove", () => {
   const company = rule({ id: "company-1", source: "company" });

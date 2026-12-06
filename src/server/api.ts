@@ -1,7 +1,7 @@
 import { createReadStream, existsSync, statSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { extname, join, normalize, sep } from "node:path";
-import type { Actor, ModelChoice, Rule } from "../core/types.js";
+import type { Actor, ModelChoice, Rule, RuleInput } from "../core/types.js";
 import { contentTypeOf } from "../files/kinds.js";
 import type { Gateway } from "../gateway.js";
 import type { Principal } from "../providers/auth.js";
@@ -511,7 +511,7 @@ async function route(gateway: Gateway, req: IncomingMessage, res: ServerResponse
 }
 
 /** The body POST and PUT /rules share. */
-async function ruleBody(req: IncomingMessage): Promise<Omit<Rule, "id" | "createdAt">> {
+async function ruleBody(req: IncomingMessage): Promise<RuleInput> {
   const body = await readJson(req);
   return {
     text: text(body.text, "text"),

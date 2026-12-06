@@ -271,6 +271,13 @@ export type PermissionDecision =
 export interface Rule {
   id: string;
   text: string;
+  /** Short name, up to 80 characters. */
+  title?: string;
+  /** Where the rule came from or a longer explanation; kept as given. */
+  doc?: string;
+  /** When the rule applies. */
+  when: RuleWhen;
+  /** What an older release reads: derived by the store from `when`, never set by a caller. */
   scope: string;
   /** instruction: an order added to briefs. routing: picks the agent or model. lesson: a fact about the project a worker found out. */
   kind: "instruction" | "routing" | "lesson";

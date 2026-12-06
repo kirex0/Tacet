@@ -133,6 +133,7 @@ test("a lesson for one kind of work goes only to workers doing that work", async
   await lesson(w.id, "Component tests run with `npm run test:ui`.", "frontend");
   assert.match(gateway.listCards()[0]!.body, /later workers matching tag:frontend is told this/);
   await gateway.answerCard(gateway.listCards()[0]!.id, { optionId: "accept" });
+  assert.deepEqual(gateway.listRules().map((r) => r.when), [{ tags: ["frontend"] }]);
   assert.match((await worker("WEB-3", ["frontend"])).brief, /Component tests run with/);
   assert.doesNotMatch((await worker("API-9", ["backend"])).brief, /Component tests run with/);
 });
