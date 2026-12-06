@@ -2401,6 +2401,11 @@ button.command-line[data-expanded="false"] code {
   align-items: center;
   gap: 8px;
 }
+/* Every input is 100% wide; a checkbox that is would squeeze its own label until "The conductor" wraps. */
+.rule-form label.check input {
+  width: auto;
+  flex: none;
+}
 .rule-form fieldset small {
   flex-basis: 100%;
 }

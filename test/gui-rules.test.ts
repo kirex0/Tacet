@@ -1,5 +1,6 @@
 /** The web GUI's Rules page logic, with no DOM: the line above each rule, and which rules offer Remove. */
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import type { Rule } from "../src/core/types.js";
 import { canRemoveRule, emptyRuleForm, listField, ruleFormValues, ruleLabel, whenFromForm } from "../gui/src/rules.js";
@@ -64,4 +65,13 @@ test("the form after a rule is added is empty, with workers and reviewers ticked
   assert.deepEqual(form.roles, ["conductor"]);
   assert.deepEqual(whenFromForm(form), edited.when, "a rule's form gives its when back");
   assert.notDeepEqual(emptyRuleForm(), form);
+});
+
+test("the Applies to checkboxes are not stretched to the full width every other input takes", () => {
+  // A checkbox at width: 100% squeezed its label in the row of three, and "The conductor" wrapped onto two lines.
+  const css = readFileSync(new URL("../gui/src/styles.css", import.meta.url), "utf8");
+  assert.match(css, /^input,\nselect,\ntextarea \{[^}]*width: 100%;/m, "the general rule this works around");
+  const rule = /\.rule-form label\.check input \{([^}]*)\}/.exec(css)?.[1] ?? "";
+  assert.match(rule, /width: auto;/);
+  assert.match(rule, /flex: none;/);
 });
