@@ -973,7 +973,7 @@ export class Gateway {
     const { storage } = this.options;
     const stored = await storage.list<StoredWorker>("workers");
     const cards = await storage.list<{ card: Card; action?: CardAction }>("cards");
-    const conductor = await storage.get<{ sessionId?: string; queue: Inbound[]; fresh?: boolean; turns?: number; lastTurnAt?: number; contextUsed?: number; contextSize?: number }>("conductor", "state");
+    const conductor = await storage.get<{ sessionId?: string; queue: Inbound[]; fresh?: boolean; first?: boolean; turns?: number; lastTurnAt?: number; contextUsed?: number; contextSize?: number }>("conductor", "state");
     if (stored.length === 0 && cards.length === 0 && !conductor) return;
 
     for (const entry of await storage.list<LedgerEntry>("ledger")) this.ledger.set(entry.task, entry);
@@ -1018,6 +1018,8 @@ export class Gateway {
     if (conductor && this.options.conductorProfile) {
       this.conductor.resumeId = conductor.sessionId;
       this.conductor.fresh = conductor.fresh ?? false;
+      // Only a conversation whose first turn never went through is briefed again when it is resumed.
+      this.conductor.first = conductor.first ?? false;
       this.conductor.turns = conductor.turns ?? 0;
       this.conductor.lastTurnAt = conductor.lastTurnAt;
       this.conductor.contextUsed = conductor.contextUsed;
@@ -3278,6 +3280,7 @@ ${left}
       sessionId: this.conductor.session?.sessionId ?? this.conductor.resumeId,
       queue: this.conductor.queue,
       fresh: this.conductor.fresh || undefined,
+      first: this.conductor.first || undefined,
       turns: this.conductor.turns || undefined,
       lastTurnAt: this.conductor.lastTurnAt,
       contextUsed: this.conductor.contextUsed,
@@ -5437,7 +5440,9 @@ ${left}
         if (classifyFailure(error instanceof Error ? error.message : String(error)) === "limit") throw error;
         return undefined;
       });
-      this.conductor.first = !session;
+      // A resumed conversation has had its brief, unless its first turn never went through (refused for usage):
+      // requeueTaken left `first` set for that, and the retry is a first turn.
+      this.conductor.first = !session || this.conductor.first;
       if (!session) {
         // The earlier conversation is gone, so the new conductor is given where things stand.
         this.resetGrowth();
