@@ -1,10 +1,11 @@
 /** How the Rules page shows a standing rule, with no DOM. */
-import type { Rule } from "../../src/core/types.ts";
+import { whenSummary } from "../../src/core/rule-label.js";
+import type { Rule, RuleRole, RuleWhen } from "../../src/core/types.js";
 
-/** The line above a rule's text: whom it applies to, and what kind of rule it is. */
+/** The line above a rule's text: where it applies, and what kind of rule it is. */
 export function ruleLabel(rule: Rule): string {
   return [
-    rule.scope === "all" ? "Every worker" : rule.scope,
+    `Applies to: ${whenSummary(rule.when)}`,
     rule.kind === "routing" ? ` · routes to ${[rule.agent, rule.model].filter(Boolean).join(" · ")}` : "",
     rule.kind === "lesson" ? " · learned by a worker" : "",
     rule.source === "company" ? " · set by the company" : "",
@@ -13,3 +14,21 @@ export function ruleLabel(rule: Rule): string {
 
 /** A rule the deployer fixed cannot be removed here; the server would refuse it. */
 export const canRemoveRule = (rule: Rule): boolean => rule.source !== "company";
+
+/** A comma-separated field as a list: "a, b ,, c" becomes ["a", "b", "c"]. */
+export function listField(text: string): string[] {
+  return text.split(",").map((item) => item.trim()).filter(Boolean);
+}
+
+/** The "Applies to" fields of the form as a `when`. Empty lists are left out, and so are roles when they are exactly worker and reviewer. */
+export function whenFromForm(form: { roles: RuleRole[]; tags: string; phases: string; agents: string; paths: string; commands: string }): RuleWhen {
+  const when: RuleWhen = {};
+  const roles = form.roles.length ? form.roles : (["worker", "reviewer"] as RuleRole[]);
+  const usual = roles.length === 2 && roles.includes("worker") && roles.includes("reviewer");
+  if (!usual) when.roles = roles;
+  for (const key of ["tags", "phases", "agents", "paths", "commands"] as const) {
+    const list = listField(form[key]);
+    if (list.length) when[key] = list;
+  }
+  return when;
+}
