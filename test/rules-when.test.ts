@@ -69,6 +69,11 @@ test("ruleInput reads a when, an old scope or neither, and names the field at fa
   assert.throws(() => ruleInput({ text: "x", when: { tags: "x" } }), /when\.tags/);
   assert.throws(() => ruleInput({ text: "x", scope: "bogus" }), /invalid scope/);
   assert.throws(() => ruleInput({ text: "  " }), /text/);
-  assert.throws(() => ruleInput({ text: "x", doc: " " }), /doc/);
   assert.throws(() => ruleInput({ text: "x", title: 3 }), /title/);
+});
+
+test("ruleInput treats an empty agent, model, title or doc as absent, and refuses a non-string", () => {
+  assert.deepEqual(ruleInput({ text: "x", scope: "all", kind: "instruction", agent: "", model: " ", title: "", doc: "" }), { text: "x", kind: "instruction", when: {} });
+  assert.throws(() => ruleInput({ text: "x", agent: 3 }), /agent/);
+  assert.throws(() => ruleInput({ text: "x", doc: ["a"] }), /doc/);
 });

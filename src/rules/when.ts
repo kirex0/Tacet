@@ -136,8 +136,11 @@ function checkDoc(doc: string): string {
  */
 export function ruleInput(body: Record<string, unknown>): RuleInput {
   const optional = (field: "title" | "doc" | "agent" | "model"): string | undefined => {
-    if (body[field] === undefined) return undefined;
-    return nonEmpty(body[field], field);
+    const value = body[field];
+    if (value === undefined) return undefined;
+    if (typeof value !== "string") throw new Error(`${field} must be a string`);
+    // An empty box in a form means nothing was given.
+    return value.trim() === "" ? undefined : value.trim();
   };
   const text = nonEmpty(body.text, "text");
   let when: RuleWhen = {};

@@ -165,6 +165,12 @@ test("chat, workers, cards and rules can all be driven through the API", async (
   const refused = await call("POST", "/v1/rules", { text: "x", when: { tags: "x" } });
   assert.equal(refused.status, 400);
   assert.match((await json(refused)).error!, /tags/);
+  // The web GUI's form sends empty agent and model for an instruction rule.
+  const form = await json(await call("POST", "/v1/rules", { text: "From the form", scope: "all", kind: "instruction", agent: "", model: "" }));
+  assert.equal(form.ok, true, form.error);
+  const formPut = await json(await call("PUT", `/v1/rules/${form.result.id}`, { text: "Edited in the form", scope: "all", kind: "instruction", agent: "", model: "" }));
+  assert.equal(formPut.ok, true, formPut.error);
+  assert.equal(formPut.result.text, "Edited in the form");
   const noScope = await json(await call("POST", "/v1/rules", { text: "Everywhere" }));
   assert.deepEqual(noScope.result.when, {});
 

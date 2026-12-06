@@ -432,6 +432,7 @@ function readRule(entry: unknown, where: string, problems: string[]): StandardRu
   if (!isText(entry.text)) problems.push(`${where}.text is required`);
   if (entry.kind === "lesson") problems.push(`${where}.kind "lesson" is not allowed: lessons are learned by a project, not set by the server`);
   else if (entry.kind !== undefined && entry.kind !== "instruction" && entry.kind !== "routing") problems.push(`${where}.kind must be "instruction" or "routing"`);
+  for (const key of ["agent", "model"] as const) if (entry[key] !== undefined && !isText(entry[key])) problems.push(`${where}.${key} must be a non-empty string`);
   if (problems.length > before) return undefined;
   try {
     const { text, kind, when, title, doc, agent, model } = ruleInput(entry);

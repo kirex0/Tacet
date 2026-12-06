@@ -175,6 +175,12 @@ test("a company rule may be given with when, title and doc, or with an old scope
   assert.throws(() => loadServerSettings(write({ ...good, standard: { rules: [{ text: "x", when: { tags: "x" } }] } }), env), /standard\.rules\[0\].*when\.tags/);
 });
 
+test("a company rule with an empty agent or model is refused", () => {
+  for (const key of ["agent", "model"]) {
+    assert.throws(() => loadServerSettings(write({ ...good, standard: { rules: [{ text: "x", kind: "routing", [key]: "" }] } }), env), new RegExp(`standard\\.rules\\[0\\]\\.${key} must be a non-empty string`));
+  }
+});
+
 test("a bad standard MCP entry is reported with the registry's own message", () => {
   assert.throws(() => loadServerSettings(write({ ...good, standard: { mcp: { db: {} } } }), env), /db: description is required/);
 });
