@@ -2015,7 +2015,9 @@ export class Gateway {
 ${left}
 
 [Tacet] The human stopped this worker themselves. Do not restart it, replace it or hand its work on unless they ask you to.`;
-        const report: WorkerReport = { status: "stopped", summary, structured: false, at: now() };
+        // Not its last message standing in for a report: Tacet wrote this one, around the last report it made. That
+        // report's own flag carries over, so a report it never called is still named as such.
+        const report: WorkerReport = { status: "stopped", summary, structured: info.lastReport?.structured ?? true, at: now() };
         info.lastReport = report;
         await this.saveWorker(worker);
         this.emit({ type: "worker.report", workerId: info.id, report });

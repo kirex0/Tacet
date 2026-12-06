@@ -40,6 +40,7 @@ Notable changes to Tacet. The format follows [Keep a Changelog](https://keepacha
 
 ### Fixed
 
+- When you stop an idle worker that had called `report`, the conductor is no longer told its summary was "taken from its last message because it did not call report".
 - A worker that reported done twice at once, and was sent back over it for failing checks or for a rule it had not read, no longer has the other report delivered to the conductor while it redoes the work. Only the report it makes after being sent back reaches the conductor.
 - The Dashboard no longer shows a task that is in your branch as "Not in your branch". After a review, a worker's empty worktree could be half removed on Windows (the reviewer was still in the folder), and git then answered for the whole project when asked about that folder. A worktree is now removed once its reviewer has ended, a removal git has already done is finished off, and the Dashboard only asks about a folder that is really its own worktree.
 - `.tacet/local` ignores itself with its own `.gitignore`, so Tacet's local state no longer shows in `git status` or gets picked up by a broad `git add` in a project that never ran `tacet init`.
