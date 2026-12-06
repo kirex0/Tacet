@@ -156,6 +156,8 @@ export interface WorkerInfo {
   accept?: AcceptCondition[];
   /** How this worker's work turned out: brief size, context peak, send-backs, checks, reviews. */
   measure?: WorkerMeasure;
+  /** Ids of the rules this worker has read in full with rule_read. */
+  rulesRead?: string[];
   /** How many times failing checks have been sent back to this worker to fix. */
   fixRounds?: number;
   /** What the conductor asked this worker to do, shortened. A reviewer is told this. */

@@ -10,7 +10,7 @@ import { evaluateAccept, parseAccept } from "./acceptance.js";
 import { runCheck, type Check } from "./checks.js";
 import { formatSnapshot, resolveRollover, shouldRollOver, type RolloverConfig } from "./conductor/snapshot.js";
 import { composeTurn, followUp, lostConversationNote, newConversationNote, repeatNudge, rolloverNote, reviewBrief, STOP_PROMPT, switchedAgentNote, WHERE_PROMPT, workerBrief, workflowBrief, rulesSection, lessonsSection, type Inbound } from "./conductor/briefs.js";
-import { measureBrief, noteFailure, noteHandedOff, noteReview, noteSentBack, noteVerified, notePeak } from "./measure/record.js";
+import { measureBrief, noteCall, noteFailure, noteHandedOff, noteReview, noteSentBack, noteVerified, notePeak } from "./measure/record.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { guiDir, nodeScript } from "./config.js";
 import { HEADLESS_TOOLS, HeadlessConductor, OMITTED_TOOLS, toInboxItem } from "./headless/conductor.js";
@@ -68,6 +68,7 @@ import { EnvSecrets, type SecretsProvider } from "./providers/secrets.js";
 import type { StorageProvider } from "./providers/storage.js";
 import { sendNotice, type NotifyOptions } from "./notify.js";
 import { resolveModel } from "./models.js";
+import { DOC_LIMIT, findRule, readRuleDoc, ruleName } from "./rules/doc.js";
 import { COMPANY_RULE_FIXED, RuleStore } from "./rules/store.js";
 import { ruleInput, whenFromScope } from "./rules/when.js";
 import { whenSummary } from "./core/rule-label.js";
@@ -2526,6 +2527,7 @@ ${left}
       const worker = this.worker(caller.workerId);
       if (tool === "ask") return this.askQuestion(worker, args);
       if (tool === "lesson") return this.proposeLesson(worker, args);
+      if (tool === "rule_read") return this.readRule(worker, args);
       if (tool === "mcp.call") return this.mcpCall(caller, args);
       if (tool === "artifact") return this.declareArtifact(worker, args);
       if (tool !== "report") throw new Error(`workers cannot call "${tool}"`);
@@ -4195,6 +4197,32 @@ ${left}
     this.emit({ type: "schedule.run", run: structuredClone(run) });
     // The list shows each schedule's last status.
     this.emit({ type: "schedule.changed", schedules: this.listSchedules() });
+  }
+
+  // ---- reading a rule ------------------------------------------------------------
+
+  /** A worker, or a reviewer, asks for one rule in full. Any rule in the store may be read, whether or not it fits the caller. */
+  private async readRule(worker: LiveWorker, args: Record<string, unknown>): Promise<unknown> {
+    const rule = findRule(this.rules.list(), asString(args.rule, "rule"));
+    const { info } = worker;
+    // A reviewer reads at the base of the worker it reviews; if that one is gone, the project folder's copy.
+    const reader = info.reviewOf ? this.live.get(info.reviewOf)?.info : info;
+    let doc: Record<string, unknown> | undefined;
+    let message: string | undefined;
+    if (rule.doc !== undefined) {
+      const read = await readRuleDoc(this.options.projectRoot, reader, rule.doc);
+      if (read) {
+        doc = { path: rule.doc, content: read.content, truncated: read.truncated };
+        if (read.truncated) message = `The file was cut to its first ${DOC_LIMIT} characters.`;
+      } else {
+        doc = { path: rule.doc, missing: true };
+        message = `The file ${rule.doc} was not found. Carry on with the rule's text.`;
+      }
+    }
+    info.rulesRead = [...new Set([...(info.rulesRead ?? []), rule.id])];
+    info.measure = noteCall(info.measure, "rule_read");
+    await this.saveWorker(worker);
+    return { rule: ruleName(rule), text: rule.text, ...(doc ? { doc } : {}), ...(message ? { message } : {}) };
   }
 
   // ---- lessons ------------------------------------------------------------

@@ -753,7 +753,7 @@ test("the real worker tool server offers the artifact tool, and a call reaches t
   const client = new Client({ name: "tacet-test", version: "0.0.1" });
   await client.connect(new StdioClientTransport({ command: spec.command, args: spec.args, env: { ...(process.env as Record<string, string>), ...spec.env } }));
   try {
-    assert.deepEqual((await client.listTools()).tools.map((t) => t.name).sort(), ["artifact", "ask", "lesson", "report"]);
+    assert.deepEqual((await client.listTools()).tools.map((t) => t.name).sort(), ["artifact", "ask", "lesson", "report", "rule_read"]);
     const result = await client.callTool({ name: "artifact", arguments: { title: "Flow", content: "graph TD; A-->B;", name: "flow.mmd" } });
     assert.equal(result.isError, false);
     assert.equal(gateway.listWorkerFiles(w.id).files[0]?.artifact?.title, "Flow");

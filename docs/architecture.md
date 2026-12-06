@@ -13,7 +13,7 @@
 
 - The **gateway** is the only thing that holds state. Front ends send commands and render its event stream.
 - The **conductor** is an ordinary agent session given a set of tools (start a worker, read one, message one, propose a rule, keep notes) through an MCP server the gateway injects.
-- Each **worker** is another agent session with four tools: `report`, `ask`, `lesson` and `artifact`.
+- Each **worker** is another agent session with five tools: `report`, `ask`, `lesson`, `rule_read` and `artifact`.
 - Agents are driven through the [Agent Client Protocol](https://agentclientprotocol.com), so any ACP agent can be a conductor or a worker.
 
 Rules are applied by the gateway, not left to the conductor's memory: when a worker starts, matching rules are written into its brief.
@@ -35,7 +35,7 @@ The conductor has no special powers of its own. Everything it does to workers go
 | `model_list`, `workflow_list`, `mcp_list` | What the agents offer, and which MCP servers exist |
 | `chat_block` | A structured block in the conversation, such as a worker list or a plan |
 
-A worker's tools are fewer: `report` (done, blocked or progress), `ask` (a question, with a category), `lesson` (a fact about the project worth keeping) and `artifact` (something it wants you to see).
+A worker's tools are fewer: `report` (done, blocked or progress), `ask` (a question, with a category), `lesson` (a fact about the project worth keeping), `rule_read` (one standing rule in full, with the file it points to) and `artifact` (something it wants you to see).
 
 Each agent session gets its own token for calling these tools, and a worker's token cannot call the conductor's.
 

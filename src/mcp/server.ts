@@ -399,6 +399,14 @@ if (role === "conductor") {
     },
     (args) => call("lesson", args),
   );
+  server.registerTool(
+    "rule_read",
+    {
+      description: "Read one of the human's standing rules in full, with the file it points to, when your brief names it. Give its id or its title.",
+      inputSchema: { rule: z.string().describe("The rule's id or title") },
+    },
+    (args) => call("rule_read", args),
+  );
   // Offered when the gateway asks for it, which it does for every worker it starts.
   if (process.env.TACET_ARTIFACTS === "1") {
     server.registerTool(

@@ -1,5 +1,6 @@
 import { globMatches } from "../acceptance.js";
 import type { RuleInput, RuleRole, RuleWhen } from "../core/types.js";
+import { parseDoc } from "./doc.js";
 
 export interface RuleTarget {
   role: RuleRole;
@@ -124,9 +125,13 @@ const nonEmpty = (value: unknown, field: string): string => {
   return value.trim();
 };
 
-/** The one place the check on a rule's `doc` goes. For now any non-empty string will do. */
+/** The one place the check on a rule's `doc` goes. */
 function checkDoc(doc: string): string {
-  return doc;
+  try {
+    return parseDoc(doc);
+  } catch (error) {
+    throw new Error(`doc is not usable: ${(error as Error).message}`);
+  }
 }
 
 /**
