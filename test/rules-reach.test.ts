@@ -303,3 +303,76 @@ test("a handed-over worker may be sent back once of its own", async () => {
   assert.equal(reports(next.id)[0]!.summary, "Done, round 2.");
   assert.equal(find(next.id).measure!.sentBack!.rule, 1);
 });
+
+test("a commands rule reaches a worker whose command came from its profile's entry", async () => {
+  await fresh(repoWith({ "app.txt": "base\n" }), [{ text: "Run the whole workflow.", when: { commands: ["sdlc"] }, kind: "instruction" }], {
+    profiles: [{ name: "alpha", agent: "alpha", command: "x", entry: "/sdlc" }],
+  });
+  const started = await gateway!.startWorker({ taskId: "R-13", brief: "do the work" });
+  await until(() => world.sessions.at(-1)?.prompts.length === 1, "the first turn");
+  assert.equal(find(started.id).command, "/sdlc");
+  assert.match(world.sessions[0]!.prompts[0]!, /Standing rules from the human\. Follow them:\n- Run the whole workflow\./);
+});
+
+/** Storage that stops the gateway once, just after a worker's final check result is stored. */
+class StopAfterChecks extends MemoryStorage {
+  stopOnce?: () => void;
+  override async put(collection: string, id: string, value: unknown): Promise<void> {
+    const stored = super.put(collection, id, value);
+    const status = (value as { info?: WorkerInfo }).info?.verification?.status;
+    if (this.stopOnce && status === "passed") {
+      const stop = this.stopOnce;
+      this.stopOnce = undefined;
+      // After the gateway has gone on to its next await, as when it is stopped while reading the changed files.
+      queueMicrotask(stop);
+    }
+    return stored;
+  }
+}
+
+test("a done report held for the rules when the gateway stops is delivered once after a restart", async () => {
+  const repo = repoWith({ "docs/ui.md": "Use the design tokens.\n" });
+  const storage = new MemoryStorage();
+  await fresh(repo, [{ ...UI_RULE, when: {} }], { storage });
+  world.onPrompt = async (session) => write((await me(session)).cwd, "src/a.ts", "x\n");
+  const started = await gateway!.startWorker({ taskId: "R-14", brief: "do it" });
+  await until(() => find(started.id).turns === 1 && find(started.id).state === "idle", "the first turn to end");
+  await report(started.id, "Done before the stop.");
+  assert.deepEqual(find(started.id).reportHeld, { checks: false });
+  await gateway!.shutdown();
+  gateway = undefined;
+  assert.equal(reports(started.id).length, 0, "nothing was delivered before the stop");
+
+  await fresh(repo, [], { storage });
+  await until(() => reports(started.id).length === 1, "the held report after the restart");
+  await settle();
+  assert.equal(reports(started.id).length, 1);
+  assert.equal(reports(started.id)[0]!.summary, "Done before the stop.");
+  assert.equal(find(started.id).reportHeld, undefined);
+  assert.equal(find(started.id).lastReport!.summary, "Done before the stop.");
+});
+
+test("a report whose checks were stored when the gateway stopped is delivered once after a restart", async () => {
+  const repo = repoWith({ "docs/ui.md": "Use the design tokens.\n" });
+  const storage = new StopAfterChecks();
+  const checks = [{ name: "unit", command: `node -e "process.exit(0)"` }];
+  await fresh(repo, [{ ...UI_RULE, when: {} }], { storage, checks });
+  world.onPrompt = async (session) => write((await me(session)).cwd, "src/a.ts", "x\n");
+  const started = await gateway!.startWorker({ taskId: "R-15", brief: "do it" });
+  await until(() => find(started.id).turns === 1 && find(started.id).state === "idle", "the first turn to end");
+  let stopped: Promise<void> | undefined;
+  const first = gateway!;
+  storage.stopOnce = () => (stopped = first.shutdown());
+  await report(started.id, "Done before the stop.");
+  await until(() => stopped !== undefined, "the stop after the checks");
+  await stopped;
+  gateway = undefined;
+  assert.equal(reports(started.id).length, 0, "nothing was delivered before the stop");
+
+  await fresh(repo, [], { storage, checks });
+  await until(() => reports(started.id).length === 1, "the held report after the restart");
+  await settle();
+  assert.equal(reports(started.id).length, 1);
+  assert.match(reports(started.id)[0]!.summary, /^Done before the stop\.\n\n\[Tacet\] Checked on its branch: unit passed/);
+  assert.equal(find(started.id).reportHeld, undefined);
+});

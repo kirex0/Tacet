@@ -61,11 +61,12 @@ function reviewerLine(d: Delivery): string {
 }
 
 /**
- * The standing-rules section of a reviewer's brief, or undefined when there are none. A rule without a file is written out
- * whatever its length; one with a file is named for the reviewer to read. `changedDocs` are the rules whose file the work changed.
+ * The standing-rules section of a reviewer's brief, or undefined when there is nothing to say. A rule without a file is written out
+ * whatever its length; one with a file is named for the reviewer to read. `changedDocs` are the rules, of any role, whose file the
+ * work changed; they are named even when no rule is delivered.
  */
 export function reviewerRulesSection(deliveries: Delivery[], changedDocs: Rule[]): string | undefined {
-  if (deliveries.length === 0) return undefined;
+  if (deliveries.length === 0 && changedDocs.length === 0) return undefined;
   const lines = [...deliveries.map(reviewerLine), ...changedDocs.map((rule) => `This work changes the file behind the rule '${ruleName(rule)}'. Say so in your findings.`)];
   return `${REVIEWER_RULES_HEADING}\n${lines.join("\n")}`;
 }

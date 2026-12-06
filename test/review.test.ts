@@ -323,6 +323,18 @@ test("a path rule with a file names the files it is about, in the reviewer's wor
   assert.doesNotMatch(brief, /This work changes the file behind/);
 });
 
+test("a reviewer is told the work changes a rule's file even when that rule is not its own", async () => {
+  await fresh();
+  await gateway.addRule({ text: "Follow the UI style.", title: "UI style", doc: "docs/ui.md", when: { paths: ["gui/**"] }, kind: "instruction" });
+  await gateway.addRule({ text: "Plan the work.", title: "Planning", doc: "docs/plan.md", when: { roles: ["conductor"] }, kind: "instruction" });
+  const id = await finishedWorker("RR-4b", () => new Promise(() => {}), { files: { "docs/ui.md": "rewritten\n", "docs/plan.md": "new plan\n" } });
+  const { brief } = await reviewBriefOf(id);
+  assert.match(brief, HEADING);
+  assert.doesNotMatch(brief, /read the rule 'UI style'|read the rule 'Planning'/);
+  assert.match(brief, /This work changes the file behind the rule 'UI style'\. Say so in your findings\./);
+  assert.match(brief, /This work changes the file behind the rule 'Planning'\. Say so in your findings\./);
+});
+
 test("a long path rule with no file is given in full to a reviewer", async () => {
   await fresh();
   const long = `No inline styles. ${"Use the design tokens. ".repeat(20)}`;

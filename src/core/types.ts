@@ -167,6 +167,12 @@ export interface WorkerInfo {
   rulesPointed?: string[];
   /** True once it was sent back for changing files a rule covers without reading that rule. It happens once. */
   ruleSentBack?: boolean;
+  /**
+   * Set while its "done" report is held to be checked or to be looked at for the standing rules, and cleared once that
+   * report is delivered or the worker is sent back. A gateway that stops during the hold runs the report through again on
+   * restart. `checks` is whether the project's checks and the worker's conditions are part of the hold.
+   */
+  reportHeld?: { checks: boolean };
   /** How many times failing checks have been sent back to this worker to fix. */
   fixRounds?: number;
   /** What the conductor asked this worker to do, shortened. A reviewer is told this. */

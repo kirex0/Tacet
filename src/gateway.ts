@@ -1022,10 +1022,10 @@ export class Gateway {
     this.emit({ type: "gateway.restarted", workers: open.length, openCards });
 
     for (const worker of open) {
-      // A check that was running when the process stopped is run again; its report was never delivered.
-      if (worker.info.verification?.status === "running" && worker.info.lastReport) {
-        void this.verifyThenDeliver(worker, worker.info.lastReport);
-      }
+      // A report that was held when the process stopped is run through again; it was never delivered. A check that was
+      // running counts as a held report too, for workers stored before the marker existed.
+      const held = worker.info.reportHeld ?? (worker.info.verification?.status === "running" ? { checks: true } : undefined);
+      if (held && worker.info.lastReport) this.holdReport(worker, worker.info.lastReport, held.checks);
       const interrupted = worker.info.state === "running" || worker.info.state === "starting";
       if (interrupted || worker.queue.length > 0) void this.reopenWorker(worker, interrupted);
     }
@@ -1695,10 +1695,12 @@ export class Gateway {
     if (!model && requestedModel) model = await this.resolveFor(profile!.name, requestedModel);
     const chosen: AgentProfile = profile!;
     const command = requested ?? workflowCommand(chosen.entry);
-    const fitting = this.rules.matching(target, "instruction");
-    const pathRules = this.rules.pathRules(target);
+    // Routing above used the command asked for; what reaches the worker fits the command it will really run.
+    const working = { ...target, command };
+    const fitting = this.rules.matching(working, "instruction");
+    const pathRules = this.rules.pathRules(working);
     // The newest are kept when there are many: a brief is not the place for a whole wiki.
-    const lessons = this.rules.matching(target, "lesson").map((r) => r.text).slice(-20);
+    const lessons = this.rules.matching(working, "lesson").map((r) => r.text).slice(-20);
     // Like the model: a name that cannot be given fails here, before a worktree or a session exists.
     const mcp = this.resolveMcp(tags, request.mcp ?? []);
 
@@ -3763,13 +3765,23 @@ ${left}
     const checkable = (this.options.checks?.length ?? 0) > 0 && worker.info.isolated && existsSync(worker.info.cwd);
     const checks = checkable || worker.info.accept !== undefined;
     if (report.status === "done" && (checks || this.watchesRules(worker.info))) {
-      // Marked before any waiting begins, so the gateway never looks idle while a report is held.
-      worker.verifying = true;
-      void this.verifyThenDeliver(worker, report, { checks }).finally(() => (worker.verifying = false));
+      this.holdReport(worker, report, checks);
       this.touchRun(worker.info.scheduleRun);
       return;
     }
     this.deliverReport(worker, report);
+  }
+
+  /**
+   * Holds a "done" report while it is checked and looked at for the standing rules. The hold is stored on the worker,
+   * so a report held when the gateway stops is run through again when it starts, and is neither lost nor sent twice.
+   */
+  private holdReport(worker: LiveWorker, report: WorkerReport, checks: boolean): void {
+    // Marked before any waiting begins, so the gateway never looks idle while a report is held.
+    worker.verifying = true;
+    worker.info.reportHeld = { checks };
+    void this.saveWorker(worker);
+    void this.verifyThenDeliver(worker, report, { checks }).finally(() => (worker.verifying = false));
   }
 
   // ---- MCP servers --------------------------------------------------------
@@ -4694,7 +4706,8 @@ ${left}
       // Without the changed files, the rules that wait on them are given too, with their condition.
       const waiting = this.rules.pathRules(target);
       const deliveries = planDelivery(fitting, waiting, { loads: profile.loads ?? [], exists: (path) => regularFileIn(info.cwd, path) });
-      const changedDocs = reviewed.files ? rulesWithChangedDoc(deliveries.map((d) => d.rule), reviewed.files) : [];
+      // Any rule's file counts, whoever the rule is for: the reviewer is told even when the rule itself is not given to it.
+      const changedDocs = reviewed.files ? rulesWithChangedDoc(this.rules.list(), reviewed.files) : [];
       const rules = reviewerRulesSection(deliveries, changedDocs);
       const brief = reviewBrief({ ...info, baseCommit: base }, { focus: options.focus, contract, rules, mcp: mcp.servers, mcpLeft: mcp.left });
       given = { brief, rules };
@@ -4818,6 +4831,7 @@ ${left}
     const rules = await Promise.all(unread.map(async (rule) => ({ rule, doc: rule.doc === undefined ? undefined : await readRuleDoc(this.options.projectRoot, info, rule.doc) })));
     if (this.closing || !isOpen(info) || info.stopping) return false;
     info.ruleSentBack = true;
+    info.reportHeld = undefined;
     info.measure = noteSentBack(info.measure, "rule");
     this.emit({ type: "worker.log", workerId: info.id, line: `tacet: changed files match a rule the worker did not read (${unread.map(ruleName).join(", ")}); sent back once` });
     void this.saveWorker(worker);
@@ -4903,6 +4917,7 @@ ${left}
     const rounds = info.fixRounds ?? 0;
     if (verification?.status === "failed" && rounds < (this.options.maxFixRounds ?? 1) && isOpen(info) && !info.stopping) {
       info.fixRounds = rounds + 1;
+      info.reportHeld = undefined;
       const names = [...failed.map((c) => c.name), ...unmet.map((u) => u.condition)].join(", ");
       this.emit({ type: "worker.log", workerId: info.id, line: `tacet: ${unmet.length > 0 ? "not done" : "checks failed"} (${names}); sent back to the worker to fix` });
       info.measure = noteSentBack(info.measure, unmet.length > 0 ? "accept" : "checks");
@@ -4915,11 +4930,14 @@ ${left}
     const changedFiles = this.watchesRules(info) ? (await this.changedFilesOf(info)).files : undefined;
     if (this.closing) return;
     if (changedFiles && (await this.sendBackForRules(worker, changedFiles))) return;
+    // Stopping while the rule's file was read: the report stays held, to be run through again on restart.
+    if (this.closing) return;
 
     const ruleNotes = changedFiles ? rulesWithChangedDoc(this.rules.list(), changedFiles).map((rule) => `\n\n${changedDocLine(rule)}`).join("") : "";
     if (!verification) {
       info.fixRounds = 0;
       const delivered: WorkerReport = { ...report, summary: report.summary + ruleNotes };
+      info.reportHeld = undefined;
       if (isOpen(info) || info.lastReport === report) this.deliverReport(worker, delivered);
       await this.saveWorker(worker);
       return;
@@ -4957,6 +4975,7 @@ ${left}
     verified.summary += ruleNotes;
     info.fixRounds = 0;
     info.measure = noteVerified(info.measure, verification.status);
+    info.reportHeld = undefined;
     if (isOpen(info) || info.lastReport === report) this.deliverReport(worker, verified);
     await this.saveWorker(worker);
   }
