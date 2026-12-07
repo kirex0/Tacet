@@ -54,8 +54,8 @@
     "prepack": "npm run build"
   },
   "dependencies": {
-    "@agentclientprotocol/claude-agent-acp": "^0.113.0",
-    "@agentclientprotocol/sdk": "^2.9.1",
+    "@agentclientprotocol/claude-agent-acp": "^0.114.0",
+    "@agentclientprotocol/sdk": "^2.12.1",
     "@modelcontextprotocol/sdk": "^1.32.2",
     "ink": "^8.0.0",
     "jose": "^6.2.18",
