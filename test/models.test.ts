@@ -30,8 +30,10 @@ function startupAgent(options: { crash?: boolean; missing?: boolean; rpcError?: 
   let drain!: () => void;
   let stderr!: (line: string) => void;
   const exited = new Promise<{ code: number | null; error?: Error }>((resolve) => { exit = resolve; });
-  if (options.missing) exit({ code: null, error: new Error("spawn test-agent ENOENT") });
   const stderrClosed = new Promise<void>((resolve) => { drain = resolve; });
+  // A command that cannot be spawned has its stderr closed at once, as the real runner sees it. Left open, the
+  // adapter's wait for it rests on an unref'd timer alone, and Node 22 ends the test's event loop before it fires.
+  if (options.missing) { exit({ code: null, error: new Error("spawn test-agent ENOENT") }); drain(); }
   const stdout = new ReadableStream<Uint8Array>({ start(controller) { output = controller; } });
   const stdin = new WritableStream<Uint8Array>({
     write(chunk) {

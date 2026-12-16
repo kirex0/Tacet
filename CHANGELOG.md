@@ -62,6 +62,7 @@ Notable changes to Tacet. The format follows [Keep a Changelog](https://keepacha
 - A review that asked for changes kept its item in Needs you after the worker was merged. It now leaves with the merge.
 - "Checks failed on worker X's branch:" ended in nothing when the checks passed but an acceptance condition was not met. It now names the unmet conditions, in the web GUI, the terminal and Needs you.
 - An agent that started but failed straight afterwards was never closed, so a failing conductor left one agent process running on every retry.
+- `cross-spawn`, which the MCP SDK uses to start stdio MCP servers, is now 7.1.2. 7.0.6 had a critical advisory for command and argument injection on Windows; `npm install` no longer reports it.
 
 ## 0.0.1
 

@@ -91,7 +91,7 @@ The full notes are in [Hosted mode](hosted-mode.md#security-notes); read them be
 - **The event log is never trimmed.**
 - **Cards cannot be answered remotely in local mode.** Notifications tell you one is waiting; answering needs the machine Tacet runs on, or a [hosted](hosted-mode.md) gateway.
 - **Hosted mode is server-side only.** [Hosted mode](hosted-mode.md) covers the listener, sign-in and the company layer. The web GUI under a path or inside another site is not built, storage is still local files, and workers still run on the gateway's machine. A hosted gateway has one shared chat and one set of workers for everyone signed in to it.
-- **macOS and Linux are untested,** and so are the Codex, OpenCode, Goose and Antigravity profiles.
+- **macOS and Linux are untested,** and so are the OpenCode and Goose profiles. Codex and Antigravity have only had short runs.
 - **Not on npm.** Tacet installs from a clone.
 - In the web GUI's Settings screen only Appearance can be changed; the rest is shown read-only and is changed in `.tacet/config.json`.
 - The conductor's messages are rendered with paragraphs, lists, bold and inline code only; full Markdown is rendered in the files reader.
