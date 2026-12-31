@@ -1,3 +1,4 @@
+import { OptionText } from "./option-text.js";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { Card, WorkerInfo } from "../../src/core/types.ts";
 import { Icon, type IconName } from "./icons.tsx";
@@ -122,7 +123,7 @@ export function DecisionCard({ card, hotkeys = false, focusDefault = true }: { c
           {card.options.map((option, index) => (
             <button key={option.id} ref={option.id === card.defaultOption ? defaultButton : undefined} className="option" data-role={roles[option.id]} disabled={busy} onClick={() => answer({ optionId: option.id })}>
               {hotkeys && index < 9 && <kbd>{index + 1}</kbd>}
-              {option.label}
+              <OptionText option={option} />
             </button>
           ))}
         </div>

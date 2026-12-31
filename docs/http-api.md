@@ -59,6 +59,8 @@ A file is found by its id in the worker's own list, never by a path. Inline text
 
 There is no route that starts a worker. Workers are started by the conductor: send it a message.
 
+A worker may have a `kind` (`frontend`, `backend`, `tests`, `docs`, `bugfix` or `refactor`) and, when Tacet or the conductor chose its agent in `auto` mode, a `choice`: `why` (`lead`, `retry`, `pick` or `learning`) and `text`, the sentence shown in the chat. An option on an `agent_choice` card may have a `detail`, the agent's record in a line, and `lead: true` on the one that is clearly best. See [Choosing by track record](agents-and-models.md#choosing-by-track-record).
+
 ## Dashboard
 
 | Route | What it does |

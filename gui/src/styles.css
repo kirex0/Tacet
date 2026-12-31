@@ -1446,6 +1446,23 @@ a.block-link:hover {
   gap: 10px;
   text-align: left;
 }
+.option-text {
+  display: grid;
+  gap: 3px;
+}
+.option-detail {
+  font-size: 12px;
+  color: var(--text-2);
+}
+.option-lead {
+  margin-left: 8px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  font-size: 11px;
+  white-space: nowrap;
+  background: var(--green-tint);
+  color: var(--green);
+}
 .option:hover:not(:disabled) {
   background: var(--accent-tint);
   border-color: var(--accent);

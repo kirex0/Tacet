@@ -6,6 +6,7 @@ Notable changes to Tacet. The format follows [Keep a Changelog](https://keepacha
 
 ### Added
 
+- In `auto` mode Tacet gives work to the agent with the best record at that kind of work, and says why in the chat. Until two agents have five results of a kind, the conductor chooses and gives its reason. The card that asks which agent to use shows the same counts. An agent you name, your rules and your default still come first. See [Choosing by track record](docs/agents-and-models.md#choosing-by-track-record).
 - The conductor is given its own rules: instruction rules whose `roles` include `conductor`. Standing ones come in its first turn, at the head of every snapshot, which never drops them, and on a "[tacet]" line when one is added, changed or removed. Rules tied to a workflow command come with the note on a message that starts with that command, in `worker_start`'s result as `rules_for_this_workflow` (or with the answer to the agent card, when the start waited on one), and in a snapshot while a worker on that command is open. Each comes with its file. A headless conductor reads its standing rules from `tacet_status` as `rules`. See [The conductor](docs/rules-and-lessons.md#the-conductor).
 - A reviewer is told the standing rules that fit the work it reviews, with the same conditions as a worker, matched against the files the worker changed. A rule with a file is named for the reviewer to read with `rule_read`, as it stood before the work, and a change to that file is to be named in its findings. See [Reviewers](docs/rules-and-lessons.md#reviewers).
 - How a standing rule reaches a worker depends on the rule. A rule with `paths` reaches every worker its other fields fit, whatever it was tagged: a short one is written out with its condition ("For files matching \`gui/**\`: ..."), and a longer one, or one with a `doc`, is named for the worker to read with `rule_read`. A worker that changed files such a rule covers without reading it is sent back once with the rule. A report from a worker that changed a rule's file says so. See [How a rule reaches a worker](docs/rules-and-lessons.md#how-a-rule-reaches-a-worker).
@@ -40,6 +41,8 @@ Notable changes to Tacet. The format follows [Keep a Changelog](https://keepacha
 
 ### Fixed
 
+- An agent that says its credit balance is too low, or that it has insufficient credits, is recognised as being at its limit, so work goes to another agent. An agent still at its limit is left alone for longer each time, up to 4 hours, instead of being tried every 15 minutes.
+- In `auto` mode an agent named in your message is used even when the conductor does not pass it on, as in `ask` mode.
 - Merging a worker while Tacet was still comparing its files with another worker's no longer brings back a warning that the two overlap.
 - When you stop an idle worker that had called `report`, the conductor is no longer told its summary was "taken from its last message because it did not call report".
 - A worker that reported done twice at once, and was sent back over it for failing checks or for a rule it had not read, no longer has the other report delivered to the conductor while it redoes the work. Only the report it makes after being sent back reaches the conductor.
