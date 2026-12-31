@@ -49,7 +49,7 @@ import type {
   WorkerUpdate,
 } from "./core/types.js";
 import { isOpen } from "./core/types.js";
-import { classifyFailure, TROUBLE_MS, type FailureKind } from "./agents/health.js";
+import { classifyFailure, limitWait, TROUBLE_MS, type FailureKind } from "./agents/health.js";
 import { DashboardService } from "./dashboard/service.js";
 import { FileTracker, openLocated, type Located, type TrackedWorker } from "./files/tracker.js";
 import { deriveLabel, normalizeLabel } from "./core/label.js";
@@ -532,6 +532,8 @@ export class Gateway {
   private readonly agentChoice = new Map<string, string>();
   /** Agents that failed in a way that will repeat, by profile. Kept in memory: a restart is a fair moment to try again. */
   private readonly trouble = new Map<string, { kind: FailureKind; reason: string; at: number; until?: number }>();
+  /** Usage limits an agent has run into, one after another, with no finished turn between them. Outlives the entry in `trouble`. */
+  private readonly outages = new Map<string, number>();
   /** Workers whose work is being handed over right now, so two handovers of one worker cannot both start. */
   private readonly handingOff = new Set<string>();
   /** Extra turns the human granted today, per limit. */
@@ -1837,6 +1839,19 @@ export class Gateway {
       return undefined;
     }
     return entry;
+  }
+
+  private noteTrouble(name: string, kind: FailureKind, reason: string): void {
+    const at = Date.now();
+    let span = TROUBLE_MS[kind];
+    if (kind === "limit") {
+      // Several workers failing together, or a person trying again during the wait, is one outage.
+      const same = this.troubleOf(name)?.kind === "limit";
+      const outages = Math.max(1, (this.outages.get(name) ?? 0) + (same ? 0 : 1));
+      this.outages.set(name, outages);
+      span = limitWait(outages);
+    }
+    this.trouble.set(name, { kind, reason, at, ...(span !== undefined ? { until: at + span } : {}) });
   }
 
   /** The `trouble` field of worker_list and the snapshot, as an object to spread. */
@@ -3763,6 +3778,7 @@ ${left}
         worker.nudged = false;
         // A turn that ended on its own shows the agent works again.
         this.trouble.delete(info.profile);
+        this.outages.delete(info.profile);
         this.clearStuck(worker);
 
         if (!worker.handedOff && info.command && stopReason === "end_turn") {
@@ -5056,11 +5072,7 @@ ${left}
     }
     const kind = raw ?? classifyFailure(info.error);
     if (kind) info.measure = noteFailure(info.measure, kind);
-    if (kind) {
-      const at = Date.now();
-      const span = TROUBLE_MS[kind];
-      this.trouble.set(info.profile, { kind, reason: info.error, at, ...(span !== undefined ? { until: at + span } : {}) });
-    }
+    if (kind) this.noteTrouble(info.profile, kind, info.error);
     await this.closeWorker(worker);
     // A reviewer has no task of its own to move, so only a worker's failure offers a handover.
     const others = kind && !info.reviewOf ? this.options.profiles.filter((p) => p.name !== info.profile && this.available.includes(p.name) && !this.troubleOf(p.name)).map((p) => p.name) : [];
@@ -5502,11 +5514,7 @@ ${left}
     this.pauseConductor();
     // Marked like a worker's agent that hit its limit, so workers avoid it and it is not offered as the way out.
     const profileName = this.options.conductorProfile;
-    if (profileName) {
-      const at = Date.now();
-      const span = TROUBLE_MS.limit;
-      this.trouble.set(profileName, { kind: "limit", reason: message, at, ...(span !== undefined ? { until: at + span } : {}) });
-    }
+    if (profileName) this.noteTrouble(profileName, "limit", message);
     const again = new Date(conductor.pausedUntil!).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
     const asked = conductor.humanTry;
     conductor.humanTry = false;
@@ -5652,6 +5660,7 @@ ${left}
         this.expireCards((card) => this.cardActions.get(card.id)?.type === "conductor_switch");
         const name = this.options.conductorProfile;
         if (name && this.trouble.get(name)?.kind === "limit") this.trouble.delete(name);
+        if (name) this.outages.delete(name);
         conductor.turns += 1;
         conductor.lastTurnAt = Date.now();
         if (!conductor.clearing) await this.saveConductor();
