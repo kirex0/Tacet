@@ -28,7 +28,7 @@ export interface Candidate {
 }
 
 /** The conductor's own choice of agent. */
-export interface Pick {
+export interface AgentPick {
   profile: string;
   reason?: string;
 }
@@ -93,7 +93,7 @@ export function leadingGroup(candidates: Candidate[], record: Map<string, Tally>
 }
 
 /** The agent for the next piece of work. Undefined when there is nothing to go on: neither a kind nor a usable pick. */
-export function chooseAgent(input: { workers: WorkerInfo[]; kind?: WorkKind; candidates: Candidate[]; pick?: Pick }): { profile: string; why: ChoiceWhy } | undefined {
+export function chooseAgent(input: { workers: WorkerInfo[]; kind?: WorkKind; candidates: Candidate[]; pick?: AgentPick }): { profile: string; why: ChoiceWhy } | undefined {
   const { workers, kind, candidates, pick } = input;
   if (candidates.length === 0) return undefined;
   if (!kind) return pick && candidates.some((c) => c.name === pick.profile) ? { profile: pick.profile, why: "pick" } : undefined;
@@ -121,7 +121,7 @@ export function chooseAgent(input: { workers: WorkerInfo[]; kind?: WorkKind; can
 const counts = (tally: Tally): string => `${tally.clean} of ${tally.counted}`;
 
 /** Why this agent, in a sentence or two. `workers` are those there were when it was chosen. */
-export function choiceText(input: { workers: WorkerInfo[]; kind?: WorkKind; label: string; profile: string; why: ChoiceWhy; pick?: Pick }): string {
+export function choiceText(input: { workers: WorkerInfo[]; kind?: WorkKind; label: string; profile: string; why: ChoiceWhy; pick?: AgentPick }): string {
   const { workers, kind, label, profile, why, pick } = input;
   const started = `Started "${label}" on ${profile}`;
   const reason = pick?.reason?.replace(/[.\s]+$/, "");

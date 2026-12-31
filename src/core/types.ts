@@ -340,6 +340,10 @@ export type RuleInput = Omit<Rule, "id" | "createdAt" | "when" | "scope"> & { wh
 export interface CardOption {
   id: string;
   label: string;
+  /** A line about the option, such as an agent's record on this kind of work. */
+  detail?: string;
+  /** The one option whose record is clearly best. */
+  lead?: true;
 }
 
 /** One model an agent offers: the id it is selected by, and what the agent calls it. */

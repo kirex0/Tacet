@@ -10,6 +10,7 @@ import { evaluateAccept, parseAccept } from "./acceptance.js";
 import { runCheck, type Check } from "./checks.js";
 import { formatSnapshot, resolveRollover, shouldRollOver, type RolloverConfig } from "./conductor/snapshot.js";
 import { composeTurn, CONDUCTOR_RULES_HEADING, followUp, lostConversationNote, newConversationNote, repeatNudge, rolloverNote, reviewBrief, STOP_PROMPT, switchedAgentNote, WHERE_PROMPT, workerBrief, workflowBrief, workflowRulesHeading, lessonsSection, type Inbound } from "./conductor/briefs.js";
+import { chooseAgent, choiceText, leadingGroup, offered, recordLine, tallies, type Candidate, type AgentPick } from "./measure/track-record.js";
 import { measureBrief, noteCall, noteFailure, noteHandedOff, noteReview, noteSentBack, noteVerified, notePeak } from "./measure/record.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { guiDir, nodeScript } from "./config.js";
@@ -45,10 +46,12 @@ import type {
   Verification,
   WorkerFile,
   WorkerInfo,
+  WorkKind,
+  ChoiceWhy,
   WorkerReport,
   WorkerUpdate,
 } from "./core/types.js";
-import { isOpen } from "./core/types.js";
+import { isOpen, WORK_KINDS } from "./core/types.js";
 import { classifyFailure, limitWait, TROUBLE_MS, type FailureKind } from "./agents/health.js";
 import { DashboardService } from "./dashboard/service.js";
 import { FileTracker, openLocated, type Located, type TrackedWorker } from "./files/tracker.js";
@@ -239,6 +242,12 @@ export interface StartWorkerRequest {
   brief: string;
   profile?: string;
   tags?: string[];
+  /** What kind of work it is; its result counts towards the agent's record for that kind. */
+  kind?: WorkKind;
+  /** The conductor's own choice of agent, heard in auto mode while there is no record to go by. `profile` is the person's. */
+  pick?: AgentPick;
+  /** Internal, set by handoffWorker: how `profile` was chosen when the person did not name it. */
+  chosen?: Choice;
   /** A few words naming what the worker is for; derived when absent. */
   label?: string;
   phase?: string;
@@ -265,6 +274,13 @@ export interface StartWorkerRequest {
   continueOf?: { workerId: string; handover: string; workspace?: { cwd: string; isolated: boolean; branch?: string; baseCommit?: string } };
   /** What "done" means for this worker. Checked by the gateway when it reports done. */
   accept?: AcceptCondition[];
+}
+
+/** An agent chosen in auto mode, with the workers there were at the time, which the sentence about it counts. */
+interface Choice {
+  profile: string;
+  why: ChoiceWhy;
+  workers: WorkerInfo[];
 }
 
 /** A worker's id, with its label when it has one, for a sentence a person or the conductor reads. */
@@ -428,6 +444,19 @@ const optionalString = (value: unknown): string | undefined =>
   typeof value === "string" && value.trim() ? value.trim() : undefined;
 const stringList = (value: unknown): string[] =>
   Array.isArray(value) ? value.filter((v): v is string => typeof v === "string" && v.trim() !== "").map((v) => v.trim()) : [];
+/** `kind` as the conductor passes it. A word that is not on the list is no kind: it must not stop the work. */
+function workKind(value: unknown): WorkKind | undefined {
+  const word = optionalString(value)?.toLowerCase();
+  return WORK_KINDS.find((kind) => kind === word);
+}
+/** `pick` as the conductor passes it, with its reason on one line and cut short. Anything else is no pick. */
+function agentPick(value: unknown): AgentPick | undefined {
+  if (typeof value !== "object" || value === null) return undefined;
+  const { profile, reason } = value as { profile?: unknown; reason?: unknown };
+  const name = optionalString(profile);
+  const why = optionalString(reason)?.replace(/\s+/g, " ").slice(0, 120);
+  return name ? { profile: name, ...(why ? { reason: why } : {}) } : undefined;
+}
 /** `mcp` as the conductor passes it: a list of server names, or absent. */
 function mcpNames(value: unknown): string[] {
   if (value === undefined || value === null) return [];
@@ -532,6 +561,8 @@ export class Gateway {
   private readonly agentChoice = new Map<string, string>();
   /** Agents that failed in a way that will repeat, by profile. Kept in memory: a restart is a fair moment to try again. */
   private readonly trouble = new Map<string, { kind: FailureKind; reason: string; at: number; until?: number }>();
+  /** Workers whose agent is chosen but which are not in `live` yet. */
+  private readonly places = new Set<WorkerInfo>();
   /** Usage limits an agent has run into, one after another, with no finished turn between them. Outlives the entry in `trouble`. */
   private readonly outages = new Map<string, number>();
   /** Workers whose work is being handed over right now, so two handovers of one worker cannot both start. */
@@ -1661,6 +1692,15 @@ export class Gateway {
 
   /** Starts a worker, or raises a card when the human must choose which agent runs it. */
   async requestWorker(request: StartWorkerRequest): Promise<{ worker: WorkerInfo } | { card: Card }> {
+    const places: WorkerInfo[] = [];
+    try {
+      return await this.openRequest(request, places);
+    } finally {
+      for (const place of places) this.places.delete(place);
+    }
+  }
+
+  private async openRequest(request: StartWorkerRequest, places: WorkerInfo[]): Promise<{ worker: WorkerInfo } | { card: Card }> {
     // Before a card is raised or anything is created: a bad condition starts nothing.
     const accept = parseAccept(request.accept);
     const tags = request.tags ?? [];
@@ -1671,6 +1711,7 @@ export class Gateway {
       ? undefined
       : this.agentChoice.get(request.taskId) ?? this.options.defaultWorkerProfile ?? (this.available.length === 1 ? this.available[0] : undefined);
     const auto = this.workerMode() === "auto";
+    let choice = request.chosen;
 
     if (!hard && !soft) {
       if (this.available.length === 0) {
@@ -1683,6 +1724,13 @@ export class Gateway {
         const named = said ? namedProfile(said, this.options.profiles.filter((p) => this.available.includes(p.name) && !this.troubleOf(p.name))) : undefined;
         if (named) return this.requestWorker({ ...request, profile: named });
         return { card: this.askWhichAgent(request, tags) };
+      }
+      if (auto && !request.model && !request.reviewOf) {
+        // Named by the person, it is tried even when it was in trouble: they may have just put that right.
+        const said = this.conductor.turnHuman;
+        const named = said ? namedProfile(said, this.options.profiles.filter((p) => this.available.includes(p.name))) : undefined;
+        if (named) return this.requestWorker({ ...request, profile: named });
+        choice = this.chooseByRecord(request, tags);
       }
     }
 
@@ -1701,7 +1749,15 @@ export class Gateway {
       if (hard || !auto) throw new Error(this.capMessage(profile));
       profile = this.profile(this.pickProfile(tags));
     } else if (!profile && auto && !request.model) {
-      profile = this.profile(this.pickProfile(tags));
+      profile = this.profile(choice?.profile ?? this.pickProfile(tags));
+      // Making a worktree takes a moment. Until the worker is recorded this stands for it, so another start made meanwhile sees it.
+      const place: WorkerInfo = {
+        id: "", taskId: request.taskId, profile: profile.name, agent: profile.agent, cwd: "", isolated: false, state: "starting", turns: 0, startedAt: now(), tags,
+        ...(request.kind ? { kind: request.kind } : {}),
+        ...(choice ? { choice: { why: choice.why, text: "" } } : {}),
+      };
+      places.push(place);
+      this.places.add(place);
     }
 
     // A command that only another agent offers moves a soft choice there. Nothing offering it keeps the choice.
@@ -1734,6 +1790,8 @@ export class Gateway {
     );
     if (!model && requestedModel) model = await this.resolveFor(profile!.name, requestedModel);
     const chosen: AgentProfile = profile!;
+    // A workflow that only another agent offers moved the choice, so what led to it no longer holds.
+    if (choice?.profile !== chosen.name) choice = undefined;
     const command = requested ?? workflowCommand(chosen.entry);
     // Routing above used the command asked for; what reaches the worker fits the command it will really run.
     const working = { ...target, command };
@@ -1757,6 +1815,7 @@ export class Gateway {
     const rulesText = workerRulesSection(deliveries);
     const pointed = pointedPathRules(deliveries);
 
+    const label = this.labelFor(request, command);
     const info: WorkerInfo = {
       id,
       taskId: request.taskId,
@@ -1770,12 +1829,14 @@ export class Gateway {
       turns: 0,
       startedAt: now(),
       tags,
+      ...(request.kind && !request.reviewOf ? { kind: request.kind } : {}),
+      ...(choice ? { choice: { why: choice.why, text: choiceText({ workers: choice.workers, kind: request.kind, label: label.label ?? request.taskId, profile: chosen.name, why: choice.why, pick: request.pick }) } } : {}),
       phase: request.phase,
       model,
       ...(mcp.names.length > 0 ? { mcp: mcp.names } : {}),
       scheduleRun: request.scheduleRun,
       command,
-      ...this.labelFor(request, command),
+      ...label,
       brief: request.reviewOf ? undefined : request.brief.slice(0, 3000),
       reviewOf: request.reviewOf,
       ...(request.continueOf ? { continues: request.continueOf.workerId } : {}),
@@ -1860,6 +1921,45 @@ export class Gateway {
     return entry ? { trouble: `${entry.kind}: ${entry.reason.slice(0, 200)}` } : {};
   }
 
+  /** Agents that may be given work now: available and under their own cap, without those in trouble while any other is left. */
+  private usableProfiles(except?: string): AgentProfile[] {
+    const usable = this.options.profiles.filter((p) => this.available.includes(p.name) && !this.atCap(p) && p.name !== except);
+    // An agent in trouble is left out, unless that leaves nothing: trying one is better than refusing.
+    const healthy = usable.filter((p) => !this.troubleOf(p.name));
+    return healthy.length > 0 ? healthy : usable;
+  }
+
+  /** Every worker there is or has been, with those about to be recorded. */
+  private everyWorker(): WorkerInfo[] {
+    return [...[...this.live.values()].map((w) => w.info), ...this.places];
+  }
+
+  /** The agent the record, or the conductor's pick, leads to in auto mode. Undefined when neither has anything to say. */
+  private chooseByRecord(work: { kind?: WorkKind; pick?: AgentPick }, tags: string[], except?: string): Choice | undefined {
+    const usable = this.usableProfiles(except);
+    const wanted = new Set(tags.map((t) => t.toLowerCase()));
+    const fitting = usable.filter((p) => (p.tags ?? []).some((t) => wanted.has(t.toLowerCase())));
+    const waiting = (name: string): number => [...this.places].filter((w) => w.profile === name).length;
+    const candidates: Candidate[] = (fitting.length > 0 ? fitting : usable).map((p) => ({ name: p.name, active: this.activeOn(p.name) + waiting(p.name) }));
+    const workers = this.everyWorker();
+    const choice = chooseAgent({ workers, kind: work.kind, candidates, pick: work.pick });
+    // Copied, because results go on changing while the worker starts.
+    return choice && { ...choice, workers: workers.map((w) => ({ ...w })) };
+  }
+
+  /** An agent's record by kind of work, for worker_list. Only kinds it has worked on; absent when there are none. */
+  private recordOf(name: string): { record?: Partial<Record<WorkKind, { clean: number; counted: number; offered: boolean }>> } {
+    const workers = this.everyWorker();
+    const candidates = this.usableProfiles().map((p) => ({ name: p.name, active: 0 }));
+    const record: Partial<Record<WorkKind, { clean: number; counted: number; offered: boolean }>> = {};
+    for (const kind of WORK_KINDS) {
+      const all = tallies(workers, kind);
+      const own = all.get(name);
+      if (own) record[kind] = { clean: own.clean, counted: own.counted, offered: leadingGroup(candidates, all).length === 0 && offered(candidates, all).includes(name) };
+    }
+    return Object.keys(record).length > 0 ? { record } : {};
+  }
+
   /**
    * Available agents under their own cap, best first: those sharing a tag with the work (when any do), then the rest;
    * within each, the fewest active workers, ties in profile order. Agents in trouble are left out while any other is left.
@@ -1867,10 +1967,7 @@ export class Gateway {
   private rankProfiles(tags: string[], except?: string): string[] {
     const wanted = new Set(tags.map((t) => t.toLowerCase()));
     const order = new Map(this.options.profiles.map((p, index) => [p.name, index]));
-    const usable = this.options.profiles.filter((p) => this.available.includes(p.name) && !this.atCap(p) && p.name !== except);
-    // An agent in trouble is left out, unless that leaves nothing: trying one is better than refusing.
-    const healthy = usable.filter((p) => !this.troubleOf(p.name));
-    const candidates = healthy.length > 0 ? healthy : usable;
+    const candidates = this.usableProfiles(except);
     const byLoad = (list: AgentProfile[]) =>
       list
         .map((p) => ({ p, load: this.activeOn(p.name) }))
@@ -1932,8 +2029,16 @@ export class Gateway {
       }
     }
     const scope = tags[0] ? `tag:${tags[0].toLowerCase()}` : "all";
+    const { kind } = request;
+    const record = kind ? tallies(this.everyWorker(), kind) : undefined;
+    const leaders = record ? leadingGroup(this.available.map((name) => ({ name, active: 0 })), record) : [];
     const options: CardOption[] = this.available.flatMap((name) => [
-      { id: `use:${name}`, label: `Use ${name} for this task` },
+      {
+        id: `use:${name}`,
+        label: `Use ${name} for this task`,
+        ...(kind && record ? { detail: recordLine(kind, record.get(name)) } : {}),
+        ...(leaders.length === 1 && leaders[0] === name ? { lead: true as const } : {}),
+      },
       { id: `always:${name}`, label: `Always use ${name} for ${scope === "all" ? "all work" : `work tagged ${tags[0]}`}` },
     ]);
     return this.raiseCard(
@@ -2725,11 +2830,14 @@ ${left}
 
     switch (tool) {
       case "worker_start": {
+        const pick = agentPick(args.pick);
         const outcome = await this.requestWorker({
           taskId: asString(args.task, "task"),
           brief: asString(args.brief, "brief"),
           profile: optionalString(args.profile),
           tags: stringList(args.tags),
+          kind: workKind(args.kind),
+          pick,
           label: optionalString(args.label),
           phase: optionalString(args.phase)?.toLowerCase(),
           command: optionalString(args.command),
@@ -2749,6 +2857,7 @@ ${left}
           label: worker.label ?? null,
           state: worker.state,
           agent: worker.agent,
+          ...(worker.choice ? { agent_choice: `${worker.choice.text}${pick && worker.choice.why !== "pick" ? " Your pick was not used." : ""}` } : {}),
           model: worker.model ?? null,
           branch: worker.branch ?? null,
           workflow: worker.command ?? null,
@@ -2834,6 +2943,7 @@ ${left}
               active: this.activeOn(p.name),
               ...(p.maxWorkers !== undefined ? { max_workers: p.maxWorkers } : {}),
               default: p.name === this.options.defaultWorkerProfile,
+              ...this.recordOf(p.name),
               ...this.troubleNote(p.name),
             })),
           worker_mode: this.workerMode(),
@@ -5187,7 +5297,8 @@ ${left}
       // Its worktree is only certain to stay or go once the close is done. A failure marks the worker failed a moment before it closes it.
       if (!old.closeRun && !info.endedAt) throw new Error(`worker ${info.id} is still shutting down; try again in a moment`);
       await old.closeRun;
-      const target = options.profile ?? this.otherAgent(info);
+      const chosen = options.profile || this.workerMode() !== "auto" ? undefined : this.chooseByRecord({ kind: info.kind }, info.tags, info.profile);
+      const target = options.profile ?? chosen?.profile ?? this.otherAgent(info);
       const same = target === info.profile;
       const kept = info.isolated && info.branch && !info.workspaceRemoved && existsSync(info.cwd);
       // A worker in the main checkout has no worktree to keep, but what it changed is there, so the next one works there too.
@@ -5205,7 +5316,9 @@ ${left}
         taskId: info.taskId,
         brief: info.brief ?? `Continue task ${info.taskId}.`,
         profile: target,
+        chosen,
         tags: info.tags,
+        kind: info.kind,
         label: info.label,
         phase: info.phase,
         // A workflow the first agent was started on is offered to the next only when it is the same agent, or the command was the

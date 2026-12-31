@@ -180,8 +180,13 @@ const TOOLS: Record<string, Def> = {
     inputSchema: {
       task: z.string().describe("Short task id or title, e.g. a ticket key"),
       brief: z.string().describe("Complete instructions for the worker"),
-      profile: z.string().optional().describe("Agent profile to use; omit to let rules, the human's default or Tacet decide"),
-      tags: z.array(z.string()).optional().describe('What kind of work this is, e.g. ["frontend", "angular"]'),
+      profile: z.string().optional().describe("The agent the human named for this work. Only for that: your own choice goes in pick. Omit to let rules, the human's default or Tacet decide"),
+      tags: z.array(z.string()).optional().describe('Words for what the work involves, e.g. ["frontend", "angular"]'),
+      kind: z.string().optional().describe('What kind of work this is: "frontend", "backend", "tests", "docs", "bugfix" or "refactor". Tacet keeps each agent\'s record by kind and uses it to choose. Omit when none fits.'),
+      pick: z
+        .object({ profile: z.string(), reason: z.string().optional().describe("A few words, shown to the human") })
+        .optional()
+        .describe("Your own choice of agent, used only in auto mode and only until Tacet has enough results to compare agents on this kind of work. Choose from what you know of the task, among profiles worker_list does not mark offered: false for the kind."),
       label: z.string().optional().describe('A few words for what this worker builds, such as "Notes API" or "Empty-title check"; at most 40 characters. It is how the human tells workers apart. Omit and Tacet takes the first words of the brief.'),
       phase: z.string().optional().describe('"analysis", "implementation" or "review"'),
       command: z.string().optional().describe('A workflow command of the agent to run, such as "/review". The brief becomes its arguments. See workflow_list.'),
