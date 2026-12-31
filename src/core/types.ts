@@ -116,6 +116,16 @@ export interface WorkerMeasure {
   handedOff?: boolean;
 }
 
+/** The kinds of work an agent's record is kept by. A fixed list, so "ui" and "frontend" cannot become two records. */
+export const WORK_KINDS = ["frontend", "backend", "tests", "docs", "bugfix", "refactor"] as const;
+export type WorkKind = (typeof WORK_KINDS)[number];
+
+/**
+ * How an agent came to be chosen in auto mode: it leads on this kind of work, it is given another try, the conductor picked it,
+ * or there is not enough to go on yet.
+ */
+export type ChoiceWhy = "lead" | "retry" | "pick" | "learning";
+
 export interface WorkerInfo {
   id: string;
   taskId: string;
@@ -139,6 +149,10 @@ export interface WorkerInfo {
   error?: string;
   lastReport?: WorkerReport;
   tags: string[];
+  /** What kind of work this is, as the conductor saw it. Its result counts towards the agent's record for that kind. */
+  kind?: WorkKind;
+  /** Set only when Tacet or the conductor chose the agent in auto mode; `text` is the sentence people are shown. */
+  choice?: { why: ChoiceWhy; text: string };
   phase?: string;
   model?: string;
   /** The MCP servers this worker was given, sorted. Fixed when it starts; a resume re-resolves them. Omitted when none. */
