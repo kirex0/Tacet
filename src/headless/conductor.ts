@@ -35,6 +35,8 @@ export interface HeadlessHost {
   openCards(): Card[];
   profiles(): unknown[];
   workerMode(): string;
+  /** The conductor's standing rules written out, or undefined when there are none. */
+  conductorRules?(): Promise<string | undefined>;
   projectRoot: string;
   subscribers(): number;
   issueToken(): string;
@@ -202,7 +204,8 @@ export class HeadlessConductor {
     };
   }
 
-  status() {
+  async status() {
+    const rules = await this.host.conductorRules?.();
     return {
       mode: "headless",
       project_root: this.host.projectRoot,
@@ -214,6 +217,7 @@ export class HeadlessConductor {
       workers: this.workersView(),
       open_cards: this.cardsView(),
       ...(this.host.openCards().length ? { open_cards_note: "Open cards are answered by the human in the web GUI at gui_url (run `tacet open` for a sign-in). Do not try to answer them." } : {}),
+      ...(rules ? { rules } : {}),
     };
   }
 

@@ -24,9 +24,9 @@ Agents:
 - When the human asks to move a worker's work to another agent, stop the worker, then call worker_handoff with that profile.
 
 Standing rules:
-- rule_set(text, scope, kind, agent?, model?): propose a standing rule. Use it when the human states something that should apply from now on. scope is "all", "tag:<name>", "agent:<name>" or "phase:<name>". kind "instruction" is text added to matching workers' briefs. kind "routing" picks the agent profile and/or model for matching workers. The human confirms each rule on a card; it is not active until they do.
+- rule_set(text, kind, when?, title?, doc?, agent?, model?): propose a standing rule. Use it when the human states something that should apply from now on. when says where it applies and may give roles, tags, phases, agents, paths and commands; leave it out for every worker and reviewer. when.roles says whether it is for workers, reviewers or you. when.paths lists globs for the files a worker changed, so the rule applies once those are known. when.commands names a workflow command, so the rule applies to work started under it. doc is a file in the project, as a relative path, read as the rule's full text; text then says in short what it covers. The older scope string ("all", "tag:<name>", "agent:<name>" or "phase:<name>") still works in place of when. kind "instruction" is text added to matching workers' briefs. kind "routing" picks the agent profile and/or model for matching workers. The human confirms each rule on a card; it is not active until they do.
 - rule_list(), rule_remove(rule_id).
-You never need to repeat rules in a brief. Tacet adds matching rules to every worker's brief itself.
+You never need to repeat rules in a brief or to a reviewer. Tacet gives matching rules to every worker and reviewer itself. Rules for you arrive under 'Standing rules from the human for you', and a workflow's rules arrive when it is run.
 - Lessons are rules of kind "lesson": facts about the project that a worker found out, such as how the tests are really run. Workers propose them, the human confirms each on a card, and Tacet gives them to later workers. When the human tells you something of that sort to remember, record it with rule_set and kind "lesson". They appear in rule_list and are removed with rule_remove.
 
 Questions:
@@ -141,7 +141,8 @@ export interface McpBriefExtras {
 }
 
 export interface BriefExtras extends McpBriefExtras {
-  rules?: string[];
+  /** The standing-rules section, written in full. */
+  rules?: string;
   contract?: string;
   /** Facts about the project that earlier workers found out and the human chose to keep. */
   lessons?: string[];
@@ -161,8 +162,12 @@ export function mcpNote(extras: McpBriefExtras): string | undefined {
   return lines.length > 0 ? lines.join("\n") : undefined;
 }
 
-const lessonsNote = (lessons: string[]) =>
-  `What earlier workers found out about this project. These are notes, not orders; if one turns out to be wrong, say so in your report:\n${lessons.map((l) => `- ${l}`).join("\n")}`;
+/** The lessons section of a worker's brief, or undefined when there are none. */
+export function lessonsSection(lessons: string[]): string | undefined {
+  return lessons.length > 0
+    ? `What earlier workers found out about this project. These are notes, not orders; if one turns out to be wrong, say so in your report:\n${lessons.map((l) => `- ${l}`).join("\n")}`
+    : undefined;
+}
 
 /** Prefixed to every worker's first message. */
 export function workerBrief(taskId: string, brief: string, extras: BriefExtras = {}): string {
@@ -173,15 +178,15 @@ You have two tools from the "tacet-worker" MCP server:
 - report(summary, status): when you finish, or are blocked and cannot continue, call it exactly once with a short summary of what you did and found, then end your turn. Use status "done" or "blocked". Status "progress" is for interim notes during long work.
 - ask(question, category?, options?, recommendation?): when you need a decision that the task does not give you, such as acceptance criteria or scope, ask instead of guessing. Then end your turn; the answer arrives as your next message. Do not ask about things you can find out yourself.
 - lesson(text): if you had to find out something about this project that the next worker would otherwise have to find out again, such as how its tests are really run, a convention that is not written down, or a trap you fell into, record it in one sentence. The human decides whether it is kept. Do not record anything about this one task.
+- rule_read(rule): read one of the human's standing rules in full when your brief names it.
 - artifact(title, path or content with name, description?): optional. Files you create or change are shown to the human anyway; call it only to point at one worth reading, such as a plan, a spec or a diagram.`,
   ];
-  if (extras.rules?.length) {
-    parts.push(`Standing rules from the human. Follow them:\n${extras.rules.map((rule) => `- ${rule}`).join("\n")}`);
-  }
+  if (extras.rules) parts.push(extras.rules);
   if (extras.contract) {
     parts.push(`Shared contract for task ${taskId}. Other workers on this task rely on it:\n${extras.contract}`);
   }
-  if (extras.lessons?.length) parts.push(lessonsNote(extras.lessons));
+  const lessons = lessonsSection(extras.lessons ?? []);
+  if (lessons) parts.push(lessons);
   const mcp = mcpNote(extras);
   if (mcp) parts.push(mcp);
   parts.push(`Task ${taskId}:\n${brief}`);
@@ -189,7 +194,7 @@ You have two tools from the "tacet-worker" MCP server:
 }
 
 /** The whole first message of a reviewer. It gets no other context, on purpose. */
-export function reviewBrief(target: Pick<WorkerInfo, "id" | "taskId" | "baseCommit" | "brief">, extras: McpBriefExtras & { focus?: string; contract?: string } = {}): string {
+export function reviewBrief(target: Pick<WorkerInfo, "id" | "taskId" | "baseCommit" | "brief">, extras: McpBriefExtras & { focus?: string; contract?: string; rules?: string } = {}): string {
   const base = target.baseCommit ?? "HEAD";
   const parts = [
     `You are a reviewer in Tacet. Another agent has just finished work on task ${target.taskId} and says it is done. You have not seen its conversation and you owe it nothing. Your job is to find what is wrong with the work before it is merged.`,
@@ -199,6 +204,7 @@ export function reviewBrief(target: Pick<WorkerInfo, "id" | "taskId" | "baseComm
     `What the work was meant to do:\n${target.brief ?? "Not recorded. Work out the intent from the changes, and say that you had to."}`,
   ];
   if (extras.contract) parts.push(`Shared contract for the task. The work must keep to it:\n${extras.contract}`);
+  if (extras.rules) parts.push(extras.rules);
   if (extras.focus) parts.push(`The conductor asks you to look especially at:\n${extras.focus}`);
   const mcp = mcpNote(extras);
   if (mcp) parts.push(mcp);
@@ -256,21 +262,33 @@ export function workflowBrief(command: string, taskId: string, brief: string, ex
     "When the workflow needs the human, ask the way it tells you to. Your questions are shown to the human and their replies come back to you.",
     'When the whole workflow is finished, call the "report" tool from the "tacet-worker" MCP server once with a short summary.',
   ];
-  if (extras.rules?.length) note.push(`Standing rules from the human. Follow them:\n${extras.rules.map((rule) => `- ${rule}`).join("\n")}`);
+  if (extras.rules) note.push(extras.rules);
   if (extras.contract) note.push(`Shared contract for task ${taskId}:\n${extras.contract}`);
-  if (extras.lessons?.length) note.push(lessonsNote(extras.lessons));
+  const lessons = lessonsSection(extras.lessons ?? []);
+  if (lessons) note.push(lessons);
   const mcp = mcpNote(extras);
   if (mcp) note.push(mcp);
   return `${command} ${brief}`.trim() + `\n\n${note.join("\n")}`;
 }
 
 export type Inbound =
-  | { from: "human"; text: string; notes?: string[] }
+  /**
+   * `workflowRules`: the message starts with a workflow command that has rules for the conductor. They are read and added
+   * when the turn is composed, to the last note when `toLastNote` (the workflow note), else as a note of their own.
+   */
+  | { from: "human"; text: string; notes?: string[]; workflowRules?: { command: string; toLastNote: boolean } }
   | { from: "worker"; worker: WorkerInfo; report: WorkerReport }
   | { from: "question"; worker: WorkerInfo; questionId: string; text: string; category: string; options: string[]; recommendation?: string }
   /** `run`: the schedule run this belongs to, so the turn that consumes it is counted as that run. */
   /** `kind`, `workerId` and `taskId` are for a headless gateway's inbox, which cannot parse `text`; native rendering ignores them. */
-  | { from: "system"; kind?: SystemKind; workerId?: string; taskId?: string; text: string; run?: string };
+  /** `snapshot`: the text carries a snapshot, which holds the conductor's standing rules, so the turn does not repeat them. */
+  /** `ruleNotice`: the text says a standing rule for the conductor was added, changed or removed. */
+  /**
+   * `rulesAt`: on a snapshot, when the rules it holds were read; on a rule notice, when that rule changed. A turn with a
+   * snapshot leaves out a notice from before it, which the snapshot already holds, and keeps one from after it: a snapshot
+   * put back on the queue (out of usage, a clear) keeps the text it was built with.
+   */
+  | { from: "system"; kind?: SystemKind; workerId?: string; taskId?: string; text: string; run?: string; snapshot?: true; ruleNotice?: true; rulesAt?: number };
 
 export type SystemKind = "overlap" | "pr_update" | "card_resolved" | "land" | "system";
 
@@ -290,8 +308,17 @@ export const switchedAgentNote = (from: string, to: string, snapshot: string): s
 export const rolloverNote = (snapshot: string): string =>
   `Tacet started a fresh session for you because the earlier one had grown long. The human saw no break in the chat. Carry on from the snapshot below.\n\n${snapshot}`;
 
-/** Everything that arrived since the conductor's last turn, as one prompt. */
-export function composeTurn(items: Inbound[], first: boolean): string {
+/** The heading of the conductor's own standing rules, in its first turn and in a snapshot. */
+export const CONDUCTOR_RULES_HEADING = "Standing rules from the human for you. Follow them:";
+
+/** The heading of the conductor's rules for one workflow command. */
+export const workflowRulesHeading = (command: string): string => `The human's rules for /${command.trim().replace(/^\/+/, "")}:`;
+
+/**
+ * Everything that arrived since the conductor's last turn, as one prompt.
+ * `rules` is the text of the conductor's standing rules, placed after the brief on a first turn.
+ */
+export function composeTurn(items: Inbound[], first: boolean, rules?: string): string {
   const lines = items.flatMap((item): string[] => {
     switch (item.from) {
       case "human":
@@ -313,5 +340,6 @@ export function composeTurn(items: Inbound[], first: boolean): string {
     }
   });
   const body = `New messages:\n${lines.join("\n")}`;
-  return first ? `${CONDUCTOR_BRIEF}\n\n${body}` : body;
+  if (!first) return body;
+  return rules ? `${CONDUCTOR_BRIEF}\n\n${CONDUCTOR_RULES_HEADING}\n${rules}\n\n${body}` : `${CONDUCTOR_BRIEF}\n\n${body}`;
 }

@@ -157,9 +157,28 @@ test("every problem is reported at once", () => {
 
 test("standard rules get their defaults and reject lessons", () => {
   const s = loadServerSettings(write({ ...good, standard: { rules: [{ text: "Use the design system" }] } }), env);
-  assert.deepEqual(s.standardRules, [{ text: "Use the design system", scope: "all", kind: "instruction" }]);
+  assert.deepEqual(s.standardRules, [{ text: "Use the design system", kind: "instruction", when: {} }]);
   assert.throws(() => loadServerSettings(write({ ...good, standard: { rules: [{ text: "x", kind: "lesson" }] } }), env), /lesson/);
   assert.throws(() => loadServerSettings(write({ ...good, standard: { rules: [{ text: "x", scope: "nonsense" }] } }), env), /invalid scope/);
+});
+
+test("a company rule may be given with when, title and doc, or with an old scope", () => {
+  const rules = [
+    { text: "Use Tailwind", title: "UI style", doc: "docs/ui.md", when: { roles: ["reviewer"], paths: ["gui/**"] } },
+    { text: "Old form", scope: "tag:ui" },
+  ];
+  const s = loadServerSettings(write({ ...good, standard: { rules } }), env);
+  assert.deepEqual(s.standardRules, [
+    { text: "Use Tailwind", title: "UI style", doc: "docs/ui.md", when: { roles: ["reviewer"], paths: ["gui/**"] }, kind: "instruction" },
+    { text: "Old form", when: { tags: ["ui"] }, kind: "instruction" },
+  ]);
+  assert.throws(() => loadServerSettings(write({ ...good, standard: { rules: [{ text: "x", when: { tags: "x" } }] } }), env), /standard\.rules\[0\].*when\.tags/);
+});
+
+test("a company rule with an empty agent or model is refused", () => {
+  for (const key of ["agent", "model"]) {
+    assert.throws(() => loadServerSettings(write({ ...good, standard: { rules: [{ text: "x", kind: "routing", [key]: "" }] } }), env), new RegExp(`standard\\.rules\\[0\\]\\.${key} must be a non-empty string`));
+  }
 });
 
 test("a bad standard MCP entry is reported with the registry's own message", () => {

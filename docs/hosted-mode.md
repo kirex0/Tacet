@@ -86,7 +86,7 @@ An issuer needs a non-empty `require` list, or `allowAnyUser: true` written in s
 | `clientSecretFile` | A file that holds the client secret. Give only one of the two. | none |
 | `scopes` | The scopes to ask for. | `openid`, `profile`, `email` |
 
-Each entry in `standard.rules` has `text` (required), `scope` (`all`, `tag:<name>`, `agent:<name>` or `phase:<name>`; default `all`), `kind` (`instruction` or `routing`; default `instruction`), and optional `agent` and `model`. The kind `lesson` is refused: lessons are learned by a project, not set by the server.
+Each entry in `standard.rules` has `text` (required), `when` (an object with the optional lists `roles`, `tags`, `phases`, `agents`, `paths` and `commands`; default every worker and reviewer), `title`, `doc`, `kind` (`instruction` or `routing`; default `instruction`), and optional `agent` and `model`. The older `scope` (`all`, `tag:<name>`, `agent:<name>` or `phase:<name>`) is still read when there is no `when`. See [Rules and lessons](rules-and-lessons.md#when-a-rule-applies). The kind `lesson` is refused: lessons are learned by a project, not set by the server.
 
 ## Which sign-in method fits
 
@@ -359,8 +359,8 @@ A secret that all the servers share can come from the gateway's environment as `
       }
     },
     "rules": [
-      { "text": "Follow the company design standards for every user interface.", "scope": "all", "kind": "instruction" },
-      { "text": "Write no secrets into code or tests.", "scope": "tag:backend", "kind": "instruction" }
+      { "text": "Follow the company design standards for every user interface.", "title": "Design standards", "when": { "paths": ["gui/**"] }, "kind": "instruction" },
+      { "text": "Write no secrets into code or tests.", "when": { "tags": ["backend"] }, "kind": "instruction" }
     ]
   },
   "policy": { "mcpSources": "company-and-project" }
@@ -375,7 +375,7 @@ What `personalSecrets` does in this version:
 - A personal key is therefore personal because the gateway is: start each person's gateway with that person's key. A person who has not set it sees the server unavailable with the reason "JIRA_TOKEN is not set". It does not fall back to anyone else's key.
 - Saving a key in the GUI, and filling it from a secret store, are not here yet.
 
-Company rules are shown as the company's on the Rules page, with no Remove button, and they are never written to the project's `.tacet/rules.json`. The project's own rules keep working beside them. Only the settings file can make a rule the company's: a rule in `.tacet/rules.json` that says it is the company's is treated as the project's own, and can be removed.
+Company rules are shown as the company's on the Rules page, with no Remove button, and they are never written to the project's `.tacet/rules.json`. The project's own rules keep working beside them. A company rule for the conductor (`when: { roles: ["conductor"] }`) reaches Tacet's own conductor like a project's, and a headless conductor reads the standing ones from `tacet_status` as `rules`. In headless mode a conductor rule that is added, changed or removed is always queued to the inbox, since a headless conductor has no first turn to carry it. Only the settings file can make a rule the company's: a rule in `.tacet/rules.json` that says it is the company's is treated as the project's own, and can be removed.
 
 ### Which MCP servers may run: `policy.mcpSources`
 

@@ -251,3 +251,20 @@ test("a failed start says the command is missing only when it is", () => {
   assert.equal(commandMissing(false, "ENOENT: no such file or directory, open 'config.json'"), false);
   assert.equal(commandMissing(false, ""), false);
 });
+
+test("a routing rule with tags and a phase routes only work with both", async () => {
+  await fresh({ defaultWorkerProfile: "a", workerMode: "ask" });
+  await gateway.addRule({ text: "ui build", kind: "routing", agent: "b", when: { tags: ["frontend"], phases: ["implementation"] } });
+  assert.equal((await start({ task: "T-1", brief: "x", tags: ["frontend"], phase: "implementation" })).agent, "beta");
+  assert.equal((await start({ task: "T-2", brief: "x", tags: ["frontend"], phase: "analysis" })).agent, "alpha", "the phase does not fit");
+  assert.equal((await start({ task: "T-3", brief: "x", tags: ["backend"], phase: "implementation" })).agent, "alpha", "the tag does not fit");
+  assert.equal((await start({ task: "T-4", brief: "x", phase: "implementation" })).agent, "alpha", "no tags at all");
+});
+
+test("a routing rule for a command routes a worker started on it, and not one without", async () => {
+  await fresh({ defaultWorkerProfile: "a", workerMode: "ask" });
+  await gateway.addRule({ text: "reviews", kind: "routing", agent: "c", when: { commands: ["review"] } });
+  assert.equal((await start({ task: "T-1", brief: "x", command: "/review" })).agent, "gamma");
+  assert.equal((await start({ task: "T-2", brief: "x" })).agent, "alpha", "no command: the rule does not apply");
+  assert.equal((await start({ task: "T-3", brief: "x", command: "/deploy" })).agent, "alpha", "another command");
+});

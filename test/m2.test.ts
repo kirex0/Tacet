@@ -135,6 +135,15 @@ test("a rejected rule is never saved, and invalid scopes are refused", async () 
   await assert.rejects(gateway.answerCard(proposed.pending_card, { optionId: "accept" }), /already answered/);
 });
 
+test("a proposed rule over a limit is refused to the conductor, and no card is raised", async () => {
+  const before = gateway.listCards().length;
+  await assert.rejects(gateway.handleTool(conductor, "rule_set", { text: "x".repeat(4001), kind: "instruction" }), /text is over 4,000 characters/);
+  await assert.rejects(gateway.handleTool(conductor, "rule_set", { text: "x".repeat(401), kind: "lesson" }), /text is over 400 characters/);
+  await assert.rejects(gateway.handleTool(conductor, "rule_set", { text: "x", title: "t".repeat(81), kind: "instruction" }), /title is over 80 characters/);
+  assert.equal(gateway.listCards().length, before);
+  assert.deepEqual(gateway.listRules(), []);
+});
+
 test("routing rules choose the agent and model by phase; an explicit profile still wins", async () => {
   await gateway.addRule({ text: "beta analyses", scope: "phase:analysis", kind: "routing", agent: "beta", model: "big-model" });
   await gateway.addRule({ text: "small model for implementation", scope: "phase:implementation", kind: "routing", model: "small-model" });

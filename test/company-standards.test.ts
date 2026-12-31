@@ -222,6 +222,20 @@ test("a company server with a shared key and one with a personal key sit side by
 
 // ---- rules --------------------------------------------------------------------
 
+test("a company rule given with when is listed first and cannot be removed either", async () => {
+  const { gateway } = await open({
+    standardRules: [
+      { text: "Old form", scope: "tag:ui", kind: "instruction" },
+      { text: "New form", when: { tags: ["ui"], roles: ["worker"] }, kind: "instruction" },
+    ],
+  });
+  await gateway.addRule({ text: "Mine", when: {}, kind: "instruction" });
+  const rules = gateway.listRules();
+  assert.deepEqual(rules.map((r) => r.text), ["Old form", "New form", "Mine"]);
+  assert.deepEqual(rules.slice(0, 2).map((r) => r.when), [{ tags: ["ui"] }, { tags: ["ui"], roles: ["worker"] }]);
+  for (const id of ["company-1", "company-2"]) await assert.rejects(gateway.removeRule(id), /set by the company/);
+});
+
 test("company rules reach workers and cannot be removed", async () => {
   const { gateway, agent, rulesFile, token } = await open({ standardRules: [{ text: "Use the design system", scope: "all", kind: "instruction" }] });
   const [first] = gateway.listRules();

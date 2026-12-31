@@ -3,7 +3,7 @@
  * `State.refresh`, and the list it may have changed is read again a moment later, so a burst of events is one read.
  */
 import { useEffect, useRef, useState } from "react";
-import type { ArtifactEntry, AttentionItem, DashboardMetrics, TaskSummary } from "../../src/core/types.ts";
+import type { ArtifactEntry, AttentionItem, DashboardMetrics, OutcomeRow, TaskSummary } from "../../src/core/types.ts";
 import type { Refresh } from "./dashboard.ts";
 import { api } from "./store.ts";
 
@@ -12,6 +12,10 @@ export interface DashboardData {
   attention?: AttentionItem[];
   metrics?: DashboardMetrics;
   artifacts?: ArtifactEntry[];
+  /** How ended workers turned out. Read again whenever the tasks are: the same events change both. */
+  outcomes?: OutcomeRow[];
+  /** Why the latest read of `outcomes` failed. */
+  outcomesProblem?: string;
   /** The first list whose latest read failed, with why. */
   error?: string;
   /** Per list, why its latest read failed; a list that has never been read shows this in its place. */
@@ -35,13 +39,29 @@ export function useDashboardData(refresh: Record<Refresh, number>, ready: boolea
   /** Per list: the number of the latest request sent, and of the latest answer applied. An older answer is dropped. */
   const sent = useRef<Record<Refresh, number>>({ tasks: 0, attention: 0, metrics: 0, artifacts: 0 });
   const applied = useRef<Record<Refresh, number>>({ tasks: 0, attention: 0, metrics: 0, artifacts: 0 });
+  const outcomesSent = useRef(0);
+  const outcomesApplied = useRef(0);
   const failed = useRef<Partial<Record<Refresh, string>>>({});
   const timers = useRef<Partial<Record<Refresh, ReturnType<typeof setTimeout>>>>({});
   const seen = useRef(refresh);
   const showArchived = useRef(archived);
   showArchived.current = archived;
 
+  const loadOutcomes = () => {
+    const number = ++outcomesSent.current;
+    const settle = (patch: Partial<DashboardData>) => {
+      if (number <= outcomesApplied.current) return;
+      outcomesApplied.current = number;
+      setData((now) => ({ ...now, ...patch }));
+    };
+    api("GET", "/dashboard/outcomes").then(
+      (result) => settle({ outcomes: result as OutcomeRow[], outcomesProblem: undefined }),
+      (problem: Error) => settle({ outcomesProblem: problem.message }),
+    );
+  };
+
   const load = (kind: Refresh) => {
+    if (kind === "tasks") loadOutcomes();
     const number = ++sent.current[kind];
     const settle = (patch: Partial<DashboardData>, problem?: string) => {
       if (number <= applied.current[kind]) return;

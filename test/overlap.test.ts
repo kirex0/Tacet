@@ -177,6 +177,26 @@ test("merged work is not counted, and merging clears the overlap for the other w
   assert.equal(overlapsOf(c.id), undefined);
 });
 
+test("a comparison still being read when its worker is merged does not bring the overlap back", async () => {
+  await fresh({ watch: { repeatLimit: 0, silentMinutes: 0, maxTurnMinutes: 0, intervalMs: 20, overlapEveryMs: 0 } });
+  const a = await start("APP-3b");
+  const b = await start("APP-3b");
+  writeFileSync(join(a.cwd, "api.ts"), "export const api = 2;\n");
+  writeFileSync(join(b.cwd, "api.ts"), "export const api = 3;\n");
+  type Live = { info: { merged?: boolean } };
+  const inner = gateway as unknown as { live: Map<string, Live>; compareChanges(worker: Live): Promise<void>; dropOverlaps(worker: Live): void };
+  const worker = inner.live.get(a.id)!;
+  await inner.compareChanges(inner.live.get(b.id)!);
+  // The reading has begun and is waiting on git when the merge lands.
+  const reading = inner.compareChanges(worker);
+  worker.info.merged = true;
+  inner.dropOverlaps(worker);
+  await reading;
+  assert.equal(overlapsOf(a.id), undefined);
+  assert.equal(overlapsOf(b.id), undefined);
+  assert.doesNotMatch(told(), /have both changed/);
+});
+
 test("workers on different tasks in the same file are reported as a conflict between the tasks", async () => {
   await fresh();
   const a = await start("APP-4");

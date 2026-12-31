@@ -97,6 +97,21 @@ Changes left uncommitted in a closed worker's worktree are work that is not in y
 
 **Known gap:** a squash merge, or a rebase, made outside a pull request leaves new commits in your branch rather than the branch's own, so Tacet cannot see that the work arrived. Such a task shows as Not in your branch, then Quiet, until you archive it. Work merged through a pull request that Tacet follows counts as landed however it was merged.
 
+## How work turned out
+
+One row per agent and model, below the task list, for workers that have ended. Reviewers are left out, and so are workers still open. A model that was not named reads "agent's default". Every figure is a count written as "7 of 9", never a bare percentage:
+
+| Column | What it counts |
+| --- | --- |
+| Workers | Ended workers. "(few)" marks a row with fewer than five. |
+| Checks passed first time | Of the workers that had checks or conditions run, how many passed on the first report. Workers that were never checked are not in the total. |
+| Sent back | Workers that were sent back at least once: checks failed, a condition was unmet, or it changed files a rule covers without having read that rule. Out of all the row's workers. |
+| Approved first time | Of the workers a reviewer looked at, how many were approved in the first round. |
+| Median peak context (tokens) | The middle value of the largest context each worker used, in tokens. Workers that reported none are left out. |
+| Cost | What the agents reported, per currency. Currencies are never added together, and a dash means nothing was measured. |
+
+Agents get different work, so these rows are not like for like. Each task row also shows, when its workers were measured, the total size of their briefs, the largest context any of them used and how many times they were sent back.
+
 ## How cost is counted
 
 - **Cost today is cost incurred today**, by day in UTC. Agents report a running total per session; Tacet keeps the increase since that session's previous report. A total lower than the one before means the session restarted, and the new total is the increase.

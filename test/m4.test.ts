@@ -321,3 +321,33 @@ test("doctor reports a working agent, a missing one with its install hint, and n
   assert.equal(broken.status, "error");
   assert.match(broken.detail, /exited with code 3/);
 });
+
+test("rule_set takes a when, a title and a doc, and the card says where it applies", async () => {
+  world = new World();
+  const gateway = open("rule-when");
+  await gateway.listen();
+  await gateway.handleTool(conductor, "rule_set", { text: "Use Tailwind", kind: "instruction", title: "UI style", doc: "docs/ui.md", when: { paths: ["gui/**"], roles: ["worker", "reviewer"] } });
+  const card = gateway.listCards()[0]!;
+  assert.match(card.body, /UI style/);
+  assert.match(card.body, /Applies to: worker, reviewer; files gui\/\*\*/);
+  assert.match(card.body, /docs\/ui\.md/);
+  await gateway.answerCard(card.id, { optionId: "accept" });
+  const [saved] = gateway.listRules();
+  assert.deepEqual([saved?.title, saved?.doc, saved?.when], ["UI style", "docs/ui.md", { paths: ["gui/**"], roles: ["worker", "reviewer"] }]);
+  await gateway.shutdown();
+});
+
+test("rule_set still takes an old scope, and says every worker and reviewer for none", async () => {
+  world = new World();
+  const gateway = open("rule-scope");
+  await gateway.listen();
+  await gateway.handleTool(conductor, "rule_set", { text: "Check the layout", kind: "instruction", scope: "tag:frontend" });
+  await gateway.handleTool(conductor, "rule_set", { text: "Be kind", kind: "instruction" });
+  const [old, none] = gateway.listCards();
+  assert.match(old!.body, /Applies to: tags frontend/);
+  assert.match(none!.body, /Applies to: every worker and reviewer/);
+  await gateway.answerCard(old!.id, { optionId: "accept" });
+  assert.deepEqual(gateway.listRules()[0]?.when, { tags: ["frontend"] });
+  await assert.rejects(gateway.handleTool(conductor, "rule_set", { text: "x", kind: "instruction", when: { tags: "x" } }), /when\.tags/);
+  await gateway.shutdown();
+});

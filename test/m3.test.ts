@@ -159,6 +159,21 @@ test("chat, workers, cards and rules can all be driven through the API", async (
   assert.equal((await call("DELETE", `/v1/rules/${added.result.id}`)).status, 404);
   assert.match((await json(await call("POST", "/v1/rules", { text: "x", scope: "bogus" }))).error!, /invalid scope/);
 
+  const withWhen = await json(await call("POST", "/v1/rules", { text: "Use Tailwind", title: "UI style", doc: "docs/ui.md", when: { tags: ["frontend"], paths: ["gui/**"] }, kind: "instruction" }));
+  assert.deepEqual(withWhen.result.when, { tags: ["frontend"], paths: ["gui/**"] });
+  assert.deepEqual([withWhen.result.title, withWhen.result.doc], ["UI style", "docs/ui.md"]);
+  const refused = await call("POST", "/v1/rules", { text: "x", when: { tags: "x" } });
+  assert.equal(refused.status, 400);
+  assert.match((await json(refused)).error!, /tags/);
+  // The web GUI's form sends empty agent and model for an instruction rule.
+  const form = await json(await call("POST", "/v1/rules", { text: "From the form", scope: "all", kind: "instruction", agent: "", model: "" }));
+  assert.equal(form.ok, true, form.error);
+  const formPut = await json(await call("PUT", `/v1/rules/${form.result.id}`, { text: "Edited in the form", scope: "all", kind: "instruction", agent: "", model: "" }));
+  assert.equal(formPut.ok, true, formPut.error);
+  assert.equal(formPut.result.text, "Edited in the form");
+  const noScope = await json(await call("POST", "/v1/rules", { text: "Everywhere" }));
+  assert.deepEqual(noScope.result.when, {});
+
   assert.equal((await json(await call("POST", `/v1/workers/${started.id}/stop`))).ok, true);
   assert.equal((await json(await call("GET", `/v1/workers/${started.id}`))).result.worker.state, "stopped");
   assert.equal((await call("GET", "/v1/nothing")).status, 404);
@@ -174,7 +189,7 @@ test("a rule can be edited in place over the API, keeping its id, time and posit
   const put = await call("PUT", `/v1/rules/${first.id}`, { text: "edited", scope: "Tag:Backend", kind: "routing", agent: "alpha", model: "fast" });
   assert.equal(put.status, 200);
   const updated = (await json(put)).result;
-  assert.deepEqual(updated, { id: first.id, createdAt: first.createdAt, text: "edited", scope: "tag:backend", kind: "routing", agent: "alpha", model: "fast" });
+  assert.deepEqual(updated, { id: first.id, createdAt: first.createdAt, text: "edited", scope: "tag:backend", when: { tags: ["backend"] }, kind: "routing", agent: "alpha", model: "fast" });
   const after = (await json(await call("GET", "/v1/state"))).result.rules as Array<{ id: string; text: string }>;
   assert.deepEqual(after.map((r) => r.id), before.map((r) => r.id), "order is unchanged");
   assert.equal(after.find((r) => r.id === first.id)?.text, "edited");

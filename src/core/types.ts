@@ -14,6 +14,11 @@ export interface AgentProfile {
   entry?: string;
   /** Capability tags used for routing, e.g. "frontend", "backend". */
   tags?: string[];
+  /**
+   * Globs, relative to the project, of files this agent loads by itself when a session starts. A rule whose file
+   * matches one, and is in the worker's folder, is named in the brief as already loaded. Unset: nothing is treated as loaded.
+   */
+  loads?: string[];
   /** One line on what this agent is, shown to the conductor when it chooses an agent. */
   description?: string;
   /** At most this many workers open on this profile at once. Unset: only the global limit applies. */
@@ -95,6 +100,22 @@ export interface WorkerReport {
   verification?: Verification;
 }
 
+/** Characters, not tokens. */
+export interface BriefSizes { fixed: number; rules: number; notes: number; task: number }
+export type ChecksOutcome = "passed_first" | "passed_after_fix" | "failed" | "not_checked";
+export type ReviewOutcome = "approved" | "changes_requested" | "unclear";
+export interface WorkerMeasure {
+  brief?: BriefSizes;
+  peakContext?: number;
+  calls?: { rule_read?: number; note?: number; recall?: number };
+  /** The first report this worker made as done, and nothing after it. */
+  checks?: ChecksOutcome;
+  sentBack?: { checks?: number; accept?: number; rule?: number };
+  reviews?: { rounds: number; first: ReviewOutcome; last: ReviewOutcome };
+  failure?: "login" | "limit" | "crash";
+  handedOff?: boolean;
+}
+
 export interface WorkerInfo {
   id: string;
   taskId: string;
@@ -138,6 +159,20 @@ export interface WorkerInfo {
   verification?: Verification;
   /** What "done" means for this worker, as the conductor stated it when starting it. */
   accept?: AcceptCondition[];
+  /** How this worker's work turned out: brief size, context peak, send-backs, checks, reviews. */
+  measure?: WorkerMeasure;
+  /** Ids of the rules this worker has read in full with rule_read. */
+  rulesRead?: string[];
+  /** Ids of the rules its brief pointed it at for some files, which its agent does not load by itself. Only these can send it back. */
+  rulesPointed?: string[];
+  /** True once it was sent back for changing files a rule covers without reading that rule. It happens once. */
+  ruleSentBack?: boolean;
+  /**
+   * Set while its "done" report is held to be checked or to be looked at for the standing rules, and cleared once that
+   * report is delivered or the worker is sent back. A gateway that stops during the hold runs the report through again on
+   * restart. `checks` is whether the project's checks and the worker's conditions are part of the hold.
+   */
+  reportHeld?: { checks: boolean };
   /** How many times failing checks have been sent back to this worker to fix. */
   fixRounds?: number;
   /** What the conductor asked this worker to do, shortened. A reviewer is told this. */
@@ -253,6 +288,13 @@ export type PermissionDecision =
 export interface Rule {
   id: string;
   text: string;
+  /** Short name, up to 80 characters. */
+  title?: string;
+  /** A file in the project, as a relative path, read as the rule's full text. */
+  doc?: string;
+  /** When the rule applies. */
+  when: RuleWhen;
+  /** What an older release reads: derived by the store from `when`, never set by a caller. */
   scope: string;
   /** instruction: an order added to briefs. routing: picks the agent or model. lesson: a fact about the project a worker found out. */
   kind: "instruction" | "routing" | "lesson";
@@ -262,6 +304,24 @@ export interface Rule {
   /** Set on rules the deployer fixed. */
   source?: "company";
 }
+
+export type RuleRole = "worker" | "reviewer" | "conductor";
+
+/** When a rule applies: every given field must fit, and any entry of a field is enough. Absent fields do not narrow it. */
+export interface RuleWhen {
+  /** Absent means worker and reviewer. */
+  roles?: RuleRole[];
+  tags?: string[];
+  phases?: string[];
+  agents?: string[];
+  /** Globs matched against the files a worker changed. */
+  paths?: string[];
+  /** Workflow commands, without the leading slash. */
+  commands?: string[];
+}
+
+/** What a caller gives to add or change a rule: a `when`, or an old scope string, or neither (every worker and reviewer). */
+export type RuleInput = Omit<Rule, "id" | "createdAt" | "when" | "scope"> & { when?: RuleWhen; scope?: string };
 
 export interface CardOption {
   id: string;
@@ -507,7 +567,36 @@ export interface TaskSummary {
   outcome: TaskOutcome;
   archived: boolean;
   lastActivity: string;
+  /** Measured across the task's workers. Absent when none of them has a measure. */
+  measure?: TaskMeasure;
 }
+
+/** The task's workers together: brief characters, the largest context peak, and the times they were sent back. */
+export interface TaskMeasure { briefChars: number; peakContext?: number; sentBack: number }
+
+/** One agent and model: how its ended workers turned out. Counts, not percentages. */
+export interface OutcomeRow {
+  agent: string;
+  /** Absent: the agent's own default. */
+  model?: string;
+  /** Ended workers that are not reviewers. */
+  workers: number;
+  /** Of those, how many had checks or conditions run. */
+  checked: number;
+  passedFirst: number;
+  /** Sent back at least once, for any reason. */
+  sentBack: number;
+  reviewed: number;
+  approvedFirst: number;
+  failed: number;
+  medianPeakContext?: number;
+  /** One entry per currency; empty when nothing was reported. */
+  cost: Money[];
+  small: boolean;
+}
+
+/** A worker that has neither failed nor been stopped. */
+export const isOpen = (info: Pick<WorkerInfo, "state">): boolean => info.state !== "failed" && info.state !== "stopped";
 
 /** The person behind a change that came through the API. Never set for the conductor, a worker, a timer or recovery. */
 export interface Actor {

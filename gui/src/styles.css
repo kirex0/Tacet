@@ -2375,6 +2375,44 @@ button.command-line[data-expanded="false"] code {
   font-size: 12px;
   color: var(--text-3);
 }
+.rule-form textarea {
+  resize: vertical;
+  min-height: 88px;
+}
+.rule-form fieldset {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 18px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+}
+.rule-form legend {
+  padding: 0;
+  margin-bottom: 6px;
+  font-size: 13.5px;
+  color: var(--text-2);
+  font-weight: 500;
+}
+.rule-form label.check {
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+}
+/* Every input is 100% wide; a checkbox that is would squeeze its own label until "The conductor" wraps. */
+.rule-form label.check input {
+  width: auto;
+  flex: none;
+}
+.rule-form fieldset small {
+  flex-basis: 100%;
+}
+.rule-doc {
+  display: block;
+  color: var(--text-3);
+}
 .form-end {
   display: flex;
   justify-content: flex-end;
@@ -4215,4 +4253,26 @@ dialog.mockup-dialog {
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
+}
+/* How work turned out: a table that scrolls inside its card on a narrow page. */
+.dash-outcomes {
+  overflow-x: auto;
+  padding: 4px 0;
+}
+.dash-outcomes table {
+  width: 100%;
+  border-collapse: collapse;
+}
+.dash-outcomes th,
+.dash-outcomes td {
+  padding: 6px 12px;
+  text-align: left;
+  white-space: nowrap;
+}
+/* Header cells wrap, so all eight columns fit at 1280px; the figures below stay on one line. */
+.dash-outcomes thead th {
+  white-space: normal;
+  vertical-align: bottom;
+  font-weight: 500;
+  color: var(--text-3);
 }

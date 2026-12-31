@@ -1,12 +1,13 @@
 /** The dashboard's data behind one object, over a narrow view of the gateway so it can be tested with a fake. */
 import type { SnapshotTask } from "../conductor/snapshot.js";
 import type {
-  Actor, ArtifactEntry, AttentionItem, Card, DashboardMetrics, GatewayEventBody, Landing, McpServerInfo, PullRequest,
+  Actor, ArtifactEntry, AttentionItem, Card, DashboardMetrics, GatewayEventBody, Landing, McpServerInfo, OutcomeRow, PullRequest,
   ScheduleRun, TaskSummary, WorkerFile, WorkerInfo, WorkerUsage,
 } from "../core/types.js";
 import type { StorageProvider } from "../providers/storage.js";
 import { attentionItems } from "./attention.js";
 import { LandingChecker, type LandingWorker } from "./landed.js";
+import { outcomeRows } from "./outcomes.js";
 import { QUIET_DAYS, summariseTasks } from "./tasks.js";
 import { DashboardStore } from "./store.js";
 import { UsageLedger, type UsageSample } from "./usage.js";
@@ -149,6 +150,10 @@ export class DashboardService {
       .filter((a) => before === undefined || updatedAt(a) < before)
       .sort((a, b) => (updatedAt(a) < updatedAt(b) ? 1 : updatedAt(a) > updatedAt(b) ? -1 : 0))
       .slice(0, Math.max(0, limit));
+  }
+
+  outcomes(): OutcomeRow[] {
+    return outcomeRows(this.source.workers());
   }
 
   async metrics(): Promise<DashboardMetrics> {

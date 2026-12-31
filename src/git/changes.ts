@@ -110,6 +110,24 @@ export async function fileAtBase(projectRoot: string, worker: Worker, path: stri
 }
 
 /**
+ * A file as it was at the worker's base, only when it is a regular file there: a folder, a symlink or a submodule gives undefined.
+ * The base is worked out once. `path` is exactly what is asked for; `ls-tree` must name that very entry.
+ */
+export async function regularFileAtBase(projectRoot: string, worker: Worker, path: string): Promise<string | undefined> {
+  try {
+    const base = await workerBase(projectRoot, worker);
+    const entries = (await git(projectRoot, ["ls-tree", "-z", base, "--", path])).split("\0").filter(Boolean);
+    if (entries.length !== 1) return undefined;
+    const [meta, name] = entries[0]!.split("\t");
+    const [mode, type] = meta!.split(" ");
+    if (name !== path || type !== "blob" || (mode !== "100644" && mode !== "100755")) return undefined;
+    return await git(projectRoot, ["show", `${base}:${path}`]);
+  } catch {
+    return undefined;
+  }
+}
+
+/**
  * Runs `use` with the worker's worktree staged into a throwaway index, so the worker's own index is left as it is.
  * `stage` limits what is staged; by default it is everything.
  */

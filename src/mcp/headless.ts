@@ -153,7 +153,7 @@ interface Def {
 const TOOLS: Record<string, Def> = {
   tacet_status: {
     description:
-      "Where Tacet stands for this project: its web GUI address, how many MCP hosts are attached, the agent profiles, every worker, the open cards and how many inbox items you have not read. Cheap; call it when you start, and when you have lost track.",
+      "Where Tacet stands for this project: its web GUI address, how many MCP hosts are attached, the agent profiles, every worker, the open cards, how many inbox items you have not read, and the human's standing rules for you as rules, which you follow. Cheap; call it when you start, and when you have lost track.",
     inputSchema: {},
   },
   worker_wait: {
@@ -176,7 +176,7 @@ const TOOLS: Record<string, Def> = {
   },
   worker_start: {
     description:
-      "Start a worker agent on a task in its own git worktree. Returns at once with a worker_id; its report arrives in the inbox, so call worker_wait next. The brief must stand alone: the worker sees nothing of your chat.",
+      "Start a worker agent on a task in its own git worktree. Returns at once with a worker_id; its report arrives in the inbox, so call worker_wait next. The brief must stand alone: the worker sees nothing of your chat. When the human has rules for you tied to the workflow it runs, they come back as rules_for_this_workflow: follow them.",
     inputSchema: {
       task: z.string().describe("Short task id or title, e.g. a ticket key"),
       brief: z.string().describe("Complete instructions for the worker"),
@@ -283,10 +283,23 @@ const TOOLS: Record<string, Def> = {
   rule_set: {
     extended: true,
     description:
-      "Propose a standing rule. The human confirms it on a card in the web GUI before it is active. Instruction rules are added to the briefs of matching workers; routing rules choose the agent and/or model for matching workers.",
+      "Propose a standing rule. The human confirms it on a card in the web GUI before it is active. Instruction rules are added to the briefs of matching workers; routing rules choose the agent and/or model for matching workers. A rule can be for workers, reviewers or you (when.roles), for work under a workflow command (when.commands), and for files (when.paths).",
     inputSchema: {
       text: z.string().describe("The rule, in the words the human used"),
-      scope: z.string().describe('"all", "tag:<name>", "agent:<name>" or "phase:<name>"'),
+      when: z
+          .object({
+            roles: z.array(z.enum(["worker", "reviewer", "conductor"])).optional(),
+            tags: z.array(z.string()).optional(),
+            phases: z.array(z.string()).optional(),
+            agents: z.array(z.string()).optional(),
+            paths: z.array(z.string()).optional().describe("Globs matched against the files a worker changed"),
+            commands: z.array(z.string()).optional().describe("Workflow commands, such as review"),
+          })
+          .optional()
+          .describe("When the rule applies; every field given must fit. Leave out for every worker and reviewer."),
+      title: z.string().optional().describe("A short name for the rule, up to 80 characters"),
+      doc: z.string().optional().describe("A file in the project, as a relative path, read as the rule's full text"),
+      scope: z.string().optional().describe('Older form of when: "all", "tag:<name>", "agent:<name>" or "phase:<name>"'),
       kind: z.enum(["instruction", "routing", "lesson"]),
       agent: z.string().optional().describe("Routing only: agent profile to use"),
       model: z.string().optional().describe("Routing only: model id to use"),
