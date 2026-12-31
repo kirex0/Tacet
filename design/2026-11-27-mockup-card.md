@@ -1,6 +1,6 @@
 # The mockup card: design
 
-Draft for approval, 2026-11-27. Nothing here is built. It builds on [UI mockups in chat](2026-11-27-chat-mockups.md), which is built on this branch, and replaces parts of it (see [What this replaces](#what-this-replaces)). The owner asked for an in-depth pass on how mockups look and behave, with "a nice animation while the HTML is being built". They chose approach A on 2026-11-27, after seeing the audit and before the prototype. Choices marked **(my call)** are proposals the owner can overturn.
+Draft for approval, 2026-11-27. Nothing here is built. It builds on [UI mockups in chat](2026-11-27-chat-mockups.md), which is built on this branch, and replaces parts of it (see [What this replaces](#10-what-this-replaces)). The owner asked for an in-depth pass on how mockups look and behave, with "a nice animation while the HTML is being built". They chose approach A on 2026-11-27, after seeing the audit and before the prototype. Choices marked **(my call)** are proposals the owner can overturn.
 
 A prototype of the card was sent to the owner alongside this document. It is kept at [`design/prototypes/2026-11-27-mockup-card.html`](prototypes/2026-11-27-mockup-card.html) as the reference for geometry, keyframes and curves. Where it and this document disagree, this document wins. A builder check read this document cold, and its questions are answered in the sections below.
 

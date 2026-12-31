@@ -40,7 +40,7 @@ The name is the musical marking for "stays silent": the mascot is the multi-bar 
 </p>
 
 > [!NOTE]
-> **Early and moving fast.** Tacet works end to end with Kiro CLI and Claude Code on Windows, the only agents and platform it has been run on. It is not on npm yet; it installs from a clone.
+> **Early and moving fast.** Tacet works end to end with Kiro CLI and Claude Code on Windows, and Codex and Antigravity have done shorter runs there. Windows is the only platform it has been run on. It is not on npm yet; it installs from a clone.
 
 ## Features
 
@@ -162,7 +162,7 @@ The gateway is the only thing that holds state. The conductor and the workers ar
 > **Worktrees are not a sandbox.** They stop workers overwriting each other, not an agent running a command it is allowed to.
 
 - **Local unless you host it.** The gateway listens on loopback only, and cards cannot be answered from another machine. [Hosted mode](docs/hosted-mode.md) opens one gateway to people signed in through a login you already run; it is new and covers the server side only.
-- **macOS, Linux and agents other than Kiro and Claude Code are untested.**
+- **macOS and Linux are untested, and so are the OpenCode and Goose profiles.** Codex and Antigravity have only had short runs.
 
 The full list is in [How Tacet works](docs/architecture.md#limitations), with the [security notes](docs/architecture.md#security).
 
