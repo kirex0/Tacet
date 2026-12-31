@@ -30,6 +30,17 @@
 
 ---
 
+### Task 0: Run every test file
+
+Found while planning: nine files are missing from the hand-written list in the `test` script, so neither `npm test` nor CI runs them: `conductor-limit`, `gateway-hardening`, `gui-headless`, `headless-inbox`, `headless-mcp`, `headless-security`, `process`, `storage-queries`, `worktree-setup`. On Linux they give 88 passes and 2 failures, both about Windows command shims ("resolveWindowsCommand prefers PATHEXT...", "unwrapNpmCmdShim extracts script path...").
+
+**Files:** Modify `package.json`; perhaps `test/process.test.ts` or the code it tests; create `test/test-list.test.ts`
+
+- [ ] **Step 1:** Write `test("npm test runs every test file")`: every `test/*.test.ts` is named in the `test` script. Run it. Expected: FAIL, naming the nine.
+- [ ] **Step 2:** Find out why the two fail on Linux. Fix the cause; skip them off Windows only if what they check cannot exist elsewhere.
+- [ ] **Step 3:** Add the nine and the new file to the script. Run `npm test`. Expected: PASS.
+- [ ] **Step 4:** Commit: `Run every test file in npm test`. Check that CI passes on Windows too before going on.
+
 ### Task 1: The track record module
 
 **Files:** Create `src/measure/track-record.ts`; modify `src/core/types.ts`, `package.json`; test `test/track-record.test.ts`
