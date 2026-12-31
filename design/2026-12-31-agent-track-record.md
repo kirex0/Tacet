@@ -81,7 +81,7 @@ What happens today stays: an agent that hits a usage limit is marked as in troub
 Two gaps are closed:
 
 - **More messages are recognised.** `LIMIT` in `src/agents/health.ts` knows "out of credits" and "quota", but not wordings such as "credit balance is too low" or "insufficient credits". Those failures are not seen as a limit, so the agent is not skipped and no handover is offered. Add them, with a test for each.
-- **The wait grows.** A limit is forgotten after 15 minutes, so an agent out of credit for days would be given a job, and fail it, again and again. Each further limit failure with no finished turn in between doubles the wait, up to 4 hours. A finished turn resets it. The count must be kept apart from the trouble entry, which is deleted when it expires, and the conductor's own limit pause uses the same helper. **(my call)**
+- **The wait grows.** A limit is forgotten after 15 minutes, so an agent out of credit for days would be given a job, and fail it, again and again. Each further limit failure with no finished turn in between doubles the wait, up to 4 hours. A finished turn resets it. The count must be kept apart from the trouble entry, which is deleted when it expires, and failures while a wait is already running are the same outage and do not lengthen it. The conductor's own limit pause stays at 15 minutes: a longer one would hold back worker reports after credit is back. **(my call)**
 
 An agent the person names is still tried at once, so topping up and saying "use codex" works without waiting. When every agent is in trouble Tacet still tries one, as today, and the conductor tells the person when it fails.
 
