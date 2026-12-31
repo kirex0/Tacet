@@ -32,7 +32,7 @@ It has failed if a few lucky results lock work to one agent, or if a person cann
 | Approach | For | Against |
 | --- | --- | --- |
 | **1. Track record with a threshold (chosen)** | Easy to explain and test | Slow to start |
-| 2. The conductor judges from the numbers | Can weigh details of the task | Varies from run to run, costs tokens |
+| 2. The conductor always judges | Can weigh details of the task | Varies from run to run, costs tokens. Used only until there are enough results |
 | 3. A constantly adjusting score | Learns fastest | Hard to explain, sensitive to early luck |
 
 ## Agreed
@@ -41,6 +41,7 @@ It has failed if a few lucky results lock work to one agent, or if a person cann
 - A result is **clean** when checks passed the first time, nothing was sent back, and any review approved it in the first round. Login problems and usage limits do not count against an agent.
 - An agent needs at least 5 counted results of a kind before it is compared on that kind.
 - Kinds are a fixed list: `frontend`, `backend`, `tests`, `docs`, `bugfix`, `refactor`.
+- Until there are enough results, the conductor chooses.
 - About 1 job in 10 goes to an agent that is not in the lead.
 
 ## Design
@@ -49,7 +50,7 @@ It has failed if a few lucky results lock work to one agent, or if a person cann
 
 `worker_start` gains an optional `kind`, one of the six, in both the conductor's tools and headless mode. The conductor sets it from the task and leaves it out when none fits. It is stored on `WorkerInfo`. Tags keep their present meaning. A handover keeps the first worker's kind.
 
-Work without a kind, and workers from before this change, have no part in any of this: the agent is picked as today. **(my call)**
+Work without a kind, and workers from before this change, add nothing to the record. **(my call)**
 
 ### What counts
 
@@ -63,11 +64,17 @@ A worker counts once its checks or conditions have run, or a review of it has co
 
 The choice starts from the agents `rankProfiles` already allows: available, under their cap, not in trouble. If some share a tag with the work, only those are considered, as the person set those tags up.
 
-1. **Still learning:** fewer than two of them have 5 counted results of the kind. Pick the fewest active workers, then **the fewest counted results of that kind**, then profile order. The middle step is new and spreads the early work.
-2. **Leading group:** the agent with the highest clean share, and any other with enough results within 20 percentage points of it. **(my call)** Pick within the group as in step 1. Two agents that are about as good share the work.
+1. **Still learning:** fewer than two of them have 5 counted results of the kind. **The conductor chooses** from what it knows of the task and the agents. So that it cannot stay with a favourite and leave nothing to compare, an agent that already has 5 results is not offered while another allowed agent has fewer. **(my call)** If the conductor names nobody, or an agent that is not offered, Tacet picks the fewest active workers, then the fewest counted results of that kind, then profile order.
+2. **Leading group:** the agent with the highest clean share, and any other with enough results within 20 percentage points of it. **(my call)** Within the group Tacet picks the fewest active workers, then the fewest counted results, then profile order. Two agents that are about as good share the work.
 3. **Another try:** every tenth job of a kind that Tacet picked itself goes to an agent outside the group, the one with the fewest counted results. It is a count, not chance, so it can be tested and explained. When every agent is in the group there is nothing to try. **(my call)**
 
 A workflow command or a model that only another agent offers still moves the choice, as today.
+
+### How the conductor names its choice
+
+`worker_start` gains an optional `pick`: the conductor's own choice, with a short reason. It is separate from `profile`, which stays for an agent the person named and always wins. Without that split Tacet could not tell the person's choice from the conductor's. `pick` is used only in step 1; once the record decides, it is ignored and the result says so. `worker_list` shows the conductor each agent's counts by kind and which agents are offered. In `ask` mode `pick` does nothing: the person chooses on the card. **(my call)**
+
+Work with no kind also uses `pick` in `auto` mode, and falls back to today's choice without one. **(my call)**
 
 ### Saying why
 
@@ -75,7 +82,7 @@ The reason is stored on the worker and shown in the chat when it starts, in the 
 
 - Lead: `Started "Login form" on codex. Frontend work: 9 of 11 clean, against 6 of 10 for claude-code.`
 - Another try: `Started "Login form" on kiro, to see how it does now. Frontend work: codex leads with 9 of 11 clean.`
-- Still learning: `Started "Login form" on kiro. Not enough frontend results yet to compare agents.`
+- Still learning: `Started "Login form" on kiro, the conductor's choice: it knows this UI library. Not enough frontend results yet to compare agents.`
 
 If a command or model moved the choice, no reason from the record is shown.
 
@@ -86,12 +93,12 @@ Each "Use ... for this task" option gets a line such as `Frontend work: 9 of 11 
 ## Where it goes
 
 - New `src/measure/track-record.ts`: pure functions for counting, the leading group, the choice and the sentences. Percentages stay internal; people see counts.
-- `src/gateway.ts`: `requestWorker` and `askWhichAgent` call it. `src/core/types.ts`, `src/mcp/server.ts`, `src/mcp/headless.ts` and `src/conductor/briefs.ts` carry `kind`; `gui/` and `src/tui/` show the reason and the option lines.
+- `src/gateway.ts`: `requestWorker` and `askWhichAgent` call it. `src/core/types.ts`, `src/mcp/server.ts`, `src/mcp/headless.ts` and `src/conductor/briefs.ts` carry `kind` and `pick`; `gui/` and `src/tui/` show the reason and the option lines.
 - Docs: `docs/agents-and-models.md`, `docs/dashboard.md`, `docs/http-api.md`, `CHANGELOG.md`.
 
 ## Testing
 
-Unit tests for each counting rule, the threshold at 4 and 5 results, the 20-point edge, every tenth job, the 30-result window, caps and trouble. Gateway tests with scripted agents: a named agent, a rule and a default each beat the record; `auto` spreads early work, then follows the lead; the reason and card lines appear; records survive a restart.
+Unit tests for each counting rule, the threshold at 4 and 5 results, the 20-point edge, every tenth job, the 30-result window, caps and trouble. Gateway tests with scripted agents: a named agent, a rule and a default each beat the record; `auto` follows the conductor's `pick` early, keeps it off an agent that has enough results while others do not, then follows the lead and ignores `pick`; the reason and card lines appear; records survive a restart.
 
 ## Risks
 
