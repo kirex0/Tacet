@@ -9,7 +9,7 @@ From nothing to a first worker: install Tacet, point it at a project, and give t
 - At least one supported coding agent, installed and logged in (see [Agents](agents-and-models.md#agents))
 - Optional: the GitHub CLI, `gh`, signed in, if you want Tacet to open and follow [pull requests](workers.md#pull-requests)
 
-Tacet has been run end to end with Kiro CLI and Claude Code on Windows. macOS, Linux and the other agents are untested.
+Tacet has been run end to end with Kiro CLI and Claude Code on Windows, and Codex and Antigravity have done shorter runs there. macOS, Linux and the other agents are untested.
 
 ## Install
 
