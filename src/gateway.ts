@@ -3558,18 +3558,21 @@ ${left}
     const { info } = worker;
     if (!this.holdsUnmergedWork(worker) || !existsSync(info.cwd) || this.closing) return;
     worker.filesAt = Date.now();
+    let mine: string[];
     try {
-      worker.files = (await workerChanges(this.options.projectRoot, { ...info, branch: info.branch! })).files.map((f) => f.path);
+      mine = (await workerChanges(this.options.projectRoot, { ...info, branch: info.branch! })).files.map((f) => f.path);
     } catch {
       return;
     }
-    if (this.closing) return;
+    // The worker may have been merged or removed while git was read; its overlaps were dropped then and must stay dropped.
+    if (this.closing || !this.holdsUnmergedWork(worker)) return;
+    worker.files = mine;
     for (const other of this.live.values()) {
       // Two workers on one branch (a handover) are the same work, not two pieces of work that could collide.
       if (other === worker || !this.holdsUnmergedWork(other) || this.sameWorktree(info, other.info)) continue;
       const key = [info.id, other.info.id].sort().join(" ");
       const theirs = new Set(other.files ?? []);
-      const shared = (worker.files ?? []).filter((file) => theirs.has(file));
+      const shared = mine.filter((file) => theirs.has(file));
       const known = this.overlaps.get(key) ?? new Set<string>();
       const fresh = shared.filter((file) => !known.has(file));
       if (fresh.length === 0 && shared.length === known.size) continue;
