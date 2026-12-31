@@ -70,6 +70,17 @@ The choice starts from the agents `rankProfiles` already allows: available, unde
 
 A workflow command or a model that only another agent offers still moves the choice, as today.
 
+### When an agent is out of credit
+
+What happens today stays: an agent that hits a usage limit is marked as in trouble and `auto` skips it, its unfinished work is handed to another agent, and the failure does not count against it. An agent in trouble is not "allowed" in any step above, so the learning step does not wait for it to reach 5 results and the tenth job is not spent on it.
+
+Two gaps are closed:
+
+- **More messages are recognised.** `LIMIT` in `src/agents/health.ts` knows "out of credits" and "quota", but not wordings such as "credit balance is too low" or "insufficient credits". Those failures are not seen as a limit, so the agent is not skipped and no handover is offered. Add them, with a test for each.
+- **The wait grows.** A limit is forgotten after 15 minutes, so an agent out of credit for days would be given a job, and fail it, again and again. Each further limit failure with no finished turn in between doubles the wait, up to 4 hours. A finished turn resets it. **(my call)**
+
+An agent the person names is still tried at once, so topping up and saying "use codex" works without waiting. When every agent is in trouble Tacet still tries one, as today, and the conductor tells the person when it fails.
+
 ### How the conductor names its choice
 
 `worker_start` gains an optional `pick`: the conductor's own choice, with a short reason. It is separate from `profile`, which stays for an agent the person named and always wins. Without that split Tacet could not tell the person's choice from the conductor's. `pick` is used only in step 1; once the record decides, it is ignored and the result says so. `worker_list` shows the conductor each agent's counts by kind and which agents are offered. In `ask` mode `pick` does nothing: the person chooses on the card. **(my call)**
@@ -93,12 +104,13 @@ Each "Use ... for this task" option gets a line such as `Frontend work: 9 of 11 
 ## Where it goes
 
 - New `src/measure/track-record.ts`: pure functions for counting, the leading group, the choice and the sentences. Percentages stay internal; people see counts.
+- `src/agents/health.ts`: the limit wordings and the growing wait.
 - `src/gateway.ts`: `requestWorker` and `askWhichAgent` call it. `src/core/types.ts`, `src/mcp/server.ts`, `src/mcp/headless.ts` and `src/conductor/briefs.ts` carry `kind` and `pick`; `gui/` and `src/tui/` show the reason and the option lines.
 - Docs: `docs/agents-and-models.md`, `docs/dashboard.md`, `docs/http-api.md`, `CHANGELOG.md`.
 
 ## Testing
 
-Unit tests for each counting rule, the threshold at 4 and 5 results, the 20-point edge, every tenth job, the 30-result window, caps and trouble. Gateway tests with scripted agents: a named agent, a rule and a default each beat the record; `auto` follows the conductor's `pick` early, keeps it off an agent that has enough results while others do not, then follows the lead and ignores `pick`; the reason and card lines appear; records survive a restart.
+Unit tests for each counting rule, the threshold at 4 and 5 results, the 20-point edge, every tenth job, the 30-result window, caps and trouble, each credit wording, and the wait doubling, stopping at 4 hours and resetting. Gateway tests with scripted agents: a named agent, a rule and a default each beat the record; `auto` follows the conductor's `pick` early, keeps it off an agent that has enough results while others do not, then follows the lead and ignores `pick`; the reason and card lines appear; records survive a restart.
 
 ## Risks
 
