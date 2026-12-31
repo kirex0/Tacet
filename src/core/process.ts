@@ -176,7 +176,8 @@ export function unwrapNpmCmdShim(cmdPath: string): string | undefined {
       content.match(/["']?%_prog%["']?\s+"%dp0%[/\\]([^"]+)"/i) ??
       content.match(/\bnode(?:\.exe)?["']?\s+"%~dp0[/\\]([^"]+)"/i);
     if (!match?.[1]) return undefined;
-    const target = resolvePath(dirname(cmdPath), match[1]);
+    // A shim always uses backslashes, which only Windows reads as separators.
+    const target = resolvePath(dirname(cmdPath), ...match[1].split(/[\\/]/));
     return isFile(target) ? target : undefined;
   } catch {
     return undefined;
