@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { after, before, beforeEach, test } from "node:test";
 import type { AgentAdapter, AgentCommand, AgentSession, StartSessionOptions } from "../src/adapters/adapter.js";
 import type { AgentProfile, WorkerInfo, WorkerMeasure, WorkKind } from "../src/core/types.js";
+import { CONDUCTOR_BRIEF } from "../src/conductor/briefs.js";
 import { Gateway, type GatewayOptions } from "../src/gateway.js";
 import { LocalTokenAuth } from "../src/providers/auth.js";
 import { LocalProcessRunner } from "../src/providers/runner.js";
@@ -82,7 +83,9 @@ const until = async (what: string, condition: () => boolean | Promise<boolean>) 
   assert.fail(`timed out waiting for: ${what}`);
 };
 const says = (text: string) => {
-  (gateway as unknown as { conductor: { turnHuman?: string } }).conductor.turnHuman = text;
+  const { conductor: turn } = gateway as unknown as { conductor: { turnHuman?: string; named: Set<string> } };
+  turn.turnHuman = text;
+  turn.named = new Set();
 };
 
 before(() => {
@@ -234,4 +237,86 @@ test("worker_list shows the record by kind, and who may be picked", async () => 
     { frontend: { clean: 1, counted: 1, offered: true } },
     undefined,
   ]);
+});
+
+test("an agent named for one job does not take the message's other jobs", async () => {
+  await fresh([...past("a", 0, 5), ...past("b", 5)]);
+  says("Have a-agent do the API. Also build the settings page and write the docs.");
+  assert.equal((await start({ profile: "a", label: "API" })).agent, "a-agent");
+  assert.equal((await start({ label: "Settings page" })).agent, "b-agent");
+});
+
+test("an agent named in passing while it is out of credit is not tried; one asked for is", async () => {
+  await fresh([...past("a", 5), ...past("b", 5)]);
+  adapter.failures.set("a", "You are out of credits");
+  const first = await start({ profile: "a" });
+  await until("a to end", async () => (await info(first.worker_id)).endedAt !== undefined);
+  says("a-agent ran out of credit, carry on with the other tasks");
+  assert.notEqual((await start()).agent, "a-agent");
+  says("something is wrong with a-agent");
+  assert.notEqual((await start()).agent, "a-agent");
+  for (const text of ["I topped up, use a-agent", "topped up. Switch back to a-agent", "run it on a-agent again"]) {
+    says(text);
+    assert.equal((await start()).agent, "a-agent", text);
+  }
+});
+
+test("an agent in the person's words that is full gives way to the others", async () => {
+  await fresh([], { profiles: profiles.map((p) => (p.name === "a" ? { ...p, maxWorkers: 1 } : p)) });
+  says("a-agent is good at this");
+  assert.equal((await start()).agent, "a-agent");
+  assert.notEqual((await start()).agent, "a-agent");
+});
+
+test("a model several agents offer leaves the choice to the person's words, then the record", async () => {
+  await fresh([...past("a", 0, 5), ...past("b", 5)]);
+  adapter.models = { a: ["m"], b: ["m"], c: ["m"] };
+  const byRecord = await start({ model: "m" });
+  assert.equal(byRecord.agent, "b-agent");
+  assert.match(byRecord.agent_choice!, /5 of 5 clean/);
+  says("use c-agent");
+  assert.equal((await start({ model: "m" })).agent, "c-agent");
+});
+
+test("a cap holds for workers started in the same instant", async () => {
+  await fresh([], { profiles: profiles.map((p) => (p.name === "a" ? { ...p, maxWorkers: 1 } : p)) });
+  const agents = (await Promise.all(Array.from({ length: 6 }, () => start()))).map((s) => s.agent);
+  assert.equal(agents.filter((agent) => agent === "a-agent").length, 1);
+});
+
+/** Workers that have ended on `a`, ready to be handed over. */
+async function failed(count: number, args: Record<string, unknown> = {}): Promise<string[]> {
+  adapter.failures.set("a", "You are out of credits");
+  const ids: string[] = [];
+  for (let i = 0; i < count; i++) ids.push((await start({ profile: "a", ...args })).worker_id);
+  for (const id of ids) await until("a to end", async () => (await info(id)).endedAt !== undefined);
+  return ids;
+}
+const handOver = (id: string) => gateway.handleTool(conductor, "worker_handoff", { worker_id: id }) as Promise<Started>;
+
+test("handovers made together are spread, with a kind or without", async () => {
+  for (const kind of ["frontend", undefined]) {
+    await fresh();
+    const ids = await failed(4, { kind });
+    const agents = (await Promise.all(ids.map(handOver))).map((s) => s.agent).sort();
+    assert.deepEqual(agents, ["b-agent", "b-agent", "c-agent", "c-agent"], String(kind));
+  }
+});
+
+test("a handover goes to the agent the person asked for", async () => {
+  await fresh([...past("b", 5), ...past("c", 0, 5)]);
+  const [id] = await failed(1);
+  says("a-agent is out, move it to c-agent");
+  assert.equal((await handOver(id!)).agent, "c-agent");
+});
+
+test("the reason says when a better agent could not be used", async () => {
+  await fresh([...past("a", 5), ...past("b", 1, 4), ...past("c", 0, 5)]);
+  await failed(1);
+  assert.equal((await start()).agent_choice, 'Started "Login form" on b. Frontend work: 1 of 5 clean, against 0 of 5 for c. a has a better record, 5 of 5, but is out of usage.');
+});
+
+test("the conductor is told to leave profile to the person, everywhere it is told about profile", () => {
+  assert.doesNotMatch(CONDUCTOR_BRIEF, /or pass one when the task clearly fits|picks the least busy agent/);
+  assert.match(CONDUCTOR_BRIEF, /worker_mode is "auto"[^\n]*pick/);
 });

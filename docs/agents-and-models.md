@@ -43,7 +43,7 @@ Add an agent of your own, or replace a built-in profile of the same name, under 
 
 ## Several agents
 
-`"worker": "auto"` (or `--worker auto`) is for projects with more than one agent set up. Instead of raising a card, Tacet picks an agent for each task by [how well each has done that kind of work](#choosing-by-track-record), among those whose `tags` share a tag with the work if there are any. The conductor can still name an agent when you do ("have codex do it"). When it forgets to, and your message names exactly one usable agent (by profile or agent name, as a whole word), Tacet starts the worker on that agent without asking; a message that names two, or none, still gets the card or when the task clearly fits one agent's `description`. `"ask"` keeps the card, and a profile name always uses that agent.
+`"worker": "auto"` (or `--worker auto`) is for projects with more than one agent set up. Instead of raising a card, Tacet picks an agent for each task by [how well each has done that kind of work](#choosing-by-track-record), among those whose `tags` share a tag with the work if there are any. The conductor can still name an agent when you do ("have codex do it"). When it forgets to, and your message names exactly one usable agent (by profile or agent name, as a whole word), Tacet starts the worker on that agent without asking; a message that names two, or none, leaves the choice to Tacet. An agent the conductor has already passed on for one job in your message is not taken to be meant for the others, one at its worker limit is passed over, and one that has just run out of usage has to be asked for ("use codex"), not only mentioned. `"ask"` raises a card instead of choosing, and a profile name always uses that agent.
 
 A profile's `description` is one line on what the agent is; the conductor reads it in `worker_list`. `maxWorkers` limits how many workers that agent has open at once. Work that was sent to a full agent by name or by a rule fails with that said; otherwise, in `auto` mode, it goes to another agent.
 
@@ -56,6 +56,8 @@ The conductor marks each piece of work with a kind: `frontend`, `backend`, `test
 3. **Every tenth job of the kind goes to an agent outside that group,** so one that has improved can show it.
 
 The chat says why each time: `Started "Login form" on codex. Frontend work: 9 of 11 clean, against 6 of 10 for claude-code.` With `"worker": "ask"`, the card shows the same counts under each agent and marks the best one when there is a clear one.
+
+When an agent with a better record could not be used, the sentence says so: `codex has a better record, 9 of 11, but is out of usage.`
 
 A result is **clean** when the checks passed the first time, nothing was sent back and any review approved the work in its first round. A crash counts as not clean. These are not counted: work nothing checked or reviewed, a review with no clear verdict, a worker that ended because of a login problem or a usage limit, and work handed from one agent to another. Only an agent's latest 30 results of a kind are used. Results belong to a profile, so two profiles of one agent have separate records.
 

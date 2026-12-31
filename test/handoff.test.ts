@@ -173,10 +173,18 @@ test("an agent that is out of credit reads as a limit, however it says so", () =
     "You have run out of credits",
     "no credits remaining",
     "not enough credits to continue",
+    "402 Payment Required",
+    "insufficient balance",
+    "insufficient funds",
+    "Your credits are exhausted",
+    "You have used all your credits",
+    "monthly spending limit reached",
+    "You've hit your limit",
   ]) {
     assert.equal(classifyFailure(text), "limit", text);
   }
   assert.equal(classifyFailure("added a credit card form"), undefined);
+  assert.equal(classifyFailure("the payment page is required"), undefined);
 });
 
 test("the wait after a limit doubles, up to four hours", () => {

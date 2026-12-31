@@ -16,7 +16,7 @@ import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { guiDir, nodeScript } from "./config.js";
 import { HEADLESS_TOOLS, HeadlessConductor, OMITTED_TOOLS, toInboxItem } from "./headless/conductor.js";
 import { McpHub, type McpTool, type McpTuning } from "./mcp/upstream.js";
-import { namedProfile } from "./policy/named-agent.js";
+import { asksFor, namedProfile } from "./policy/named-agent.js";
 import { CONDUCTOR_SERVER, WORKER_SERVER, WORKER_TOOLS } from "./mcp/registry.js";
 import type {
   AcceptCondition,
@@ -281,6 +281,9 @@ interface Choice {
   profile: string;
   why: ChoiceWhy;
   workers: WorkerInfo[];
+  /** The agents it was chosen from, and the others with why they could not be. */
+  among: string[];
+  away: Array<{ name: string; why: string }>;
 }
 
 /** A worker's id, with its label when it has one, for a sentence a person or the conductor reads. */
@@ -617,6 +620,8 @@ export class Gateway {
     calls: new Map<string, { title?: string; toolKind?: string }>(),
     /** The human's latest message among those the turn in flight is answering, if any. */
     turnHuman: undefined as string | undefined,
+    /** Agents the conductor passed on as named during this turn. The person's words have had their effect for these. */
+    named: new Set<string>(),
     /** Lines for its next turn, as for a worker. */
     notices: [] as string[],
     /** While the conductor's agent is out of usage: until when nothing but the human's own message starts a turn. */
@@ -1712,6 +1717,7 @@ export class Gateway {
       : this.agentChoice.get(request.taskId) ?? this.options.defaultWorkerProfile ?? (this.available.length === 1 ? this.available[0] : undefined);
     const auto = this.workerMode() === "auto";
     let choice = request.chosen;
+    let spoken: string | undefined;
 
     if (!hard && !soft) {
       if (this.available.length === 0) {
@@ -1725,12 +1731,12 @@ export class Gateway {
         if (named) return this.requestWorker({ ...request, profile: named });
         return { card: this.askWhichAgent(request, tags) };
       }
-      if (auto && !request.model && !request.reviewOf) {
-        // Named by the person, it is tried even when it was in trouble: they may have just put that right.
-        const said = this.conductor.turnHuman;
-        const named = said ? namedProfile(said, this.options.profiles.filter((p) => this.available.includes(p.name))) : undefined;
-        if (named) return this.requestWorker({ ...request, profile: named });
-        choice = this.chooseByRecord(request, tags);
+      if (auto && !request.reviewOf) {
+        const named = this.agentInWords();
+        // With a model the words are a soft choice, because that agent may not offer it.
+        if (named && !request.model) return this.requestWorker({ ...request, profile: named });
+        spoken = named;
+        if (!named) choice = this.chooseByRecord(request, tags);
       }
     }
 
@@ -1748,14 +1754,17 @@ export class Gateway {
     if (profile && this.atCap(profile)) {
       if (hard || !auto) throw new Error(this.capMessage(profile));
       profile = this.profile(this.pickProfile(tags));
-    } else if (!profile && auto && !request.model) {
-      profile = this.profile(choice?.profile ?? this.pickProfile(tags));
-      // Making a worktree takes a moment. Until the worker is recorded this stands for it, so another start made meanwhile sees it.
-      const place: WorkerInfo = {
-        id: "", taskId: request.taskId, profile: profile.name, agent: profile.agent, cwd: "", isolated: false, state: "starting", turns: 0, startedAt: now(), tags,
-        ...(request.kind ? { kind: request.kind } : {}),
-        ...(choice ? { choice: { why: choice.why, text: "" } } : {}),
-      };
+    } else if (!profile && auto) {
+      const name = spoken ?? choice?.profile ?? (request.model ? undefined : this.pickProfile(tags));
+      profile = name ? this.profile(name) : undefined;
+    }
+    // Making a worktree takes a moment. Until the worker is recorded this stands for it, so another start made meanwhile sees it.
+    const place: WorkerInfo | undefined = profile && {
+      id: "", taskId: request.taskId, profile: profile.name, agent: profile.agent, cwd: "", isolated: false, state: "starting", turns: 0, startedAt: now(), tags,
+      ...(request.kind && !request.reviewOf ? { kind: request.kind } : {}),
+      ...(choice ? { choice: { why: choice.why, text: "" } } : {}),
+    };
+    if (place) {
       places.push(place);
       this.places.add(place);
     }
@@ -1792,6 +1801,7 @@ export class Gateway {
     const chosen: AgentProfile = profile!;
     // A workflow that only another agent offers moved the choice, so what led to it no longer holds.
     if (choice?.profile !== chosen.name) choice = undefined;
+    if (place) place.profile = chosen.name;
     const command = requested ?? workflowCommand(chosen.entry);
     // Routing above used the command asked for; what reaches the worker fits the command it will really run.
     const working = { ...target, command };
@@ -1830,7 +1840,7 @@ export class Gateway {
       startedAt: now(),
       tags,
       ...(request.kind && !request.reviewOf ? { kind: request.kind } : {}),
-      ...(choice ? { choice: { why: choice.why, text: choiceText({ workers: choice.workers, kind: request.kind, label: label.label ?? request.taskId, profile: chosen.name, why: choice.why, pick: request.pick }) } } : {}),
+      ...(choice ? { choice: { why: choice.why, text: choiceText({ workers: choice.workers, among: choice.among, away: choice.away, kind: request.kind, label: label.label ?? request.taskId, profile: chosen.name, why: choice.why, pick: request.pick }) } } : {}),
       phase: request.phase,
       model,
       ...(mcp.names.length > 0 ? { mcp: mcp.names } : {}),
@@ -1858,6 +1868,7 @@ export class Gateway {
     };
     const worker: LiveWorker = { info, requestedModel, opening: true, queue: [brief], pumping: false, transcript: "", turnText: "", handedOff: false, tools: new Map() };
     this.live.set(id, worker);
+    if (place) this.places.delete(place);
     // Stored before the caller is told it started, so an acknowledged start survives a crash.
     await this.saveWorker(worker);
     const earlier = request.continueOf ? this.live.get(request.continueOf.workerId) : undefined;
@@ -1880,7 +1891,7 @@ export class Gateway {
 
   /** Workers holding an agent process on one profile; the same count the global limit uses. */
   private activeOn(name: string): number {
-    return [...this.live.values()].filter((w) => w.info.profile === name && isOpen(w.info) && (w.session || w.opening)).length;
+    return [...this.live.values()].filter((w) => w.info.profile === name && isOpen(w.info) && (w.session || w.opening)).length + [...this.places].filter((w) => w.profile === name).length;
   }
 
   private atCap(profile: AgentProfile): boolean {
@@ -1939,12 +1950,35 @@ export class Gateway {
     const usable = this.usableProfiles(except);
     const wanted = new Set(tags.map((t) => t.toLowerCase()));
     const fitting = usable.filter((p) => (p.tags ?? []).some((t) => wanted.has(t.toLowerCase())));
-    const waiting = (name: string): number => [...this.places].filter((w) => w.profile === name).length;
-    const candidates: Candidate[] = (fitting.length > 0 ? fitting : usable).map((p) => ({ name: p.name, active: this.activeOn(p.name) + waiting(p.name) }));
+    const candidates: Candidate[] = (fitting.length > 0 ? fitting : usable).map((p) => ({ name: p.name, active: this.activeOn(p.name) }));
     const workers = this.everyWorker();
     const choice = chooseAgent({ workers, kind: work.kind, candidates, pick: work.pick });
     // Copied, because results go on changing while the worker starts.
-    return choice && { ...choice, workers: workers.map((w) => ({ ...w })) };
+    if (!choice) return undefined;
+    const among = candidates.map((c) => c.name);
+    const others = this.options.profiles.filter((p) => this.available.includes(p.name) && p.name !== except && !among.includes(p.name));
+    return { ...choice, workers: workers.map((w) => ({ ...w })), among, away: others.map((p) => ({ name: p.name, why: this.whyAway(p) })) };
+  }
+
+  /** Why an agent that is set up could not be chosen, to follow its name in a sentence. */
+  private whyAway(profile: AgentProfile): string {
+    const trouble = this.troubleOf(profile.name)?.kind;
+    if (trouble === "limit") return "is out of usage";
+    if (trouble === "login") return "needs a login";
+    if (trouble === "crash") return "crashed a moment ago";
+    return this.atCap(profile) ? "is at its worker limit" : "is not tagged for this work";
+  }
+
+  /**
+   * The agent the person's own message names, for when the conductor did not pass it on. Not one it has passed on already this
+   * turn: the rest of the message is about other work. One that is full is left out, and so is one in trouble that is only mentioned.
+   */
+  private agentInWords(except?: string): string | undefined {
+    const { turnHuman: said, named } = this.conductor;
+    if (!said) return undefined;
+    const usable = (p: AgentProfile) =>
+      this.available.includes(p.name) && p.name !== except && !named.has(p.name) && !this.atCap(p) && (!this.troubleOf(p.name) || asksFor(said, p));
+    return namedProfile(said, this.options.profiles.filter(usable));
   }
 
   /** An agent's record by kind of work, for worker_list. Only kinds it has worked on; absent when there are none. */
@@ -2831,6 +2865,8 @@ ${left}
     switch (tool) {
       case "worker_start": {
         const pick = agentPick(args.pick);
+        const passedOn = optionalString(args.profile);
+        if (passedOn) this.conductor.named.add(passedOn);
         const outcome = await this.requestWorker({
           taskId: asString(args.task, "task"),
           brief: asString(args.brief, "brief"),
@@ -5297,8 +5333,9 @@ ${left}
       // Its worktree is only certain to stay or go once the close is done. A failure marks the worker failed a moment before it closes it.
       if (!old.closeRun && !info.endedAt) throw new Error(`worker ${info.id} is still shutting down; try again in a moment`);
       await old.closeRun;
-      const chosen = options.profile || this.workerMode() !== "auto" ? undefined : this.chooseByRecord({ kind: info.kind }, info.tags, info.profile);
-      const target = options.profile ?? chosen?.profile ?? this.otherAgent(info);
+      const named = options.profile ?? this.agentInWords(info.profile);
+      const chosen = named || this.workerMode() !== "auto" ? undefined : this.chooseByRecord({ kind: info.kind }, info.tags, info.profile);
+      const target = named ?? chosen?.profile ?? this.otherAgent(info);
       const same = target === info.profile;
       const kept = info.isolated && info.branch && !info.workspaceRemoved && existsSync(info.cwd);
       // A worker in the main checkout has no worktree to keep, but what it changed is there, so the next one works there too.
@@ -5756,6 +5793,7 @@ ${left}
         conductor.first = false;
         conductor.text = "";
         conductor.turnHuman = items.findLast((item) => item.from === "human")?.text;
+        conductor.named.clear();
         conductor.calls.clear();
         this.setConductorState("thinking");
         const held: Array<{ block?: ChatBlock }> = [];

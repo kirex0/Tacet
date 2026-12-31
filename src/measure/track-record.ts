@@ -41,6 +41,8 @@ function result(w: WorkerInfo): "clean" | "not_clean" | undefined {
   const m = w.measure;
   if (!m || w.continues || w.handedTo || m.handedOff || m.failure === "login" || m.failure === "limit") return undefined;
   if (m.failure === "crash") return "not_clean";
+  // Sent back because its work failed, and it never got as far as a second report.
+  if (m.checks === undefined && !isOpen(w) && (m.sentBack?.checks ?? 0) + (m.sentBack?.accept ?? 0) > 0) return "not_clean";
   const checked = m.checks !== undefined && m.checks !== "not_checked";
   // A review with no clear verdict says nothing about the work.
   const review = m.reviews?.first === "unclear" ? undefined : m.reviews?.first;
@@ -120,19 +122,34 @@ export function chooseAgent(input: { workers: WorkerInfo[]; kind?: WorkKind; can
 
 const counts = (tally: Tally): string => `${tally.clean} of ${tally.counted}`;
 
-/** Why this agent, in a sentence or two. `workers` are those there were when it was chosen. */
-export function choiceText(input: { workers: WorkerInfo[]; kind?: WorkKind; label: string; profile: string; why: ChoiceWhy; pick?: AgentPick }): string {
-  const { workers, kind, label, profile, why, pick } = input;
+/**
+ * Why this agent, in a sentence or two. `workers` are those there were when it was chosen and `among` the agents it was chosen from.
+ * `away` are the other agents that are set up, each with why it could not be chosen ("is out of usage").
+ */
+export function choiceText(input: { workers: WorkerInfo[]; among: string[]; away?: Array<{ name: string; why: string }>; kind?: WorkKind; label: string; profile: string; why: ChoiceWhy; pick?: AgentPick }): string {
+  const { workers, among, away = [], kind, label, profile, why, pick } = input;
   const started = `Started "${label}" on ${profile}`;
   const reason = pick?.reason?.replace(/[.\s]+$/, "");
   const picked = `${started}, the conductor's choice${reason ? `: ${reason}` : ""}.`;
   if (!kind) return why === "pick" ? picked : `${started}.`;
-  if (why === "pick" || why === "learning") return `${why === "pick" ? picked : `${started}.`} Not enough ${KIND_NAME[kind].toLowerCase()} results yet to compare agents.`;
 
   const record = tallies(workers, kind);
-  const best = [...record].filter(([name, tally]) => name !== profile && enough(tally)).sort(([, a], [, b]) => byShare(a, b))[0];
+  const own = record.get(profile);
+  // A better agent that was passed over has to be explained, or the choice looks wrong.
+  const missed = away
+    .flatMap(({ name, why: reason }) => {
+      const tally = record.get(name);
+      return enough(tally) && (!enough(own) || byShare(tally, own) < 0) ? [{ name, reason, tally }] : [];
+    })
+    .sort((a, b) => byShare(a.tally, b.tally))[0];
+  const but = missed ? ` ${missed.name} has a better record, ${counts(missed.tally)}, but ${missed.reason}.` : "";
+  if (why === "pick" || why === "learning") {
+    const work = KIND_NAME[kind].toLowerCase();
+    return `${why === "pick" ? picked : `${started}.`} Not enough ${work} results ${missed ? "to compare the agents that can work now" : "yet to compare agents"}.${but}`;
+  }
+  const best = [...record].filter(([name, tally]) => name !== profile && among.includes(name) && enough(tally)).sort(([, a], [, b]) => byShare(a, b))[0];
   if (why === "retry") return `${started}, to see how it does now.${best ? ` ${KIND_NAME[kind]} work: ${best[0]} leads with ${counts(best[1])} clean.` : ""}`;
-  return `${started}. ${KIND_NAME[kind]} work: ${counts(record.get(profile) ?? NOTHING)} clean${best ? `, against ${counts(best[1])} for ${best[0]}` : ""}.`;
+  return `${started}. ${KIND_NAME[kind]} work: ${counts(own ?? NOTHING)} clean${best ? `, against ${counts(best[1])} for ${best[0]}` : ""}.${but}`;
 }
 
 /** An agent's record for a kind of work, for the card that asks which agent to use. */

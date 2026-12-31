@@ -41,6 +41,9 @@ test("what is clean, what is not, and what is not counted", () => {
     ["out of credit", { ...poor, failure: "limit" }, { state: "failed" }, 0, 0],
     ["handed on", { ...poor, handedOff: true }, { handedTo: "w0" }, 0, 0],
     ["took over", clean, { continues: "w0" }, 0, 0],
+    ["sent back for its checks and then stopped", { sentBack: { checks: 1 } }, {}, 0, 1],
+    ["sent back for a condition and then stopped", { sentBack: { accept: 1 } }, {}, 0, 1],
+    ["sent back for its checks and still working on them", { sentBack: { checks: 1 } }, { state: "running" }, 0, 0],
     ["a reviewer", clean, { reviewOf: "w0" }, 0, 0],
   ];
   for (const [name, measure, extra, good, counted] of cases) {
@@ -126,14 +129,15 @@ test("without a kind a pick is used, and without either nothing is chosen", () =
 test("the sentences say why, in counts", () => {
   const workers = [...many("codex", 9, 2), ...many("claude-code", 6, 4), ...many("kiro", 2)];
   const label = "Login form";
-  assert.equal(choiceText({ workers, kind: "frontend", label, profile: "codex", why: "lead" }), 'Started "Login form" on codex. Frontend work: 9 of 11 clean, against 6 of 10 for claude-code.');
-  assert.equal(choiceText({ workers, kind: "frontend", label, profile: "kiro", why: "retry" }), 'Started "Login form" on kiro, to see how it does now. Frontend work: codex leads with 9 of 11 clean.');
+  const among = ["codex", "claude-code", "kiro"];
+  assert.equal(choiceText({ workers, among, kind: "frontend", label, profile: "codex", why: "lead" }), 'Started "Login form" on codex. Frontend work: 9 of 11 clean, against 6 of 10 for claude-code.');
+  assert.equal(choiceText({ workers, among, kind: "frontend", label, profile: "kiro", why: "retry" }), 'Started "Login form" on kiro, to see how it does now. Frontend work: codex leads with 9 of 11 clean.');
   const pick = { profile: "kiro", reason: "it knows this UI library" };
-  assert.equal(choiceText({ workers, kind: "frontend", label, profile: "kiro", why: "pick", pick }), 'Started "Login form" on kiro, the conductor\'s choice: it knows this UI library. Not enough frontend results yet to compare agents.');
-  assert.equal(choiceText({ workers, kind: "frontend", label, profile: "kiro", why: "learning" }), 'Started "Login form" on kiro. Not enough frontend results yet to compare agents.');
-  assert.equal(choiceText({ workers, label, profile: "kiro", why: "pick", pick }), 'Started "Login form" on kiro, the conductor\'s choice: it knows this UI library.');
-  assert.equal(choiceText({ workers, label, profile: "kiro", why: "pick", pick: { profile: "kiro" } }), 'Started "Login form" on kiro, the conductor\'s choice.');
-  assert.equal(choiceText({ workers, label, profile: "kiro", why: "pick", pick: { profile: "kiro", reason: "it is quick." } }), 'Started "Login form" on kiro, the conductor\'s choice: it is quick.');
+  assert.equal(choiceText({ workers, among, kind: "frontend", label, profile: "kiro", why: "pick", pick }), 'Started "Login form" on kiro, the conductor\'s choice: it knows this UI library. Not enough frontend results yet to compare agents.');
+  assert.equal(choiceText({ workers, among, kind: "frontend", label, profile: "kiro", why: "learning" }), 'Started "Login form" on kiro. Not enough frontend results yet to compare agents.');
+  assert.equal(choiceText({ workers, among, label, profile: "kiro", why: "pick", pick }), 'Started "Login form" on kiro, the conductor\'s choice: it knows this UI library.');
+  assert.equal(choiceText({ workers, among, label, profile: "kiro", why: "pick", pick: { profile: "kiro" } }), 'Started "Login form" on kiro, the conductor\'s choice.');
+  assert.equal(choiceText({ workers, among, label, profile: "kiro", why: "pick", pick: { profile: "kiro", reason: "it is quick." } }), 'Started "Login form" on kiro, the conductor\'s choice: it is quick.');
 });
 
 test("an agent's record in a line", () => {
@@ -142,4 +146,19 @@ test("an agent's record in a line", () => {
   assert.equal(recordLine("bugfix", tally(2)), "Bug-fix work: only 2 results so far");
   assert.equal(recordLine("tests", tally(1)), "Test work: only 1 result so far");
   assert.equal(recordLine("refactor", undefined), "Refactoring work: no results yet");
+});
+
+test("the sentence compares only agents that could have been chosen, and says why a better one was not", () => {
+  const workers = [...many("a", 5), ...many("b", 1, 4), ...many("c", 0, 5), ...many("gone", 9)];
+  const about = { workers, kind: "frontend" as const, label: "Login form", profile: "b" };
+  assert.equal(
+    choiceText({ ...about, why: "lead", among: ["b", "c"], away: [{ name: "a", why: "is out of usage" }] }),
+    'Started "Login form" on b. Frontend work: 1 of 5 clean, against 0 of 5 for c. a has a better record, 5 of 5, but is out of usage.',
+  );
+  assert.equal(
+    choiceText({ ...about, why: "learning", among: ["b"], away: [{ name: "a", why: "is out of usage" }] }),
+    'Started "Login form" on b. Not enough frontend results to compare the agents that can work now. a has a better record, 5 of 5, but is out of usage.',
+  );
+  assert.equal(choiceText({ ...about, why: "lead", among: ["b", "c"], away: [] }), 'Started "Login form" on b. Frontend work: 1 of 5 clean, against 0 of 5 for c.');
+  assert.doesNotMatch(choiceText({ ...about, profile: "a", why: "lead", among: ["a", "b"], away: [{ name: "c", why: "is out of usage" }] }), /out of usage/, "a worse one needs no excuse");
 });

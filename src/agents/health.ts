@@ -2,7 +2,7 @@
 export type FailureKind = "login" | "limit" | "crash";
 
 const LOGIN = /authentication required|failed to authenticate|not logged in|needs? a login|oauth|run \/login|re-?authenticate|unauthori[sz]ed|\b401\b|invalid api key/i;
-const LIMIT = /usage limit|rate limit|quota|\b429\b|too many requests|overloaded|out of credits?|credit balance|(?:insufficient|not enough|no) credits?\b/i;
+const LIMIT = /usage limit|rate limit|quota|\b429\b|too many requests|overloaded|out of credits?|credit balance|(?:insufficient|not enough|no) (?:credits?|funds|balance)\b|credits? (?:is |are )?exhausted|used (?:up )?all (?:of )?your credits|payment required|spending limit|hit your limit/i;
 const CRASH = /exited with code|could not start|is not installed|failed during startup|connection closed/i;
 
 /**
