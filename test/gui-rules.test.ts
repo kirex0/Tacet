@@ -69,7 +69,7 @@ test("the form after a rule is added is empty, with workers and reviewers ticked
 
 test("the Applies to checkboxes are not stretched to the full width every other input takes", () => {
   // A checkbox at width: 100% squeezed its label in the row of three, and "The conductor" wrapped onto two lines.
-  const css = readFileSync(new URL("../gui/src/styles.css", import.meta.url), "utf8");
+  const css = readFileSync(new URL("../gui/src/styles.css", import.meta.url), "utf8").replace(/\r\n/g, "\n");
   assert.match(css, /^input,\nselect,\ntextarea \{[^}]*width: 100%;/m, "the general rule this works around");
   const rule = /\.rule-form label\.check input \{([^}]*)\}/.exec(css)?.[1] ?? "";
   assert.match(rule, /width: auto;/);
