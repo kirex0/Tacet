@@ -181,6 +181,8 @@ export function reduce(state: State, action: Action): State {
     case "conductor.tool":
       return { ...next, conductorTool: event.title.replace(/^@tacet-conductor\//, ""), conductorTurn: alive() };
     case "worker.started":
+      // An agent nobody named: say why it was chosen, the first time only.
+      if (event.worker.choice && !state.workers[event.worker.id]?.choice) return { ...next, workers: put(event.worker), lines: info(event.worker.choice.text) };
       return { ...next, workers: put(event.worker), lines: info(`Worker ${event.worker.id} started on ${event.worker.taskId} (${event.worker.agent}${event.worker.model ? `, ${event.worker.model}` : ""})`) };
     case "worker.turn_started":
     case "worker.turn_ended":

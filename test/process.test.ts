@@ -106,7 +106,7 @@ test("resolveWindowsCommand prefers PATHEXT over extensionless npm POSIX shims",
   writeFileSync(join(dir, "mytool"), "#!/bin/sh\necho posix\n");
   writeFileSync(join(dir, "mytool.cmd"), "@echo off\r\n");
 
-  const resolved = resolveWindowsCommand("mytool", { PATH: dir, PATHEXT: ".COM;.EXE;.BAT;.CMD" }, dir);
+  const resolved = resolveWindowsCommand("mytool", { PATH: dir, PATHEXT: ".com;.exe;.bat;.cmd" }, dir); // Lower case, as the file is: other systems tell the two apart.
   assert.equal(resolved?.toLowerCase(), join(dir, "mytool.cmd").toLowerCase());
 });
 

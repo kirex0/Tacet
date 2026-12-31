@@ -17,7 +17,7 @@ import { unknownCommandFor, unknownCommandLine } from "./slash.js";
 import { workerName, workerTag } from "./worker-name.js";
 import { turnClock } from "./turn-clock.js";
 import { blockLines, wrap } from "./blocks.js";
-import { cardText, landedText, landFailedText } from "./cards.js";
+import { cardText, startedText, landedText, landFailedText } from "./cards.js";
 import { copyToClipboard } from "./clipboard.js";
 import { accepted, enterAccepts, fresh, helpText, move, Popup, popupLines, type Pick } from "./complete.js";
 import { backspaceChar, continueWithBackslash, emptyInput, insertText, killToLineEnd, moveLeft, moveLineEnd, moveLineStart, moveRight, renderInputLines, setInputText, type InputState } from "./input-buffer.js";
@@ -247,10 +247,12 @@ export function App({ gateway, title, initialMessages = [], openUrl, caps, backg
           conductorSeen.current = { state: event.state, since: startOfThinking(conductorSeen.current, event.state, Date.parse(event.at)) };
           setThinkingSince(conductorSeen.current.since);
           break;
-        case "worker.started":
+        case "worker.started": {
+          const before = [...known.current.values()];
           putWorker({ ...event.worker, state: "running" }, event.at);
-          add({ who: "info", text: `worker ${tag(event.worker.id)} started on ${event.worker.taskId} (${event.worker.agent}${event.worker.model ? `, ${event.worker.model}` : ""})` });
+          add({ who: "info", text: startedText(event.worker, before, tag(event.worker.id)) });
           break;
+        }
         case "gateway.restarted":
           add({ who: "info", text: `Tacet restarted: ${event.workers} open worker(s) and ${event.openCards} open card(s) carried over` });
           break;

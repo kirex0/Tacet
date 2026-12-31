@@ -43,3 +43,15 @@ export function namedProfile(text: string, usable: Array<{ name: string; agent: 
   }
   return named.size === 1 ? [...named][0] : undefined;
 }
+
+/**
+ * Whether the text asks for an agent and does not only mention it: "use codex", "switch back to codex", "run it on codex".
+ * For an agent that was out of credit a moment ago, where "codex ran out, carry on" must not start work on it.
+ */
+export function asksFor(text: string, profile: { name: string; agent: string }): boolean {
+  return [...new Set([profile.name, profile.agent])].some((term) => {
+    if (!term) return false;
+    const cue = "(?:use|using|try|retry|have|let|ask|give|via|(?:switch|go|move|back)(?: \\w+)? to|(?:it|this|that|these|them|again|run|work) (?:on|with|to))";
+    return [...text.matchAll(new RegExp(`(?<![\\w-])${cue} (?:the )?${term.replace(ESCAPE, "\\$&")}(?![\\w-])`, "gi"))].some((found) => !negated(text, found.index + found[0].length - term.length));
+  });
+}

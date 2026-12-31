@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { after, before, beforeEach, mock, test } from "node:test";
 import { AcpAdapter, readModes } from "../src/adapters/acp.js";
 import type { AdapterHooks, AgentAdapter, AgentSession, StartSessionOptions } from "../src/adapters/adapter.js";
-import { classifyFailure } from "../src/agents/health.js";
+import { classifyFailure, limitWait } from "../src/agents/health.js";
 import { defaultProfiles, nodeScript } from "../src/config.js";
 import type { AgentProfile, WorkerInfo } from "../src/core/types.js";
 import { Gateway, type GatewayOptions } from "../src/gateway.js";
@@ -163,6 +163,64 @@ test("classifyFailure sorts an agent's error into login, limit or crash, login f
   assert.equal(classifyFailure(""), undefined);
   assert.equal(classifyFailure("connection closed after 401"), "login", "login is tested before crash");
   assert.equal(classifyFailure("rate limit, then connection closed"), "limit", "limit is tested before crash");
+});
+
+test("an agent that is out of credit reads as a limit, however it says so", () => {
+  for (const text of [
+    "Your credit balance is too low to access the API",
+    "insufficient credits",
+    "Insufficient credit remaining",
+    "You have run out of credits",
+    "no credits remaining",
+    "not enough credits to continue",
+    "402 Payment Required",
+    "insufficient balance",
+    "insufficient funds",
+    "Your credits are exhausted",
+    "You have used all your credits",
+    "monthly spending limit reached",
+    "You've hit your limit",
+  ]) {
+    assert.equal(classifyFailure(text), "limit", text);
+  }
+  assert.equal(classifyFailure("added a credit card form"), undefined);
+  assert.equal(classifyFailure("the payment page is required"), undefined);
+});
+
+test("the wait after a limit doubles, up to four hours", () => {
+  assert.deepEqual([1, 2, 3, 4, 5, 6, 60].map((n) => limitWait(n) / 60_000), [15, 30, 60, 120, 240, 240, 240]);
+});
+
+type Trouble = Map<string, { at: number; until?: number }>;
+const waitOf = (name: string): number | undefined => {
+  const entry = (gateway as unknown as { trouble: Trouble }).trouble.get(name);
+  return entry?.until === undefined ? undefined : (entry.until - entry.at) / 60_000;
+};
+/** Ends the wait now, as if the time had passed. */
+const waitOver = (name: string) => {
+  (gateway as unknown as { trouble: Trouble }).trouble.get(name)!.until = Date.now() - 1;
+};
+async function failOn(profile: string): Promise<void> {
+  const { worker_id } = await start({ task: "LIMIT", brief: "x", profile });
+  await until("the worker to fail", () => closed(worker_id));
+}
+
+test("an agent still at its limit is left alone for longer each time, until it finishes a turn", async () => {
+  adapter.failures.set("a", "You are out of credits");
+  await failOn("a");
+  assert.equal(waitOf("a"), 15);
+  await failOn("a");
+  assert.equal(waitOf("a"), 15, "a second failure during the wait is the same outage");
+  waitOver("a");
+  await failOn("a");
+  assert.equal(waitOf("a"), 30);
+  waitOver("a");
+  adapter.failures.delete("a");
+  await start({ task: "LIMIT", brief: "x", profile: "a" });
+  await settle();
+  adapter.failures.set("a", "You are out of credits");
+  await failOn("a");
+  assert.equal(waitOf("a"), 15, "a finished turn starts it again");
 });
 
 // ---- session modes ------------------------------------------------------------
